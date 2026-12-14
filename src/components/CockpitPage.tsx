@@ -7,6 +7,8 @@ import {
   Gamepad2,
   Heart,
   MapPin,
+  Maximize2,
+  Minimize2,
   Minus,
   Mountain,
   Pause,
@@ -162,6 +164,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     [routes, selectedRouteId]
   );
 
+  const [focusMode, setFocusMode] = useState(false);
   const [builderMode, setBuilderMode] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
   const [isSimulator, setIsSimulator] = useState(true);
@@ -200,9 +203,27 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     currentGradePct: selectedRoute.points[0]?.gradePct ?? 5.0,
   });
 
+  const [liveStats, setLiveStats] = useState({
+    power3s: 0,
+    avgPower: 0,
+    maxPower: 0,
+    normalizedPower: 0,
+    intensityFactor: 0,
+    liveTss: 0,
+    avgHr: 0,
+    maxHr: 0,
+    workKj: 0,
+    efficiencyFactor: 0,
+  });
+
   const trackpointsRef = useRef<RecordedTrackpoint[]>([]);
   const powerSumRef = useRef(0);
   const hrSumRef = useRef(0);
+  const maxPowerRef = useRef(0);
+  const maxHrRef = useRef(0);
+  const recentPower30Ref = useRef<number[]>([]);
+  const rolling30Pow4SumRef = useRef(0);
+  const rolling30CountRef = useRef(0);
   const sampleCountRef = useRef(0);
 
   // Persist custom routes
@@ -236,8 +257,9 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [mode, builderMode, handleShiftGear]);
 
-  // Resolve current interval from elapsedSec
-  const { currentIntervalIndex, currentInterval, intervalRemainingSec } = useMemo(() => {
+  // Resolve current & next interval from elapsedSec
+  const { currentIntervalIndex, currentInterval, nextInterval, intervalRemainingSec, workoutRemainingSec } = useMemo(() => {
+    const totalSec = activeWorkout.intervals.reduce((s, iv) => s + iv.durationSec, 0);
     let acc = 0;
     for (let i = 0; i < activeWorkout.intervals.length; i++) {
       const iv = activeWorkout.intervals[i];
@@ -245,7 +267,9 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         return {
           currentIntervalIndex: i,
           currentInterval: iv,
+          nextInterval: activeWorkout.intervals[i + 1] ?? null,
           intervalRemainingSec: acc + iv.durationSec - telemetry.elapsedSec,
+          workoutRemainingSec: Math.max(0, totalSec - telemetry.elapsedSec),
         };
       }
       acc += iv.durationSec;
@@ -254,7 +278,9 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     return {
       currentIntervalIndex: activeWorkout.intervals.length - 1,
       currentInterval: last,
+      nextInterval: null,
       intervalRemainingSec: 0,
+      workoutRemainingSec: 0,
     };
   }, [activeWorkout.intervals, telemetry.elapsedSec]);
 
@@ -345,6 +371,43 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         powerSumRef.current += power;
         hrSumRef.current += hr;
         sampleCountRef.current += 1;
+        if (power > maxPowerRef.current) maxPowerRef.current = power;
+        if (hr > maxHrRef.current) maxHrRef.current = hr;
+
+        recentPower30Ref.current.push(power);
+        if (recentPower30Ref.current.length > 30) {
+          recentPower30Ref.current.shift();
+        }
+        const slice3 = recentPower30Ref.current.slice(-3);
+        const power3s = Math.round(slice3.reduce((s, v) => s + v, 0) / Math.max(1, slice3.length));
+        const avg30 =
+          recentPower30Ref.current.reduce((s, v) => s + v, 0) /
+          Math.max(1, recentPower30Ref.current.length);
+        rolling30Pow4SumRef.current += Math.pow(avg30, 4);
+        rolling30CountRef.current += 1;
+
+        const avgPower = Math.round(powerSumRef.current / sampleCountRef.current);
+        const avgHr = Math.round(hrSumRef.current / sampleCountRef.current);
+        const np = Math.round(Math.pow(rolling30Pow4SumRef.current / rolling30CountRef.current, 0.25));
+        const intensityFactor = Number((np / Math.max(1, profile.ftp)).toFixed(2));
+        const liveTss = Math.round(
+          ((nextElapsed * np * intensityFactor) / (Math.max(1, profile.ftp) * 3600)) * 100
+        );
+        const workKj = Math.round(powerSumRef.current / 1000);
+        const ef = avgHr > 0 ? Number((np / avgHr).toFixed(2)) : 0;
+
+        setLiveStats({
+          power3s,
+          avgPower,
+          maxPower: maxPowerRef.current,
+          normalizedPower: np,
+          intensityFactor,
+          liveTss,
+          avgHr,
+          maxHr: maxHrRef.current,
+          workKj,
+          efficiencyFactor: ef,
+        });
 
         return {
           powerWatts: power,
@@ -571,35 +634,47 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
           </p>
         </div>
 
-        <div className="cockpit-mode-tabs" role="tablist">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <button
-            id="tab-mode-erg"
-            role="tab"
-            aria-selected={mode === 'erg'}
-            className={`cockpit-mode-tab ${mode === 'erg' ? 'active' : ''}`}
-            onClick={() => {
-              setMode('erg');
-              setBuilderMode(false);
-            }}
+            id="btn-toggle-focus-mode"
+            className={`btn btn-sm ${focusMode ? 'btn-accent' : 'btn-secondary'}`}
+            onClick={() => setFocusMode((v) => !v)}
+            title="Blendet Verbindungsleisten aus, damit alle Live-Werte auf einen Bildschirm passen"
           >
-            <Zap size={14} />
-            ERG Workout
+            {focusMode ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+            {focusMode ? 'Normalansicht' : 'Fokus-Modus'}
           </button>
-          <button
-            id="tab-mode-sim"
-            role="tab"
-            aria-selected={mode === 'sim'}
-            className={`cockpit-mode-tab ${mode === 'sim' ? 'active' : ''}`}
-            onClick={() => setMode('sim')}
-          >
-            <Mountain size={14} />
-            3D-Strecke (SIM)
-          </button>
+
+          <div className="cockpit-mode-tabs" role="tablist">
+            <button
+              id="tab-mode-erg"
+              role="tab"
+              aria-selected={mode === 'erg'}
+              className={`cockpit-mode-tab ${mode === 'erg' ? 'active' : ''}`}
+              onClick={() => {
+                setMode('erg');
+                setBuilderMode(false);
+              }}
+            >
+              <Zap size={14} />
+              ERG Workout
+            </button>
+            <button
+              id="tab-mode-sim"
+              role="tab"
+              aria-selected={mode === 'sim'}
+              className={`cockpit-mode-tab ${mode === 'sim' ? 'active' : ''}`}
+              onClick={() => setMode('sim')}
+            >
+              <Mountain size={14} />
+              3D-Strecke (SIM)
+            </button>
+          </div>
         </div>
       </header>
 
       {/* iOS / Web Bluetooth Info Banner */}
-      {!btSupport.supported && (
+      {!focusMode && !btSupport.supported && (
         <div className="notice-banner warn">
           <AlertTriangle size={18} color="#f59e0b" style={{ flexShrink: 0, marginTop: 2 }} />
           <div>
@@ -611,117 +686,119 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       )}
 
       {/* Trainer & Sensor Connection Bar */}
-      <section className="cockpit-controls">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <button
-            id="btn-connect-trainer"
-            className="btn btn-secondary btn-sm"
-            onClick={handleConnectTrainer}
-            disabled={!btSupport.supported}
-          >
-            {trainerConnected ? <BluetoothConnected size={15} color="#22c55e" /> : <Bluetooth size={15} />}
-            {trainerConnected ? trainerLabel : 'KICKR / Tacx verbinden'}
-          </button>
+      {!focusMode && (
+        <section className="cockpit-controls">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              id="btn-connect-trainer"
+              className="btn btn-secondary btn-sm"
+              onClick={handleConnectTrainer}
+              disabled={!btSupport.supported}
+            >
+              {trainerConnected ? <BluetoothConnected size={15} color="#22c55e" /> : <Bluetooth size={15} />}
+              {trainerConnected ? trainerLabel : 'KICKR / Tacx verbinden'}
+            </button>
 
-          <button
-            id="btn-connect-zwift"
-            className="btn btn-secondary btn-sm"
-            onClick={handleConnectZwiftController}
-            disabled={!btSupport.supported}
-            title="Zwift Ride Lenker-Schalthebel oder Zwift Click per Bluetooth verbinden"
-          >
-            <Gamepad2 size={15} color={zwiftCtrlName ? '#22c55e' : undefined} />
-            {zwiftCtrlName ? zwiftCtrlName : 'Zwift Ride Schaltung'}
-          </button>
+            <button
+              id="btn-connect-zwift"
+              className="btn btn-secondary btn-sm"
+              onClick={handleConnectZwiftController}
+              disabled={!btSupport.supported}
+              title="Zwift Ride Lenker-Schalthebel oder Zwift Click per Bluetooth verbinden"
+            >
+              <Gamepad2 size={15} color={zwiftCtrlName ? '#22c55e' : undefined} />
+              {zwiftCtrlName ? zwiftCtrlName : 'Zwift Ride Schaltung'}
+            </button>
 
-          <button
-            id="btn-connect-hr"
-            className="btn btn-secondary btn-sm"
-            onClick={handleConnectHr}
-            disabled={!btSupport.supported}
-          >
-            <Heart size={14} color={hrSensorName ? '#ef4444' : undefined} />
-            {hrSensorName ? hrSensorName : 'Whoop / HF-Gurt'}
-          </button>
+            <button
+              id="btn-connect-hr"
+              className="btn btn-secondary btn-sm"
+              onClick={handleConnectHr}
+              disabled={!btSupport.supported}
+            >
+              <Heart size={14} color={hrSensorName ? '#ef4444' : undefined} />
+              {hrSensorName ? hrSensorName : 'Whoop / HF-Gurt'}
+            </button>
 
-          <button
-            id="btn-toggle-sim"
-            className={`btn btn-sm ${isSimulator ? 'btn-accent' : 'btn-ghost'}`}
-            onClick={() => {
-              setIsSimulator((v) => !v);
-              onTrainerStateChange(!isSimulator ? 'Simulator aktiv' : 'Getrennt', false);
-            }}
-          >
-            {isSimulator ? 'Simulator: AN' : 'Simulator: AUS'}
-          </button>
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          {mode === 'erg' ? (
-            <select
-              aria-label="Workout wählen"
-              className="text-input"
-              style={{ width: 'auto', padding: '7px 10px', fontSize: 12.5 }}
-              value={activeWorkout.id}
-              onChange={(e) => {
-                const found = workouts.find((w) => w.id === e.target.value);
-                if (found) onSelectWorkout(found);
+            <button
+              id="btn-toggle-sim"
+              className={`btn btn-sm ${isSimulator ? 'btn-accent' : 'btn-ghost'}`}
+              onClick={() => {
+                setIsSimulator((v) => !v);
+                onTrainerStateChange(!isSimulator ? 'Simulator aktiv' : 'Getrennt', false);
               }}
             >
-              {workouts.map((w) => (
-                <option key={w.id} value={w.id}>
-                  {w.title} ({w.durationMin}m)
-                </option>
-              ))}
-            </select>
-          ) : (
-            <>
+              {isSimulator ? 'Simulator: AN' : 'Simulator: AUS'}
+            </button>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            {mode === 'erg' ? (
               <select
-                aria-label="3D-Strecke wählen"
+                aria-label="Workout wählen"
                 className="text-input"
-                style={{ width: 'auto', maxWidth: 260, padding: '7px 10px', fontSize: 12.5 }}
-                value={selectedRoute.id}
+                style={{ width: 'auto', padding: '7px 10px', fontSize: 12.5 }}
+                value={activeWorkout.id}
                 onChange={(e) => {
-                  setSelectedRouteId(e.target.value);
-                  setBuilderMode(false);
-                  setTelemetry((p) => ({ ...p, distanceKm: 0, elevationGainM: 0 }));
+                  const found = workouts.find((w) => w.id === e.target.value);
+                  if (found) onSelectWorkout(found);
                 }}
               >
-                {routes.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.name} ({r.distanceKm} km · {r.avgGradePct} %)
+                {workouts.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.title} ({w.durationMin}m)
                   </option>
                 ))}
               </select>
+            ) : (
+              <>
+                <select
+                  aria-label="3D-Strecke wählen"
+                  className="text-input"
+                  style={{ width: 'auto', maxWidth: 260, padding: '7px 10px', fontSize: 12.5 }}
+                  value={selectedRoute.id}
+                  onChange={(e) => {
+                    setSelectedRouteId(e.target.value);
+                    setBuilderMode(false);
+                    setTelemetry((p) => ({ ...p, distanceKm: 0, elevationGainM: 0 }));
+                  }}
+                >
+                  {routes.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name} ({r.distanceKm} km · {r.avgGradePct} %)
+                    </option>
+                  ))}
+                </select>
 
-              <button
-                id="btn-toggle-route-builder"
-                className={`btn btn-sm ${builderMode ? 'btn-accent' : 'btn-secondary'}`}
-                onClick={() => setBuilderMode((b) => !b)}
-              >
-                <MapPin size={14} />
-                {builderMode ? 'Builder schliessen' : 'Eigene Route klicken'}
-              </button>
+                <button
+                  id="btn-toggle-route-builder"
+                  className={`btn btn-sm ${builderMode ? 'btn-accent' : 'btn-secondary'}`}
+                  onClick={() => setBuilderMode((b) => !b)}
+                >
+                  <MapPin size={14} />
+                  {builderMode ? 'Builder schliessen' : 'Eigene Route klicken'}
+                </button>
 
-              <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer' }}>
-                <Upload size={14} />
-                GPX
-                <input type="file" accept=".gpx" onChange={handleGpxUpload} style={{ display: 'none' }} />
-              </label>
-            </>
-          )}
-        </div>
-      </section>
+                <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer' }}>
+                  <Upload size={14} />
+                  GPX
+                  <input type="file" accept=".gpx" onChange={handleGpxUpload} style={{ display: 'none' }} />
+                </label>
+              </>
+            )}
+          </div>
+        </section>
+      )}
 
       {statusMessage && <div className="notice-banner">{statusMessage}</div>}
 
-      {/* Primary Live Telemetry */}
+      {/* Primary Live Telemetry (4 Large High-Contrast Tiles) */}
       <section className="telemetry-grid" aria-label="Live-Telemetrie">
         <div className="telemetry-tile primary">
           <div className="telemetry-label">
-            <span>Leistung</span>
+            <span>Leistung (3s: {liveStats.power3s || telemetry.powerWatts} W)</span>
             <span className="tag" style={{ color: zoneInfo.color, borderColor: `${zoneInfo.color}44` }}>
-              {zoneInfo.short}
+              {zoneInfo.short} · {Math.round((telemetry.powerWatts / Math.max(1, profile.ftp)) * 100)} %
             </span>
           </div>
           <div className="telemetry-value">
@@ -730,7 +807,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
           </div>
           <div className="telemetry-sub">
             <span className="mono">{(telemetry.powerWatts / profile.weightKg).toFixed(2)} W/kg</span>
-            <span>
+            <span className="mono" style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
               {mode === 'erg' ? `Ziel ${targetWatts} W` : `Gang ${virtualGear} (${currentGearMeta.label})`}
             </span>
           </div>
@@ -743,7 +820,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
               const kz = getKarvonenZoneForBpm(telemetry.heartRateBpm, profile.maxHr, profile.restingHrBaseline);
               return (
                 <span className="tag" style={{ color: kz.color, borderColor: `${kz.color}44` }}>
-                  HF-Z{kz.zone}
+                  HF-Z{kz.zone} · {Math.round((telemetry.heartRateBpm / Math.max(1, profile.maxHr)) * 100)} %
                 </span>
               );
             })()}
@@ -754,33 +831,87 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
           </div>
           <div className="telemetry-sub">
             <span>Z2-Limit {z2HrCeiling} bpm</span>
-            <span>Karvonen</span>
+            <span className="mono">Ø {liveStats.avgHr || telemetry.heartRateBpm} · Max {liveStats.maxHr || telemetry.heartRateBpm}</span>
           </div>
         </div>
 
         <div className="telemetry-tile">
           <div className="telemetry-label">
             <span>Trittfrequenz</span>
+            <span className="mono" style={{ color: 'var(--text-secondary)' }}>{telemetry.speedKmh.toFixed(1)} km/h</span>
           </div>
           <div className="telemetry-value">
             {telemetry.cadenceRpm}
             <span className="kpi-unit">rpm</span>
           </div>
           <div className="telemetry-sub">
-            <span>{mode === 'erg' ? `Ziel ${currentInterval?.cadenceTarget ?? 90} rpm` : 'Virtuell geschaltet'}</span>
-            <span className="mono">{telemetry.speedKmh.toFixed(1)} km/h</span>
+            <span>{mode === 'erg' ? `Ziel ${currentInterval?.cadenceTarget ?? 90} rpm` : `Steigung ${telemetry.currentGradePct.toFixed(1)} %`}</span>
+            <span>{mode === 'sim' ? `Rolle ${effectiveGradePct.toFixed(1)} %` : 'ERG aktiv'}</span>
           </div>
         </div>
 
         <div className="telemetry-tile">
           <div className="telemetry-label">
-            <span>Zeit & Distanz</span>
+            <span>{mode === 'erg' ? 'Intervall-Restzeit' : 'Fahrtzeit'}</span>
+            <span className="mono" style={{ color: 'var(--text-secondary)' }}>
+              {mode === 'erg' ? `Gesamt ${formatDuration(telemetry.elapsedSec)}` : `${telemetry.distanceKm.toFixed(2)} km`}
+            </span>
           </div>
-          <div className="telemetry-value">{formatDuration(telemetry.elapsedSec)}</div>
+          <div className="telemetry-value">
+            {mode === 'erg' ? formatDuration(intervalRemainingSec) : formatDuration(telemetry.elapsedSec)}
+          </div>
           <div className="telemetry-sub">
+            <span className="mono">
+              {mode === 'erg' ? `Noch ${formatDuration(workoutRemainingSec)}` : `${Math.round(telemetry.elevationGainM)} hm`}
+            </span>
             <span className="mono">{telemetry.distanceKm.toFixed(2)} km</span>
-            <span className="mono">{Math.round(telemetry.elevationGainM)} hm</span>
           </div>
+        </div>
+      </section>
+
+      {/* Pro 8-Cell Live Metrics Strip (All Cycling KPIs Visible at Once) */}
+      <section className="pro-metrics-strip" aria-label="Erweiterte Live-Kennzahlen">
+        <div className="pro-metric-cell">
+          <span className="pro-metric-label">Ø Watt</span>
+          <span className="pro-metric-val">{liveStats.avgPower} W</span>
+          <span className="pro-metric-sub">Max {liveStats.maxPower} W</span>
+        </div>
+        <div className="pro-metric-cell">
+          <span className="pro-metric-label">NP (30s)</span>
+          <span className="pro-metric-val" style={{ color: '#38bdf8' }}>{liveStats.normalizedPower} W</span>
+          <span className="pro-metric-sub">FTP {profile.ftp} W</span>
+        </div>
+        <div className="pro-metric-cell">
+          <span className="pro-metric-label">IF</span>
+          <span className="pro-metric-val">{liveStats.intensityFactor.toFixed(2)}</span>
+          <span className="pro-metric-sub">Intensität</span>
+        </div>
+        <div className="pro-metric-cell">
+          <span className="pro-metric-label">Live TSS</span>
+          <span className="pro-metric-val" style={{ color: '#fbbf24' }}>{liveStats.liveTss}</span>
+          <span className="pro-metric-sub">Ziel {activeWorkout.tss}</span>
+        </div>
+        <div className="pro-metric-cell">
+          <span className="pro-metric-label">Arbeit</span>
+          <span className="pro-metric-val">{liveStats.workKj} kJ</span>
+          <span className="pro-metric-sub">≈ {liveStats.workKj} kcal</span>
+        </div>
+        <div className="pro-metric-cell">
+          <span className="pro-metric-label">Live EF</span>
+          <span className="pro-metric-val">{liveStats.efficiencyFactor.toFixed(2)}</span>
+          <span className="pro-metric-sub">NP / Ø HF</span>
+        </div>
+        <div className="pro-metric-cell">
+          <span className="pro-metric-label">Distanz</span>
+          <span className="pro-metric-val">{telemetry.distanceKm.toFixed(1)} km</span>
+          <span className="pro-metric-sub">{telemetry.speedKmh.toFixed(1)} km/h</span>
+        </div>
+        <div className="pro-metric-cell">
+          <span className="pro-metric-label">Höhenmeter</span>
+          <span className="pro-metric-val">{Math.round(telemetry.elevationGainM)} m</span>
+          <span className="pro-metric-sub">
+            {mode === 'sim' ? `${telemetry.currentGradePct.toFixed(1)} %` : `ERG ${ergBiasPct} %`}
+          </span>
         </div>
       </section>
 
@@ -909,7 +1040,11 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
               <div className="mono" style={{ fontSize: 18, fontWeight: 700 }}>
                 {formatDuration(intervalRemainingSec)}
               </div>
-              <div className="card-meta">Restzeit Intervall</div>
+              <div className="card-meta">
+                {nextInterval
+                  ? `Danach: ${nextInterval.name} · ${Math.round(profile.ftp * nextInterval.targetFtpPct * (ergBiasPct / 100))} W (${formatDuration(nextInterval.durationSec)})`
+                  : 'Letztes Intervall'}
+              </div>
             </div>
           </div>
 
