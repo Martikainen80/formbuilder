@@ -13,6 +13,7 @@ import {
   Play,
   Plus,
   Share2,
+  ShieldCheck,
   SkipForward,
   SlidersHorizontal,
   Square,
@@ -27,6 +28,11 @@ import {
   getVirtualGear,
   VIRTUAL_GEARS,
 } from '../services/bluetooth/virtualShifting';
+import {
+  computeRidePhysiology,
+  getKarvonenHrZones,
+  getKarvonenZoneForBpm,
+} from '../services/fitness/physiologyEngine';
 import {
   buildStravaTcx,
   downloadTcxFile,
@@ -55,6 +61,7 @@ interface CockpitPageProps {
   onTrainerStateChange: (label: string, connected: boolean) => void;
   onSelectWorkout: (workout: StructuredWorkout) => void;
   onSaveActivity: (activity: RideActivity) => void;
+  onUpdateFtp?: (newFtp: number) => void;
 }
 
 function formatDuration(sec: number): string {
@@ -143,6 +150,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   onTrainerStateChange,
   onSelectWorkout,
   onSaveActivity,
+  onUpdateFtp,
 }) => {
   const btSupport = useMemo(() => getBluetoothSupport(), []);
   const [mode, setMode] = useState<TrainerControlMode>('erg');
@@ -160,11 +168,25 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   const [hrSensorName, setHrSensorName] = useState<string | null>(null);
   const [zwiftCtrlName, setZwiftCtrlName] = useState<string | null>(null);
   const [ergBiasPct, setErgBiasPct] = useState(100);
+  const [hrGuardAuto, setHrGuardAuto] = useState(true);
   const [virtualGear, setVirtualGear] = useState<number>(DEFAULT_VIRTUAL_GEAR);
   const [trainerDifficultyPct, setTrainerDifficultyPct] = useState<number>(75);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [stravaUploading, setStravaUploading] = useState(false);
-  const [lastSavedRide, setLastSavedRide] = useState<{ activity: RideActivity; tcx: string } | null>(null);
+  const [lastSavedRide, setLastSavedRide] = useState<{
+    activity: RideActivity;
+    tcx: string;
+    detectedNewFtp: number | null;
+    detectionSource?: string;
+    ftpAccepted?: boolean;
+  } | null>(null);
+
+  const karvonenZones = useMemo(
+    () => getKarvonenHrZones(profile.maxHr, profile.restingHrBaseline),
+    [profile.maxHr, profile.restingHrBaseline]
+  );
+  const z2HrCeiling = karvonenZones[1]?.maxBpm ?? 148;
+  const highHrSecondsRef = useRef(0);
 
   const [telemetry, setTelemetry] = useState<LiveTelemetry>({
     powerWatts: 0,
@@ -403,6 +425,29 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     setTelemetry((prev) => ({ ...prev, elapsedSec: acc }));
   };
 
+  // Z2 HF-Guard: if riding a Z1/Z2 ERG interval and HR stays above Karvonen Z2 ceiling,
+  // gently step ERG intensity down by 5% when Auto-Guard is enabled.
+  const isZ2HrHigh =
+    mode === 'erg' &&
+    isRunning &&
+    (currentInterval?.zone ?? 3) <= 2 &&
+    telemetry.heartRateBpm > z2HrCeiling + 2;
+
+  useEffect(() => {
+    if (!isZ2HrHigh) {
+      highHrSecondsRef.current = 0;
+      return;
+    }
+    highHrSecondsRef.current += 1;
+    if (hrGuardAuto && highHrSecondsRef.current >= 15 && ergBiasPct > 80) {
+      highHrSecondsRef.current = 0;
+      setErgBiasPct((b) => Math.max(80, b - 5));
+      setStatusMessage(
+        `HF-Guard aktiv: Puls lag über Z2-Limit (${z2HrCeiling} bpm) — ERG automatisch um −5 % gesenkt.`
+      );
+    }
+  }, [telemetry.elapsedSec, isZ2HrHigh, hrGuardAuto, ergBiasPct, z2HrCeiling]);
+
   const handleFinishRide = () => {
     setIsRunning(false);
     const count = Math.max(1, sampleCountRef.current);
@@ -411,6 +456,9 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     const durationMin = Math.max(1, Math.round(telemetry.elapsedSec / 60));
     const intensity = avgPower / Math.max(1, profile.ftp);
     const tss = Math.max(1, Math.round(((telemetry.elapsedSec * avgPower * intensity) / (profile.ftp * 3600)) * 100));
+
+    const isRampTest = mode === 'erg' && activeWorkout.id === 'wo-ftp-ramp-test';
+    const phys = computeRidePhysiology(trackpointsRef.current, profile.ftp, isRampTest);
 
     const title = mode === 'erg' ? activeWorkout.title : selectedRoute.name;
     const activity: RideActivity = {
@@ -426,6 +474,8 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       normalizedPower: Math.round(avgPower * 1.04),
       avgHr,
       tss,
+      efficiencyFactor: phys.efficiencyFactor,
+      aerobicDecouplingPct: phys.aerobicDecouplingPct,
       stravaSynced: false,
     };
 
@@ -435,8 +485,16 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       mode === 'sim' ? selectedRoute.points : undefined
     );
     onSaveActivity(activity);
-    setLastSavedRide({ activity, tcx });
-    setStatusMessage(`Fahrt "${title}" gespeichert (${durationMin} min · Ø ${avgPower} W · ${tss} TSS).`);
+    setLastSavedRide({
+      activity,
+      tcx,
+      detectedNewFtp: phys.detectedNewFtp,
+      detectionSource: phys.detectionSource,
+      ftpAccepted: false,
+    });
+    setStatusMessage(
+      `Fahrt "${title}" gespeichert (${durationMin} min · Ø ${avgPower} W · EF ${phys.efficiencyFactor} · Drift ${phys.aerobicDecouplingPct} %).`
+    );
   };
 
   const handleSendToStrava = async () => {
@@ -674,15 +732,22 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         <div className="telemetry-tile">
           <div className="telemetry-label">
             <span>Herzfrequenz</span>
-            <Heart size={14} color="#ef4444" />
+            {(() => {
+              const kz = getKarvonenZoneForBpm(telemetry.heartRateBpm, profile.maxHr, profile.restingHrBaseline);
+              return (
+                <span className="tag" style={{ color: kz.color, borderColor: `${kz.color}44` }}>
+                  HF-Z{kz.zone}
+                </span>
+              );
+            })()}
           </div>
           <div className="telemetry-value">
             {telemetry.heartRateBpm}
             <span className="kpi-unit">bpm</span>
           </div>
           <div className="telemetry-sub">
-            <span>{Math.round((telemetry.heartRateBpm / profile.maxHr) * 100)} % Max-HF</span>
-            <span>Whoop / BLE</span>
+            <span>Z2-Limit {z2HrCeiling} bpm</span>
+            <span>Karvonen</span>
           </div>
         </div>
 
@@ -802,6 +867,25 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         </section>
       )}
 
+      {/* Z2 HF-Guard Live Alert */}
+      {isZ2HrHigh && (
+        <div className="notice-banner warn" style={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <AlertTriangle size={18} color="#f59e0b" />
+            <span>
+              <strong>Puls zu hoch für Zone 2 (+{telemetry.heartRateBpm - z2HrCeiling} bpm über Z2-Limit):</strong>{' '}
+              Kühlung/Trinken prüfen oder Watt sanft absenken, damit du sauber aerob bleibst.
+            </span>
+          </div>
+          <button
+            className="btn btn-secondary btn-sm"
+            onClick={() => setErgBiasPct((b) => Math.max(75, b - 5))}
+          >
+            ERG sofort −5 %
+          </button>
+        </div>
+      )}
+
       {/* Mode Stage: ERG Interval Graph OR 3D Route Map / Route Builder */}
       {mode === 'erg' ? (
         <section className="surface-card">
@@ -870,65 +954,102 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         </div>
 
         {mode === 'erg' && (
-          <div className="bias-group">
-            <span style={{ fontSize: 12, color: 'var(--text-secondary)', marginRight: 4 }}>ERG-Intensität:</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
             <button
-              className="btn btn-secondary btn-sm"
-              onClick={() => setErgBiasPct((b) => Math.max(70, b - 5))}
-              aria-label="Intensität minus 5 Prozent"
+              id="btn-toggle-hr-guard"
+              className={`btn btn-sm ${hrGuardAuto ? 'btn-accent' : 'btn-secondary'}`}
+              onClick={() => setHrGuardAuto((v) => !v)}
+              title="Senkt im Z1/Z2-Training die ERG-Watt sanft ab, falls dein Puls zu hoch steigt"
             >
-              <Minus size={14} />
+              <ShieldCheck size={14} />
+              Z2 HF-Guard: {hrGuardAuto ? 'AUTO' : 'AUS'}
             </button>
-            <span className="mono" style={{ minWidth: 46, textAlign: 'center', fontWeight: 700 }}>
-              {ergBiasPct} %
-            </span>
-            <button
-              className="btn btn-secondary btn-sm"
-              onClick={() => setErgBiasPct((b) => Math.min(130, b + 5))}
-              aria-label="Intensität plus 5 Prozent"
-            >
-              <Plus size={14} />
-            </button>
+
+            <div className="bias-group">
+              <span style={{ fontSize: 12, color: 'var(--text-secondary)', marginRight: 4 }}>ERG:</span>
+              <button
+                className="btn btn-secondary btn-sm"
+                onClick={() => setErgBiasPct((b) => Math.max(70, b - 5))}
+                aria-label="Intensität minus 5 Prozent"
+              >
+                <Minus size={14} />
+              </button>
+              <span className="mono" style={{ minWidth: 46, textAlign: 'center', fontWeight: 700 }}>
+                {ergBiasPct} %
+              </span>
+              <button
+                className="btn btn-secondary btn-sm"
+                onClick={() => setErgBiasPct((b) => Math.min(130, b + 5))}
+                aria-label="Intensität plus 5 Prozent"
+              >
+                <Plus size={14} />
+              </button>
+            </div>
           </div>
         )}
       </section>
 
-      {/* Post-Ride Strava & TCX Export Bar */}
+      {/* Post-Ride Physiology, Auto-eFTP & Strava Export Bar */}
       {lastSavedRide && (
         <section
           className="surface-card"
-          style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}
+          style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
         >
-          <div>
-            <div className="card-title">Abgeschlossene Einheit: {lastSavedRide.activity.title}</div>
-            <div className="card-meta">
-              {lastSavedRide.activity.durationMin} min · Ø {lastSavedRide.activity.avgPower} W ·{' '}
-              {lastSavedRide.activity.tss} TSS · {lastSavedRide.activity.distanceKm} km
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+            <div>
+              <div className="card-title">Abgeschlossene Einheit: {lastSavedRide.activity.title}</div>
+              <div className="card-meta mono">
+                {lastSavedRide.activity.durationMin} min · Ø {lastSavedRide.activity.avgPower} W ·{' '}
+                {lastSavedRide.activity.tss} TSS · EF {lastSavedRide.activity.efficiencyFactor ?? '–'} · Pulsdrift{' '}
+                {lastSavedRide.activity.aerobicDecouplingPct ?? 0} %
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              <button
+                className="btn btn-secondary btn-sm"
+                onClick={() => downloadTcxFile(lastSavedRide.activity.title, lastSavedRide.tcx)}
+              >
+                <Download size={14} />
+                TCX herunterladen
+              </button>
+              <button
+                id="btn-send-strava"
+                className="btn btn-strava btn-sm"
+                onClick={handleSendToStrava}
+                disabled={stravaUploading || lastSavedRide.activity.stravaSynced}
+              >
+                <Share2 size={14} />
+                {lastSavedRide.activity.stravaSynced
+                  ? 'Auf Strava gesendet ✓'
+                  : stravaUploading
+                  ? 'Sende an Strava...'
+                  : 'Direkt an Strava senden'}
+              </button>
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-            <button
-              className="btn btn-secondary btn-sm"
-              onClick={() => downloadTcxFile(lastSavedRide.activity.title, lastSavedRide.tcx)}
-            >
-              <Download size={14} />
-              TCX herunterladen
-            </button>
-            <button
-              id="btn-send-strava"
-              className="btn btn-strava btn-sm"
-              onClick={handleSendToStrava}
-              disabled={stravaUploading || lastSavedRide.activity.stravaSynced}
-            >
-              <Share2 size={14} />
-              {lastSavedRide.activity.stravaSynced
-                ? 'Auf Strava gesendet ✓'
-                : stravaUploading
-                ? 'Sende an Strava...'
-                : 'Direkt an Strava senden'}
-            </button>
-          </div>
+          {lastSavedRide.detectedNewFtp && onUpdateFtp && (
+            <div className="notice-banner" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
+              <div>
+                <strong>Neue eFTP erkannt: {lastSavedRide.detectedNewFtp} W</strong>{' '}
+                <span style={{ color: 'var(--text-secondary)' }}>
+                  ({lastSavedRide.detectionSource} · bisher {profile.ftp} W)
+                </span>
+              </div>
+              <button
+                className="btn btn-accent btn-sm"
+                disabled={lastSavedRide.ftpAccepted}
+                onClick={() => {
+                  onUpdateFtp(lastSavedRide.detectedNewFtp!);
+                  setLastSavedRide({ ...lastSavedRide, ftpAccepted: true });
+                  setStatusMessage(`Neue FTP (${lastSavedRide.detectedNewFtp} W) erfolgreich übernommen!`);
+                }}
+              >
+                {lastSavedRide.ftpAccepted ? 'Neue FTP übernommen ✓' : `FTP auf ${lastSavedRide.detectedNewFtp} W aktualisieren`}
+              </button>
+            </div>
+          )}
         </section>
       )}
     </>

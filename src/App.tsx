@@ -55,9 +55,14 @@ function loadSaved<T>(key: string, fallback: T): T {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
-  const [profile, setProfile] = useState<RiderProfile>(() =>
-    loadSaved('fb_profile', DEFAULT_RIDER_PROFILE)
-  );
+  const [profile, setProfile] = useState<RiderProfile>(() => ({
+    ...DEFAULT_RIDER_PROFILE,
+    ...loadSaved<Partial<RiderProfile>>('fb_profile', {}),
+    powerBests: {
+      ...DEFAULT_RIDER_PROFILE.powerBests,
+      ...(loadSaved<Partial<RiderProfile>>('fb_profile', {}).powerBests ?? {}),
+    },
+  }));
   const [seasonPlan, setSeasonPlan] = useState<SeasonPlan>(() =>
     loadSaved('fb_season_plan', INITIAL_SEASON_PLAN)
   );
@@ -225,6 +230,13 @@ export default function App() {
               }}
               onSelectWorkout={setActiveWorkout}
               onSaveActivity={handleSaveActivity}
+              onUpdateFtp={(newFtp) =>
+                setProfile((prev) => ({
+                  ...prev,
+                  ftp: newFtp,
+                  powerBests: { ...prev.powerBests, ftp: newFtp },
+                }))
+              }
             />
           )}
 
@@ -266,6 +278,15 @@ export default function App() {
               formSummary={formSummary}
               whoopHistory={INITIAL_WHOOP_HISTORY}
               activities={activities}
+              onUpdateProfile={setProfile}
+              onAdoptTierGoal={(goalStatement, targetFtp) =>
+                setSeasonPlan((prev) => ({
+                  ...prev,
+                  focus: 'ftp',
+                  goalStatement,
+                  targetFtp,
+                }))
+              }
               onSyncStrava={handleSyncStrava}
             />
           )}

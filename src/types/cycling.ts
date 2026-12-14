@@ -65,15 +65,25 @@ export interface FormSummary {
   currentPhase: TrainingPhaseName;
 }
 
+export interface PowerBests {
+  s5: number;
+  m1: number;
+  m5: number;
+  ftp: number;
+}
+
 export interface RiderProfile {
   name: string;
   ftp: number; // Functional Threshold Power in Watts
   weightKg: number;
+  heightCm: number;
+  sex: 'male' | 'female';
   maxHr: number;
   restingHrBaseline: number;
   preferredTrainer: TrainerModel;
   weeklyGoalHours: number;
   trainingMethod: 'Polarized (80/20)' | 'Pyramidal' | 'Sweet Spot';
+  powerBests: PowerBests;
 }
 
 export interface WorkoutInterval {
@@ -142,6 +152,8 @@ export interface RideActivity {
   normalizedPower: number;
   avgHr: number;
   tss: number;
+  efficiencyFactor?: number; // NP / avgHr
+  aerobicDecouplingPct?: number; // Pw:Hr drift %
   stravaSynced: boolean;
   stravaActivityId?: string;
 }
