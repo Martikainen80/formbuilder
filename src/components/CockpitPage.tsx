@@ -366,7 +366,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   const handleConnectTrainer = async () => {
     setStatusMessage(null);
     try {
-      const name = await ftmsController.connectTrainer(
+      const { name, protocol } = await ftmsController.connectTrainer(
         (sample) => {
           setTelemetry((prev) => ({
             ...prev,
@@ -383,9 +383,16 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       );
       setIsSimulator(false);
       onTrainerStateChange(name, true);
-      setStatusMessage(`Verbunden mit ${name} (FTMS ERG & SIM + Virtual Shifting bereit).`);
+      const protoLabel =
+        protocol === 'tacx-fec'
+          ? 'Tacx FE-C (ERG & SIM)'
+          : protocol === 'ftms'
+          ? 'FTMS (ERG & SIM)'
+          : 'Powermeter (nur Lesen)';
+      setStatusMessage(`Verbunden mit ${name} via ${protoLabel}.`);
     } catch (err: any) {
-      setStatusMessage(err?.message || 'Bluetooth-Kopplung abgebrochen.');
+      const detail = err?.name && err?.message ? `${err.name}: ${err.message}` : err?.message || 'Bluetooth-Kopplung abgebrochen.';
+      setStatusMessage(`Bluetooth-Fehler — ${detail}`);
     }
   };
 
