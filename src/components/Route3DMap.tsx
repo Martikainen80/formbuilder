@@ -1,12 +1,23 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as maplibregl from 'maplibre-gl';
+import { Check, MapPin, RotateCcw, Search } from 'lucide-react';
+import {
+  buildCyclingRouteFromWaypoints,
+  searchPlaces,
+  type ClickedWaypoint,
+  type PlaceSuggestion,
+} from '../services/routes/routeBuilder';
 import type { RoutePoint, VirtualRoute } from '../types/cycling';
 
 interface Route3DMapProps {
   route: VirtualRoute;
   currentDistanceKm: number;
   currentGradePct: number;
+  effectiveGradePct?: number;
   mapboxToken?: string;
+  builderMode?: boolean;
+  onRouteCreated?: (newRoute: VirtualRoute) => void;
+  onExitBuilder?: () => void;
 }
 
 function getGradeColor(gradePct: number): string {
@@ -45,18 +56,33 @@ export const Route3DMap: React.FC<Route3DMapProps> = ({
   route,
   currentDistanceKm,
   currentGradePct,
+  effectiveGradePct,
   mapboxToken,
+  builderMode = false,
+  onRouteCreated,
+  onExitBuilder,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
-  const markerRef = useRef<maplibregl.Marker | null>(null);
+  const riderMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const waypointMarkersRef = useRef<maplibregl.Marker[]>([]);
+  const builderModeRef = useRef(builderMode);
+  builderModeRef.current = builderMode;
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [suggestions, setSuggestions] = useState<PlaceSuggestion[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [waypoints, setWaypoints] = useState<ClickedWaypoint[]>([]);
+  const [customRouteName, setCustomRouteName] = useState('');
+  const [buildingRoute, setBuildingRoute] = useState(false);
+  const [builderError, setBuilderError] = useState<string | null>(null);
 
   const currentPoint = useMemo(
     () => getRoutePointAtDistance(route.points, currentDistanceKm),
     [route.points, currentDistanceKm]
   );
 
-  // Initialize MapLibre GL map (supports dark basemap out-of-the-box + optional Mapbox satellite/3D)
+  // Initialize MapLibre GL map
   useEffect(() => {
     if (!containerRef.current) return;
 
@@ -86,9 +112,9 @@ export const Route3DMap: React.FC<Route3DMapProps> = ({
         ],
       },
       center: [start.lng, start.lat],
-      zoom: 13.5,
-      pitch: 58,
-      bearing: -25,
+      zoom: builderMode ? 12.2 : 13.5,
+      pitch: builderMode ? 0 : 58,
+      bearing: builderMode ? 0 : -25,
       attributionControl: false,
     });
 
@@ -129,6 +155,13 @@ export const Route3DMap: React.FC<Route3DMapProps> = ({
       });
     });
 
+    // Click handler for Route Builder mode
+    map.on('click', (e) => {
+      if (!builderModeRef.current) return;
+      setBuilderError(null);
+      setWaypoints((prev) => [...prev, { lat: e.lngLat.lat, lng: e.lngLat.lng }]);
+    });
+
     const el = document.createElement('div');
     el.style.width = '18px';
     el.style.height = '18px';
@@ -142,27 +175,108 @@ export const Route3DMap: React.FC<Route3DMapProps> = ({
       .addTo(map);
 
     mapRef.current = map;
-    markerRef.current = marker;
+    riderMarkerRef.current = marker;
 
     return () => {
+      waypointMarkersRef.current.forEach((m) => m.remove());
+      waypointMarkersRef.current = [];
       marker.remove();
       map.remove();
       mapRef.current = null;
-      markerRef.current = null;
+      riderMarkerRef.current = null;
     };
   }, [route, mapboxToken]);
 
-  // Follow rider smoothly as distance increases
+  // Adjust pitch/cursor cleanly when toggling builderMode
   useEffect(() => {
-    if (!mapRef.current || !markerRef.current) return;
-    markerRef.current.setLngLat([currentPoint.lng, currentPoint.lat]);
+    const map = mapRef.current;
+    if (!map) return;
+    map.getCanvas().style.cursor = builderMode ? 'crosshair' : '';
+    map.easeTo({
+      pitch: builderMode ? 0 : 58,
+      bearing: builderMode ? 0 : -25,
+      zoom: builderMode ? 12 : 13.5,
+      duration: 500,
+    });
+    if (!builderMode) {
+      setWaypoints([]);
+      setSuggestions([]);
+      setBuilderError(null);
+    }
+  }, [builderMode]);
+
+  // Render numbered waypoint pins when clicking in Builder Mode
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    waypointMarkersRef.current.forEach((m) => m.remove());
+    waypointMarkersRef.current = waypoints.map((wp, idx) => {
+      const pin = document.createElement('div');
+      pin.style.width = '24px';
+      pin.style.height = '24px';
+      pin.style.borderRadius = '50%';
+      pin.style.background = idx === 0 ? '#22c55e' : idx === waypoints.length - 1 ? '#ef4444' : '#38bdf8';
+      pin.style.color = '#0b0d10';
+      pin.style.fontWeight = '700';
+      pin.style.fontSize = '11px';
+      pin.style.display = 'grid';
+      pin.style.placeItems = 'center';
+      pin.style.border = '2px solid #ffffff';
+      pin.textContent = idx === 0 ? 'S' : idx === waypoints.length - 1 && waypoints.length > 1 ? 'Z' : String(idx + 1);
+      return new maplibregl.Marker({ element: pin }).setLngLat([wp.lng, wp.lat]).addTo(map);
+    });
+  }, [waypoints]);
+
+  // Follow rider smoothly in Ride Mode
+  useEffect(() => {
+    if (builderMode || !mapRef.current || !riderMarkerRef.current) return;
+    riderMarkerRef.current.setLngLat([currentPoint.lng, currentPoint.lat]);
     mapRef.current.easeTo({
       center: [currentPoint.lng, currentPoint.lat],
       duration: 600,
     });
-  }, [currentPoint.lat, currentPoint.lng]);
+  }, [currentPoint.lat, currentPoint.lng, builderMode]);
 
-  // Build ClimbPro SVG Elevation Profile
+  const handlePlaceSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!searchQuery.trim()) return;
+    setSearching(true);
+    setBuilderError(null);
+    try {
+      const results = await searchPlaces(searchQuery);
+      setSuggestions(results);
+      if (results.length === 0) {
+        setBuilderError('Kein Ort gefunden — probiere z. B. "Airolo", "Andermatt" oder "Interlaken".');
+      }
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const handleSelectPlace = (place: PlaceSuggestion) => {
+    setSuggestions([]);
+    setSearchQuery(place.label.split(',')[0]);
+    mapRef.current?.flyTo({ center: [place.lng, place.lat], zoom: 12.6, duration: 800 });
+  };
+
+  const handleBuildRoute = async () => {
+    if (waypoints.length < 2) return;
+    setBuildingRoute(true);
+    setBuilderError(null);
+    try {
+      const created = await buildCyclingRouteFromWaypoints(waypoints, customRouteName);
+      setWaypoints([]);
+      setCustomRouteName('');
+      onRouteCreated?.(created);
+      onExitBuilder?.();
+    } catch (err: any) {
+      setBuilderError(err?.message || 'Route konnte nicht berechnet werden.');
+    } finally {
+      setBuildingRoute(false);
+    }
+  };
+
+  // ClimbPro SVG Elevation Profile
   const profileSvg = useMemo(() => {
     const pts = route.points;
     if (pts.length < 2) return null;
@@ -198,34 +312,119 @@ export const Route3DMap: React.FC<Route3DMapProps> = ({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <div className="map-stage">
+      {/* Inline Route Builder Controls when active */}
+      {builderMode && (
+        <div className="surface-card surface-card-tight" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <MapPin size={16} color="#22c55e" />
+              <strong style={{ fontSize: 13.5 }}>Eigene Strecke auf der Karte klicken</strong>
+              <span className="tag tag-blue">{waypoints.length} Punkte gesetzt</span>
+            </div>
+            <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+              1. Ort suchen → 2. Start (S) & Ziel (Z) auf der Karte klicken → 3. Route berechnen
+            </span>
+          </div>
+
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <form onSubmit={handlePlaceSearch} style={{ display: 'flex', gap: 6, flex: '1 1 220px' }}>
+              <input
+                type="text"
+                className="text-input"
+                placeholder="Ort oder Pass suchen (z.B. Airolo, Andermatt, Zürich)..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+              <button type="submit" className="btn btn-secondary btn-sm" disabled={searching}>
+                <Search size={14} />
+                {searching ? '...' : 'Suchen'}
+              </button>
+            </form>
+
+            <input
+              type="text"
+              className="text-input"
+              style={{ flex: '1 1 180px' }}
+              placeholder="Routenname (optional)"
+              value={customRouteName}
+              onChange={(e) => setCustomRouteName(e.target.value)}
+            />
+
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => setWaypoints([])}
+              disabled={waypoints.length === 0}
+            >
+              <RotateCcw size={14} />
+              Leeren
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-accent btn-sm"
+              onClick={handleBuildRoute}
+              disabled={waypoints.length < 2 || buildingRoute}
+            >
+              <Check size={14} />
+              {buildingRoute ? 'Berechne Höhenprofil...' : 'Rennrad-Route berechnen'}
+            </button>
+          </div>
+
+          {suggestions.length > 0 && (
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {suggestions.map((s) => (
+                <button
+                  key={`${s.lat}-${s.lng}`}
+                  type="button"
+                  className="prompt-chip"
+                  onClick={() => handleSelectPlace(s)}
+                >
+                  {s.label.split(',').slice(0, 2).join(',')}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {builderError && <div style={{ fontSize: 12.5, color: '#fca5a5' }}>{builderError}</div>}
+        </div>
+      )}
+
+      <div className="map-stage" style={{ height: builderMode ? 410 : 360 }}>
         <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
 
-        <div className="map-hud-overlay">
-          <div className="map-hud-pill">
-            <div>
-              <div style={{ fontWeight: 700, fontSize: 13 }}>{route.name}</div>
-              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                {route.region} · {currentPoint.eleM} m ü. M. · noch {remainingKm.toFixed(1)} km
+        {!builderMode && (
+          <div className="map-hud-overlay">
+            <div className="map-hud-pill">
+              <div>
+                <div style={{ fontWeight: 700, fontSize: 13 }}>{route.name}</div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                  {route.region} · {currentPoint.eleM} m ü. M. · noch {remainingKm.toFixed(1)} km
+                </div>
               </div>
             </div>
-          </div>
 
-          <div className="map-hud-pill">
-            <div style={{ textAlign: 'right' }}>
-              <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)', textTransform: 'uppercase' }}>
-                Aktuelle Steigung (FTMS SIM)
-              </div>
-              <div className="grade-badge" style={{ color: getGradeColor(currentGradePct) }}>
-                {currentGradePct >= 0 ? `+${currentGradePct.toFixed(1)}` : currentGradePct.toFixed(1)} %
+            <div className="map-hud-pill">
+              <div style={{ textAlign: 'right' }}>
+                <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)', textTransform: 'uppercase' }}>
+                  Strecken-Steigung
+                </div>
+                <div className="grade-badge" style={{ color: getGradeColor(currentGradePct) }}>
+                  {currentGradePct >= 0 ? `+${currentGradePct.toFixed(1)}` : currentGradePct.toFixed(1)} %
+                </div>
+                {effectiveGradePct !== undefined && (
+                  <div className="mono" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                    Rolle: {effectiveGradePct >= 0 ? `+${effectiveGradePct.toFixed(1)}` : effectiveGradePct.toFixed(1)} %
+                  </div>
+                )}
               </div>
             </div>
           </div>
-        </div>
+        )}
       </div>
 
       {/* ClimbPro-style Live Elevation Profile */}
-      {profileSvg && (
+      {!builderMode && profileSvg && (
         <div className="surface-card surface-card-tight">
           <div className="card-header" style={{ marginBottom: 8 }}>
             <span className="card-title">Live-Höhenprofil (ClimbPro)</span>

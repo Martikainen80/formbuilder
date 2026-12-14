@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bluetooth,
   BluetoothConnected,
   Download,
+  Gamepad2,
   Heart,
+  MapPin,
   Minus,
   Mountain,
   Pause,
@@ -12,12 +14,19 @@ import {
   Plus,
   Share2,
   SkipForward,
+  SlidersHorizontal,
   Square,
   Upload,
   Zap,
 } from 'lucide-react';
 import { getPowerZone, VIRTUAL_ROUTES, ZONE_META } from '../data/mockData';
 import { ftmsController, getBluetoothSupport } from '../services/bluetooth/ftms';
+import {
+  computeVirtualShiftEffectiveGrade,
+  DEFAULT_VIRTUAL_GEAR,
+  getVirtualGear,
+  VIRTUAL_GEARS,
+} from '../services/bluetooth/virtualShifting';
 import {
   buildStravaTcx,
   downloadTcxFile,
@@ -52,6 +61,15 @@ function formatDuration(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = sec % 60;
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function loadCustomRoutes(): VirtualRoute[] {
+  try {
+    const raw = localStorage.getItem('fb_custom_routes');
+    return raw ? (JSON.parse(raw) as VirtualRoute[]) : [];
+  } catch {
+    return [];
+  }
 }
 
 function parseSimpleGpx(xmlText: string, fileName: string): VirtualRoute | null {
@@ -128,17 +146,22 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
 }) => {
   const btSupport = useMemo(() => getBluetoothSupport(), []);
   const [mode, setMode] = useState<TrainerControlMode>('erg');
-  const [routes, setRoutes] = useState<VirtualRoute[]>(VIRTUAL_ROUTES);
+  const [customRoutes, setCustomRoutes] = useState<VirtualRoute[]>(() => loadCustomRoutes());
+  const routes = useMemo(() => [...customRoutes, ...VIRTUAL_ROUTES], [customRoutes]);
   const [selectedRouteId, setSelectedRouteId] = useState<string>(VIRTUAL_ROUTES[0].id);
   const selectedRoute = useMemo(
     () => routes.find((r) => r.id === selectedRouteId) ?? routes[0],
     [routes, selectedRouteId]
   );
 
+  const [builderMode, setBuilderMode] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
   const [isSimulator, setIsSimulator] = useState(true);
   const [hrSensorName, setHrSensorName] = useState<string | null>(null);
+  const [zwiftCtrlName, setZwiftCtrlName] = useState<string | null>(null);
   const [ergBiasPct, setErgBiasPct] = useState(100);
+  const [virtualGear, setVirtualGear] = useState<number>(DEFAULT_VIRTUAL_GEAR);
+  const [trainerDifficultyPct, setTrainerDifficultyPct] = useState<number>(75);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [stravaUploading, setStravaUploading] = useState(false);
   const [lastSavedRide, setLastSavedRide] = useState<{ activity: RideActivity; tcx: string } | null>(null);
@@ -159,6 +182,37 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   const powerSumRef = useRef(0);
   const hrSumRef = useRef(0);
   const sampleCountRef = useRef(0);
+
+  // Persist custom routes
+  useEffect(() => {
+    try {
+      localStorage.setItem('fb_custom_routes', JSON.stringify(customRoutes));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [customRoutes]);
+
+  const handleShiftGear = useCallback((delta: 1 | -1) => {
+    setVirtualGear((g) => Math.max(1, Math.min(VIRTUAL_GEARS.length, g + delta)));
+  }, []);
+
+  // Keyboard shortcuts for virtual shifting in SIM mode (ArrowUp / ArrowDown)
+  useEffect(() => {
+    if (mode !== 'sim' || builderMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'ArrowUp' || e.key === '+') {
+        e.preventDefault();
+        handleShiftGear(1);
+      } else if (e.key === 'ArrowDown' || e.key === '-') {
+        e.preventDefault();
+        handleShiftGear(-1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mode, builderMode, handleShiftGear]);
 
   // Resolve current interval from elapsedSec
   const { currentIntervalIndex, currentInterval, intervalRemainingSec } = useMemo(() => {
@@ -186,15 +240,27 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     profile.ftp * (currentInterval?.targetFtpPct ?? 0.6) * (ergBiasPct / 100)
   );
 
-  // Push ERG target power or SIM grade to real FTMS smart trainer
+  const effectiveGradePct = useMemo(
+    () =>
+      computeVirtualShiftEffectiveGrade(
+        telemetry.currentGradePct,
+        trainerDifficultyPct,
+        virtualGear
+      ),
+    [telemetry.currentGradePct, trainerDifficultyPct, virtualGear]
+  );
+
+  const currentGearMeta = useMemo(() => getVirtualGear(virtualGear), [virtualGear]);
+
+  // Push ERG target power or SIM virtual-shifted grade to real FTMS smart trainer
   useEffect(() => {
     if (!trainerConnected || isSimulator || !isRunning) return;
     if (mode === 'erg') {
       ftmsController.setTargetPower(targetWatts);
     } else {
-      ftmsController.setSimulationGrade(telemetry.currentGradePct);
+      ftmsController.setSimulationGrade(effectiveGradePct);
     }
-  }, [trainerConnected, isSimulator, isRunning, mode, targetWatts, telemetry.currentGradePct]);
+  }, [trainerConnected, isSimulator, isRunning, mode, targetWatts, effectiveGradePct]);
 
   // 1-second ride timer & realistic simulator physics
   useEffect(() => {
@@ -213,14 +279,17 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         }
 
         if (isSimulator) {
+          const gearFactor = 0.8 + (virtualGear / VIRTUAL_GEARS.length) * 0.45;
           const desiredPower =
             mode === 'erg'
               ? targetWatts
-              : Math.round(profile.ftp * (0.72 + Math.max(0, grade) * 0.028));
+              : Math.round(profile.ftp * (0.64 + Math.max(0, grade) * 0.025) * gearFactor);
           const jitter = Math.round((Math.random() - 0.5) * 8);
           power = Math.max(60, Math.round(prev.powerWatts * 0.65 + (desiredPower + jitter) * 0.35));
           cadence = Math.round(
-            (mode === 'erg' ? currentInterval?.cadenceTarget ?? 90 : Math.max(68, 92 - grade * 2)) +
+            (mode === 'erg'
+              ? currentInterval?.cadenceTarget ?? 90
+              : Math.max(64, Math.min(102, 96 - grade * 1.4 - (virtualGear - 12) * 1.1))) +
               (Math.random() - 0.5) * 4
           );
           const targetHr = Math.min(
@@ -230,7 +299,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
           hr = Math.round(prev.heartRateBpm * 0.92 + targetHr * 0.08);
         }
 
-        // Physics speed estimate from power + grade + rider weight
+        // Physics speed estimate from power + actual route grade
         const slopeFactor = mode === 'sim' ? Math.max(0.28, 1 - grade * 0.062) : 1;
         const speedKmh =
           power > 15 ? Number(Math.max(7, Math.min(54, Math.cbrt(power) * 5.2 * slopeFactor)).toFixed(1)) : 0;
@@ -270,7 +339,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     }, 1000);
 
     return () => window.clearInterval(timer);
-  }, [isRunning, isSimulator, mode, targetWatts, currentInterval, profile, selectedRoute.points]);
+  }, [isRunning, isSimulator, mode, targetWatts, currentInterval, profile, selectedRoute.points, virtualGear]);
 
   const handleConnectTrainer = async () => {
     setStatusMessage(null);
@@ -292,7 +361,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       );
       setIsSimulator(false);
       onTrainerStateChange(name, true);
-      setStatusMessage(`Verbunden mit ${name} (FTMS ERG & SIM bereit).`);
+      setStatusMessage(`Verbunden mit ${name} (FTMS ERG & SIM + Virtual Shifting bereit).`);
     } catch (err: any) {
       setStatusMessage(err?.message || 'Bluetooth-Kopplung abgebrochen.');
     }
@@ -307,6 +376,22 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       setStatusMessage(`Herzfrequenz-Sensor verbunden: ${name}`);
     } catch (err: any) {
       setStatusMessage(err?.message || 'Herzfrequenz-Kopplung abgebrochen.');
+    }
+  };
+
+  const handleConnectZwiftController = async () => {
+    try {
+      const name = await ftmsController.connectZwiftController(
+        (delta) => handleShiftGear(delta),
+        () => {
+          setZwiftCtrlName(null);
+          setStatusMessage('Zwift Ride / Click Controller wurde getrennt.');
+        }
+      );
+      setZwiftCtrlName(name);
+      setStatusMessage(`Zwift Schaltung verbunden: ${name} — Schalthebel steuern jetzt Gang 1–24.`);
+    } catch (err: any) {
+      setStatusMessage(err?.message || 'Zwift-Controller-Kopplung abgebrochen.');
     }
   };
 
@@ -331,6 +416,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     const activity: RideActivity = {
       id: `act-${Date.now()}`,
       date: new Date().toLocaleDateString('de-CH'),
+      isoDate: new Date().toISOString().slice(0, 10),
       title,
       mode,
       durationMin,
@@ -383,13 +469,28 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     const text = await file.text();
     const parsed = parseSimpleGpx(text, file.name);
     if (parsed) {
-      setRoutes((prev) => [parsed, ...prev]);
+      setCustomRoutes((prev) => [parsed, ...prev]);
       setSelectedRouteId(parsed.id);
       setMode('sim');
+      setBuilderMode(false);
       setStatusMessage(`GPX-Route "${parsed.name}" (${parsed.distanceKm} km, ${parsed.elevationGainM} hm) geladen.`);
     } else {
       setStatusMessage('Konnte GPX-Datei nicht lesen. Bitte gültige GPX-Track-Datei wählen.');
     }
+  };
+
+  const handleRouteCreated = (newRoute: VirtualRoute) => {
+    setCustomRoutes((prev) => [newRoute, ...prev]);
+    setSelectedRouteId(newRoute.id);
+    setTelemetry((p) => ({
+      ...p,
+      distanceKm: 0,
+      elevationGainM: 0,
+      currentGradePct: newRoute.points[0]?.gradePct ?? 0,
+    }));
+    setStatusMessage(
+      `Eigene Route "${newRoute.name}" berechnet (${newRoute.distanceKm} km · ${newRoute.elevationGainM} hm · Ø ${newRoute.avgGradePct} %) und gespeichert!`
+    );
   };
 
   const currentZone = getPowerZone(telemetry.powerWatts, profile.ftp);
@@ -401,7 +502,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         <div>
           <h1 className="page-title">Live-Ride Cockpit</h1>
           <p className="page-subtitle">
-            Direkte Bluetooth-FTMS-Steuerung für KICKR CORE & Tacx NEO — ERG-Intervalle oder 3D-Steigungsstrecke.
+            KICKR CORE & Tacx NEO (FTMS), Zwift Ride Virtual Shifting (24 Gänge) und 3D-Steigungsrouten.
           </p>
         </div>
 
@@ -411,7 +512,10 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
             role="tab"
             aria-selected={mode === 'erg'}
             className={`cockpit-mode-tab ${mode === 'erg' ? 'active' : ''}`}
-            onClick={() => setMode('erg')}
+            onClick={() => {
+              setMode('erg');
+              setBuilderMode(false);
+            }}
           >
             <Zap size={14} />
             ERG Workout
@@ -435,15 +539,15 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
           <AlertTriangle size={18} color="#f59e0b" style={{ flexShrink: 0, marginTop: 2 }} />
           <div>
             <strong>Hinweis für iPhone / iPad & Browser:</strong> {btSupport.reason} Der eingebaute{' '}
-            <strong>Trainer-Simulator</strong> ist aktiv, damit du ERG, 3D-Steigung und Strava-Export sofort testen
-            kannst.
+            <strong>Trainer-Simulator</strong> ist aktiv, damit du ERG, 3D-Steigung, Virtuelles Schalten und
+            Strava-Export sofort testen kannst.
           </div>
         </div>
       )}
 
       {/* Trainer & Sensor Connection Bar */}
       <section className="cockpit-controls">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <button
             id="btn-connect-trainer"
             className="btn btn-secondary btn-sm"
@@ -452,6 +556,17 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
           >
             {trainerConnected ? <BluetoothConnected size={15} color="#22c55e" /> : <Bluetooth size={15} />}
             {trainerConnected ? trainerLabel : 'KICKR / Tacx verbinden'}
+          </button>
+
+          <button
+            id="btn-connect-zwift"
+            className="btn btn-secondary btn-sm"
+            onClick={handleConnectZwiftController}
+            disabled={!btSupport.supported}
+            title="Zwift Ride Lenker-Schalthebel oder Zwift Click per Bluetooth verbinden"
+          >
+            <Gamepad2 size={15} color={zwiftCtrlName ? '#22c55e' : undefined} />
+            {zwiftCtrlName ? zwiftCtrlName : 'Zwift Ride Schaltung'}
           </button>
 
           <button
@@ -499,10 +614,11 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
               <select
                 aria-label="3D-Strecke wählen"
                 className="text-input"
-                style={{ width: 'auto', padding: '7px 10px', fontSize: 12.5 }}
+                style={{ width: 'auto', maxWidth: 260, padding: '7px 10px', fontSize: 12.5 }}
                 value={selectedRoute.id}
                 onChange={(e) => {
                   setSelectedRouteId(e.target.value);
+                  setBuilderMode(false);
                   setTelemetry((p) => ({ ...p, distanceKm: 0, elevationGainM: 0 }));
                 }}
               >
@@ -512,9 +628,19 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
                   </option>
                 ))}
               </select>
+
+              <button
+                id="btn-toggle-route-builder"
+                className={`btn btn-sm ${builderMode ? 'btn-accent' : 'btn-secondary'}`}
+                onClick={() => setBuilderMode((b) => !b)}
+              >
+                <MapPin size={14} />
+                {builderMode ? 'Builder schliessen' : 'Eigene Route klicken'}
+              </button>
+
               <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer' }}>
                 <Upload size={14} />
-                GPX laden
+                GPX
                 <input type="file" accept=".gpx" onChange={handleGpxUpload} style={{ display: 'none' }} />
               </label>
             </>
@@ -539,7 +665,9 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
           </div>
           <div className="telemetry-sub">
             <span className="mono">{(telemetry.powerWatts / profile.weightKg).toFixed(2)} W/kg</span>
-            <span>{mode === 'erg' ? `Ziel ${targetWatts} W` : `SIM ${telemetry.currentGradePct.toFixed(1)} %`}</span>
+            <span>
+              {mode === 'erg' ? `Ziel ${targetWatts} W` : `Gang ${virtualGear} (${currentGearMeta.label})`}
+            </span>
           </div>
         </div>
 
@@ -567,7 +695,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
             <span className="kpi-unit">rpm</span>
           </div>
           <div className="telemetry-sub">
-            <span>{mode === 'erg' ? `Ziel ${currentInterval?.cadenceTarget ?? 90} rpm` : 'Frei'}</span>
+            <span>{mode === 'erg' ? `Ziel ${currentInterval?.cadenceTarget ?? 90} rpm` : 'Virtuell geschaltet'}</span>
             <span className="mono">{telemetry.speedKmh.toFixed(1)} km/h</span>
           </div>
         </div>
@@ -584,7 +712,97 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         </div>
       </section>
 
-      {/* Mode Stage: ERG Interval Graph OR 3D Route Map */}
+      {/* Virtual 24-Speed Shifting + Grade Realism Bar (SIM Mode for Zwift Ride / Cog) */}
+      {mode === 'sim' && !builderMode && (
+        <section
+          className="surface-card surface-card-tight"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 18,
+            flexWrap: 'wrap',
+          }}
+        >
+          {/* 24-Gear Virtual Shifter */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <div>
+              <div style={{ fontSize: 11, textTransform: 'uppercase', color: 'var(--text-tertiary)', fontWeight: 600 }}>
+                Virtuelle Schaltung (Zwift Ride / Cog)
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                Übersetzung <span className="mono">{currentGearMeta.label}</span> · Tasten ↑/↓ oder Zwift-Hebel
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <button
+                id="btn-gear-down"
+                className="btn btn-secondary btn-lg"
+                onClick={() => handleShiftGear(-1)}
+                disabled={virtualGear <= 1}
+                aria-label="Runterschalten (leichterer Gang)"
+                style={{ minWidth: 52 }}
+              >
+                <Minus size={18} />
+              </button>
+
+              <div
+                style={{
+                  minWidth: 84,
+                  textAlign: 'center',
+                  padding: '6px 12px',
+                  borderRadius: 10,
+                  background: 'var(--bg-canvas)',
+                  border: '1px solid var(--border-default)',
+                }}
+              >
+                <div className="mono" style={{ fontSize: 22, fontWeight: 700, lineHeight: 1.1 }}>
+                  {virtualGear}
+                  <span style={{ fontSize: 12, color: 'var(--text-tertiary)', fontWeight: 500 }}>/24</span>
+                </div>
+                <div style={{ fontSize: 10, color: 'var(--text-tertiary)', textTransform: 'uppercase' }}>Gang</div>
+              </div>
+
+              <button
+                id="btn-gear-up"
+                className="btn btn-secondary btn-lg"
+                onClick={() => handleShiftGear(1)}
+                disabled={virtualGear >= VIRTUAL_GEARS.length}
+                aria-label="Hochschalten (schwererer Gang)"
+                style={{ minWidth: 52 }}
+              >
+                <Plus size={18} />
+              </button>
+            </div>
+          </div>
+
+          {/* Trainer Difficulty / Grade Realism Slider */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flex: '1 1 240px', maxWidth: 360 }}>
+            <SlidersHorizontal size={16} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
+            <div style={{ flex: 1 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 4 }}>
+                <span style={{ color: 'var(--text-secondary)' }}>Steigungs-Realismus</span>
+                <strong className="mono" style={{ color: 'var(--accent-brand)' }}>
+                  {trainerDifficultyPct} %
+                </strong>
+              </div>
+              <input
+                id="slider-trainer-difficulty"
+                type="range"
+                min={25}
+                max={100}
+                step={5}
+                value={trainerDifficultyPct}
+                onChange={(e) => setTrainerDifficultyPct(Number(e.target.value))}
+                style={{ width: '100%', accentColor: '#38bdf8' }}
+              />
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Mode Stage: ERG Interval Graph OR 3D Route Map / Route Builder */}
       {mode === 'erg' ? (
         <section className="surface-card">
           <div className="card-header">
@@ -616,7 +834,11 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
           route={selectedRoute}
           currentDistanceKm={telemetry.distanceKm}
           currentGradePct={telemetry.currentGradePct}
+          effectiveGradePct={effectiveGradePct}
           mapboxToken={mapboxToken}
+          builderMode={builderMode}
+          onRouteCreated={handleRouteCreated}
+          onExitBuilder={() => setBuilderMode(false)}
         />
       )}
 
@@ -673,7 +895,10 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
 
       {/* Post-Ride Strava & TCX Export Bar */}
       {lastSavedRide && (
-        <section className="surface-card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+        <section
+          className="surface-card"
+          style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}
+        >
           <div>
             <div className="card-title">Abgeschlossene Einheit: {lastSavedRide.activity.title}</div>
             <div className="card-meta">

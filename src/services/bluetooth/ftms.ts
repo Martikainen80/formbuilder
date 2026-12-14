@@ -10,6 +10,13 @@ const FTMS_CONTROL_POINT_UUID = 0x2ad9;
 const HR_SERVICE_UUID = 0x180d;
 const HR_MEASUREMENT_UUID = 0x2a37;
 
+// Zwift Ride / Zwift Click / Zwift Play BLE Control Service (community-documented)
+const ZWIFT_CTRL_SERVICE_UUID = '00000001-19ca-4651-86e5-fa29dcdd09d1';
+const ZWIFT_CTRL_ALT_SERVICE_UUID = 0xfc82;
+const ZWIFT_CTRL_ASYNC_CHAR_UUID = '00000002-19ca-4651-86e5-fa29dcdd09d1';
+const ZWIFT_CTRL_SYNC_RX_CHAR_UUID = '00000003-19ca-4651-86e5-fa29dcdd09d1';
+const ZWIFT_RIDE_ON_HANDSHAKE = new Uint8Array([0x52, 0x69, 0x64, 0x65, 0x4f, 0x6e]); // "RideOn"
+
 export interface FtmsDataSample {
   powerWatts?: number;
   cadenceRpm?: number;
@@ -99,6 +106,8 @@ export class FtmsTrainerController {
   private device: any = null;
   private controlPoint: any = null;
   private hrDevice: any = null;
+  private zwiftDevice: any = null;
+  private lastShiftTs = 0;
   private onDataCallback: ((sample: FtmsDataSample) => void) | null = null;
   private onDisconnectCallback: (() => void) | null = null;
   private writeQueue: Promise<void> = Promise.resolve();
@@ -184,6 +193,92 @@ export class FtmsTrainerController {
   }
 
   /**
+   * Connects Zwift Ride handlebar controllers, Zwift Click, or Zwift Play via BLE
+   * and maps shift button notifications to `onShift(1 | -1)`.
+   */
+  public async connectZwiftController(
+    onShift: (delta: 1 | -1) => void,
+    onDisconnect?: () => void
+  ): Promise<string> {
+    const bt = (navigator as any).bluetooth;
+    if (!bt) {
+      throw new Error('Web Bluetooth ist in diesem Browser nicht verfügbar.');
+    }
+
+    const device = await bt.requestDevice({
+      filters: [
+        { services: [ZWIFT_CTRL_SERVICE_UUID] },
+        { services: [ZWIFT_CTRL_ALT_SERVICE_UUID] },
+        { namePrefix: 'Zwift' },
+      ],
+      optionalServices: [ZWIFT_CTRL_SERVICE_UUID, ZWIFT_CTRL_ALT_SERVICE_UUID],
+    });
+
+    this.zwiftDevice = device;
+    device.addEventListener('gattserverdisconnected', () => {
+      onDisconnect?.();
+    });
+
+    const server = await device.gatt.connect();
+    let service: any = null;
+    try {
+      service = await server.getPrimaryService(ZWIFT_CTRL_SERVICE_UUID);
+    } catch {
+      service = await server.getPrimaryService(ZWIFT_CTRL_ALT_SERVICE_UUID);
+    }
+
+    // Send "RideOn" handshake on RX characteristic if present
+    try {
+      const rxChar = await service.getCharacteristic(ZWIFT_CTRL_SYNC_RX_CHAR_UUID);
+      await rxChar.writeValueWithoutResponse(ZWIFT_RIDE_ON_HANDSHAKE);
+    } catch {
+      try {
+        const rxChar = await service.getCharacteristic(ZWIFT_CTRL_SYNC_RX_CHAR_UUID);
+        await rxChar.writeValue(ZWIFT_RIDE_ON_HANDSHAKE);
+      } catch {
+        // Proceed even if handshake characteristic differs
+      }
+    }
+
+    const asyncChar = await service.getCharacteristic(ZWIFT_CTRL_ASYNC_CHAR_UUID);
+    await asyncChar.startNotifications();
+    asyncChar.addEventListener('characteristicvaluechanged', (event: any) => {
+      const dv = event.target.value as DataView;
+      const bytes = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
+      if (bytes.length < 2) return;
+
+      const now = Date.now();
+      if (now - this.lastShiftTs < 180) return;
+
+      // Zwift Click (0x37 header): byte 2 == 0x00 (+), byte 4 == 0x00 (-)
+      // Zwift Ride (0x23 header): protobuf button bitmask for right/left shift paddles
+      if (bytes[0] === 0x37 && bytes.length >= 5) {
+        if (bytes[2] === 0x00) {
+          this.lastShiftTs = now;
+          onShift(1);
+        } else if (bytes[4] === 0x00) {
+          this.lastShiftTs = now;
+          onShift(-1);
+        }
+      } else if (bytes[0] === 0x23 && bytes.length >= 5) {
+        const mask = bytes[2] | (bytes[3] << 8) | (bytes[4] << 16);
+        // Right shift paddle up vs left shift paddle down bitmasks
+        const shiftUpPressed = (mask & 0x000200) === 0 || (mask & 0x001000) === 0;
+        const shiftDownPressed = (mask & 0x000100) === 0 || (mask & 0x000800) === 0;
+        if (shiftUpPressed && !shiftDownPressed) {
+          this.lastShiftTs = now;
+          onShift(1);
+        } else if (shiftDownPressed && !shiftUpPressed) {
+          this.lastShiftTs = now;
+          onShift(-1);
+        }
+      }
+    });
+
+    return device.name || 'Zwift Ride Controller';
+  }
+
+  /**
    * ERG Mode — FTMS OpCode 0x05 (Set Target Power, sint16 Watts)
    */
   public async setTargetPower(watts: number): Promise<void> {
@@ -220,9 +315,13 @@ export class FtmsTrainerController {
     if (this.hrDevice?.gatt?.connected) {
       this.hrDevice.gatt.disconnect();
     }
+    if (this.zwiftDevice?.gatt?.connected) {
+      this.zwiftDevice.gatt.disconnect();
+    }
     this.device = null;
     this.controlPoint = null;
     this.hrDevice = null;
+    this.zwiftDevice = null;
   }
 
   private writeControlPoint(payload: Uint8Array): Promise<void> {
