@@ -50,6 +50,30 @@ export interface PmcPoint {
   phase?: TrainingPhaseName;
 }
 
+export type WeekdayKey = 'Mo' | 'Di' | 'Mi' | 'Do' | 'Fr' | 'Sa' | 'So';
+
+export type WeeklyAvailability = Record<WeekdayKey, number>; // Minutes per day (0 = rest day)
+
+export interface PlannedWeek {
+  weekIndex: number; // 0 = current week, 1 = next week, ...
+  label: string; // e.g. "Woche 1 (Aktuell)"
+  dateRange: string; // e.g. "14.12 – 20.12"
+  phase: TrainingPhaseName;
+  isDeload: boolean;
+  totalMin: number;
+  totalTss: number;
+  availability: WeeklyAvailability;
+  workouts: StructuredWorkout[];
+}
+
+export interface RebalanceSuggestion {
+  id: string;
+  triggerTitle: string;
+  extraTss: number;
+  message: string;
+  applied: boolean;
+}
+
 export interface FormSummary {
   ctl: number;
   atl: number;

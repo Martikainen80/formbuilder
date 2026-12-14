@@ -3,6 +3,7 @@ import {
   Activity,
   BarChart3,
   Calendar,
+  Flame,
   Gauge,
   LayoutDashboard,
   Settings,
@@ -24,15 +25,21 @@ import { OverviewPage } from './components/OverviewPage';
 import { PlanPage } from './components/PlanPage';
 import { SettingsPage } from './components/SettingsPage';
 import { calculatePmcAndForm } from './services/fitness/pmcEngine';
+import {
+  DEFAULT_WEEKLY_AVAILABILITY,
+  generateMultiWeekPlan,
+} from './services/fitness/planGenerator';
 import type {
   CoachMessage,
   IntegrationState,
   NavTab,
+  RebalanceSuggestion,
   RideActivity,
   RiderProfile,
   SeasonEvent,
   SeasonPlan,
   StructuredWorkout,
+  WeeklyAvailability,
 } from './types/cycling';
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; shortLabel: string; icon: React.ReactNode }> = [
@@ -69,7 +76,17 @@ export default function App() {
   const [seasonEvents, setSeasonEvents] = useState<SeasonEvent[]>(() =>
     loadSaved('fb_season_events', INITIAL_SEASON_EVENTS)
   );
-  const [workouts, setWorkouts] = useState<StructuredWorkout[]>(INITIAL_WORKOUTS);
+  const [defaultAvailability, setDefaultAvailability] = useState<WeeklyAvailability>(() =>
+    loadSaved('fb_default_avail', DEFAULT_WEEKLY_AVAILABILITY)
+  );
+  const [weekOverrides, setWeekOverrides] = useState<Record<number, WeeklyAvailability>>(() =>
+    loadSaved('fb_week_overrides', {})
+  );
+  const [rebalanceCurrentWeekEasy, setRebalanceCurrentWeekEasy] = useState(false);
+  const [rebalanceSuggestion, setRebalanceSuggestion] = useState<RebalanceSuggestion | null>(null);
+  const [ftpUpdateNotice, setFtpUpdateNotice] = useState<string | null>(null);
+
+  const [customWorkouts, setCustomWorkouts] = useState<StructuredWorkout[]>(INITIAL_WORKOUTS);
   const [activeWorkout, setActiveWorkout] = useState<StructuredWorkout>(INITIAL_WORKOUTS[0]);
   const [activities, setActivities] = useState<RideActivity[]>(() =>
     loadSaved('fb_activities', INITIAL_ACTIVITIES)
@@ -91,11 +108,13 @@ export default function App() {
       localStorage.setItem('fb_profile', JSON.stringify(profile));
       localStorage.setItem('fb_season_plan', JSON.stringify(seasonPlan));
       localStorage.setItem('fb_season_events', JSON.stringify(seasonEvents));
+      localStorage.setItem('fb_default_avail', JSON.stringify(defaultAvailability));
+      localStorage.setItem('fb_week_overrides', JSON.stringify(weekOverrides));
       localStorage.setItem('fb_activities', JSON.stringify(activities));
     } catch {
       // Ignore storage quota errors
     }
-  }, [profile, seasonPlan, seasonEvents, activities]);
+  }, [profile, seasonPlan, seasonEvents, defaultAvailability, weekOverrides, activities]);
 
   // Live PMC Form & Reverse Periodization computation
   const latestWhoop = INITIAL_WHOOP_HISTORY[INITIAL_WHOOP_HISTORY.length - 1];
@@ -104,13 +123,56 @@ export default function App() {
     [seasonPlan, seasonEvents, activities, latestWhoop]
   );
 
+  // Live Multi-Week Adaptive Schedule up to Next A-Highlight
+  const plannedWeeks = useMemo(
+    () =>
+      generateMultiWeekPlan(
+        seasonPlan,
+        timeline,
+        defaultAvailability,
+        weekOverrides,
+        rebalanceCurrentWeekEasy
+      ),
+    [seasonPlan, timeline, defaultAvailability, weekOverrides, rebalanceCurrentWeekEasy]
+  );
+
+  // Combine current week's adaptive workouts with Ramp-Test & any coach-created workouts
+  const allAvailableWorkouts = useMemo(() => {
+    const currentWeekWorkouts = plannedWeeks[0]?.workouts ?? [];
+    const rampTest = INITIAL_WORKOUTS.find((w) => w.id === 'wo-ftp-ramp-test');
+    const merged = [...currentWeekWorkouts];
+    if (rampTest && !merged.some((w) => w.id === rampTest.id)) {
+      merged.push(rampTest);
+    }
+    customWorkouts.forEach((cw) => {
+      if (!merged.some((m) => m.id === cw.id) && !INITIAL_WORKOUTS.some((iw) => iw.id === cw.id)) {
+        merged.unshift(cw);
+      }
+    });
+    return merged.length > 0 ? merged : INITIAL_WORKOUTS;
+  }, [plannedWeeks, customWorkouts]);
+
+  const handleProfileUpdate = (next: RiderProfile) => {
+    if (next.ftp !== profile.ftp) {
+      const wkg = (next.ftp / next.weightKg).toFixed(2);
+      setFtpUpdateNotice(
+        `FTP auf ${next.ftp} W (${wkg} W/kg) aktualisiert — alle geplanten Trainings & Ziel-Watt wurden automatisch angepasst.`
+      );
+      window.setTimeout(() => setFtpUpdateNotice(null), 5000);
+    }
+    setProfile({
+      ...next,
+      powerBests: { ...next.powerBests, ftp: next.ftp },
+    });
+  };
+
   const handleStartWorkout = (workout: StructuredWorkout) => {
     setActiveWorkout(workout);
     setActiveTab('cockpit');
   };
 
   const handleApplyCoachWorkout = (workout: StructuredWorkout, startImmediately?: boolean) => {
-    setWorkouts((prev) => [workout, ...prev.filter((w) => w.id !== workout.id)]);
+    setCustomWorkouts((prev) => [workout, ...prev.filter((w) => w.id !== workout.id)]);
     setActiveWorkout(workout);
     if (startImmediately) {
       setActiveTab('cockpit');
@@ -122,6 +184,8 @@ export default function App() {
       ...activity,
       isoDate: activity.isoDate ?? new Date().toISOString().slice(0, 10),
     };
+    const isNew = !activities.some((a) => a.id === enriched.id);
+
     setActivities((prev) => {
       const exists = prev.some((a) => a.id === enriched.id);
       if (exists) {
@@ -129,6 +193,17 @@ export default function App() {
       }
       return [enriched, ...prev];
     });
+
+    // Detect spontaneous long/heavy ride -> offer 1-click weekly rebalance
+    if (isNew && (enriched.tss >= 85 || enriched.durationMin >= 90)) {
+      setRebalanceSuggestion({
+        id: `reb-${Date.now()}`,
+        triggerTitle: enriched.title,
+        extraTss: enriched.tss,
+        message: `Starke Einheit "${enriched.title}" (${enriched.tss} TSS / ${enriched.durationMin} min) erfasst! Soll ich deine nächste intensive Einheit dieser Woche in eine lockere Erholungsfahrt umwandeln?`,
+        applied: false,
+      });
+    }
   };
 
   const handleSyncStrava = (activityId: string) => {
@@ -138,6 +213,8 @@ export default function App() {
       )
     );
   };
+
+  const wkg = (profile.ftp / profile.weightKg).toFixed(2);
 
   return (
     <div className="app-shell">
@@ -152,6 +229,35 @@ export default function App() {
             <span className="brand-sub">Smart Indoor Cycling</span>
           </div>
         </div>
+
+        {/* Always-Visible Prominent FTP & W/kg Card */}
+        <button
+          id="btn-sidebar-ftp-badge"
+          onClick={() => setActiveTab('analytics')}
+          title="Aktuelle FTP — klicken für Fitnessvergleich & Anpassung"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '10px 12px',
+            marginBottom: 14,
+            borderRadius: 12,
+            background: 'linear-gradient(145deg, rgba(245, 158, 11, 0.14), rgba(23, 27, 35, 0.9))',
+            border: '1px solid rgba(245, 158, 11, 0.28)',
+            textAlign: 'left',
+          }}
+        >
+          <div>
+            <div style={{ fontSize: 10.5, textTransform: 'uppercase', letterSpacing: '0.06em', color: '#fbbf24', fontWeight: 700 }}>
+              Aktuelle FTP
+            </div>
+            <div className="mono" style={{ fontSize: 19, fontWeight: 700, lineHeight: 1.15, marginTop: 2 }}>
+              {profile.ftp} W{' '}
+              <span style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 500 }}>· {wkg} W/kg</span>
+            </div>
+          </div>
+          <Flame size={18} color="#f59e0b" />
+        </button>
 
         <nav className="nav-list">
           {NAV_ITEMS.map((item) => (
@@ -184,7 +290,7 @@ export default function App() {
 
       {/* Main Column */}
       <div className="main-area">
-        {/* Mobile Header (iPhone / iPad Portrait) */}
+        {/* Mobile Header (iPhone / iPad Portrait) with Prominent FTP Pill */}
         <header className="mobile-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
             <div className="brand-mark" style={{ width: 28, height: 28 }}>
@@ -193,24 +299,40 @@ export default function App() {
             <span className="brand-name">FormBuilder</span>
           </div>
           <button
-            className="btn btn-secondary btn-sm"
-            onClick={() => setActiveTab('settings')}
-            aria-label="Einstellungen"
+            className="btn btn-secondary btn-sm mono"
+            style={{ borderColor: 'rgba(245, 158, 11, 0.35)', color: '#fbbf24' }}
+            onClick={() => setActiveTab('analytics')}
+            aria-label="Aktuelle FTP und Fitnessvergleich"
           >
-            <Settings size={14} />
-            Form {formSummary.formScore}
+            <Flame size={13} color="#f59e0b" />
+            FTP {profile.ftp} W · {wkg}
           </button>
         </header>
 
         <main className="page-content">
+          {ftpUpdateNotice && (
+            <div className="notice-banner" style={{ alignItems: 'center', justifyContent: 'space-between' }}>
+              <span>{ftpUpdateNotice}</span>
+              <button className="btn btn-ghost btn-sm" onClick={() => setFtpUpdateNotice(null)}>
+                OK
+              </button>
+            </div>
+          )}
+
           {activeTab === 'overview' && (
             <OverviewPage
               profile={profile}
               seasonPlan={seasonPlan}
               formSummary={formSummary}
               whoopHistory={INITIAL_WHOOP_HISTORY}
-              workouts={workouts}
+              workouts={allAvailableWorkouts}
               activities={activities}
+              rebalanceSuggestion={rebalanceSuggestion}
+              onAcceptRebalance={() => {
+                setRebalanceCurrentWeekEasy(true);
+                setRebalanceSuggestion((prev) => (prev ? { ...prev, applied: true } : null));
+              }}
+              onDismissRebalance={() => setRebalanceSuggestion(null)}
               onStartWorkout={handleStartWorkout}
               onNavigate={setActiveTab}
             />
@@ -220,7 +342,7 @@ export default function App() {
             <CockpitPage
               profile={profile}
               activeWorkout={activeWorkout}
-              workouts={workouts}
+              workouts={allAvailableWorkouts}
               mapboxToken={integrations.mapboxToken}
               trainerLabel={trainerLabel}
               trainerConnected={trainerConnected}
@@ -231,11 +353,11 @@ export default function App() {
               onSelectWorkout={setActiveWorkout}
               onSaveActivity={handleSaveActivity}
               onUpdateFtp={(newFtp) =>
-                setProfile((prev) => ({
-                  ...prev,
+                handleProfileUpdate({
+                  ...profile,
                   ftp: newFtp,
-                  powerBests: { ...prev.powerBests, ftp: newFtp },
-                }))
+                  powerBests: { ...profile.powerBests, ftp: newFtp },
+                })
               }
             />
           )}
@@ -260,10 +382,30 @@ export default function App() {
               seasonPlan={seasonPlan}
               events={seasonEvents}
               timeline={timeline}
+              plannedWeeks={plannedWeeks}
+              defaultAvailability={defaultAvailability}
+              weekOverrides={weekOverrides}
+              rebalanceSuggestion={rebalanceSuggestion}
               pmcSeries={pmcSeries}
               formSummary={formSummary}
-              workouts={workouts}
               onUpdateSeasonPlan={setSeasonPlan}
+              onUpdateDefaultAvailability={setDefaultAvailability}
+              onUpdateWeekOverride={(weekIdx, next) =>
+                setWeekOverrides((prev) => {
+                  const copy = { ...prev };
+                  if (next === null) {
+                    delete copy[weekIdx];
+                  } else {
+                    copy[weekIdx] = next;
+                  }
+                  return copy;
+                })
+              }
+              onAcceptRebalance={() => {
+                setRebalanceCurrentWeekEasy(true);
+                setRebalanceSuggestion((prev) => (prev ? { ...prev, applied: true } : null));
+              }}
+              onDismissRebalance={() => setRebalanceSuggestion(null)}
               onAddEvent={(evt) => setSeasonEvents((prev) => [...prev, evt])}
               onDeleteEvent={(id) => setSeasonEvents((prev) => prev.filter((e) => e.id !== id))}
               onStartWorkout={handleStartWorkout}
@@ -278,7 +420,7 @@ export default function App() {
               formSummary={formSummary}
               whoopHistory={INITIAL_WHOOP_HISTORY}
               activities={activities}
-              onUpdateProfile={setProfile}
+              onUpdateProfile={handleProfileUpdate}
               onAdoptTierGoal={(goalStatement, targetFtp) =>
                 setSeasonPlan((prev) => ({
                   ...prev,
@@ -295,7 +437,7 @@ export default function App() {
             <SettingsPage
               profile={profile}
               integrations={integrations}
-              onUpdateProfile={setProfile}
+              onUpdateProfile={handleProfileUpdate}
               onUpdateIntegrations={setIntegrations}
             />
           )}

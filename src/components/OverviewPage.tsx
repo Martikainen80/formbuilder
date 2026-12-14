@@ -15,12 +15,14 @@ import { PHASE_META, SEASON_FOCUS_META } from '../services/fitness/pmcEngine';
 import type {
   FormSummary,
   NavTab,
+  RebalanceSuggestion,
   RideActivity,
   RiderProfile,
   SeasonPlan,
   StructuredWorkout,
   WhoopDayMetric,
 } from '../types/cycling';
+import { buildSpontaneousExtendedWorkout } from '../services/fitness/planGenerator';
 import { WorkoutBars } from './WorkoutBars';
 
 interface OverviewPageProps {
@@ -30,6 +32,9 @@ interface OverviewPageProps {
   whoopHistory: WhoopDayMetric[];
   workouts: StructuredWorkout[];
   activities: RideActivity[];
+  rebalanceSuggestion?: RebalanceSuggestion | null;
+  onAcceptRebalance?: () => void;
+  onDismissRebalance?: () => void;
   onStartWorkout: (workout: StructuredWorkout) => void;
   onNavigate: (tab: NavTab) => void;
 }
@@ -41,6 +46,9 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   whoopHistory,
   workouts,
   activities,
+  rebalanceSuggestion,
+  onAcceptRebalance,
+  onDismissRebalance,
   onStartWorkout,
   onNavigate,
 }) => {
@@ -90,6 +98,22 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
           </button>
         </div>
       </header>
+
+      {rebalanceSuggestion && !rebalanceSuggestion.applied && (
+        <div className="notice-banner warn" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
+          <div>
+            <strong>Automatische Wochen-Anpassung:</strong> {rebalanceSuggestion.message}
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button className="btn btn-accent btn-sm" onClick={onAcceptRebalance}>
+              Woche anpassen
+            </button>
+            <button className="btn btn-ghost btn-sm" onClick={onDismissRebalance}>
+              Plan behalten
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Season Highlight & Phase Banner */}
       <section
@@ -260,7 +284,13 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
               </div>
             </div>
 
-            <div style={{ display: 'flex', gap: 8 }}>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                className="btn btn-secondary btn-sm"
+                onClick={() => onStartWorkout(buildSpontaneousExtendedWorkout(todayWorkout, 120))}
+              >
+                Spontan 120 min
+              </button>
               <button className="btn btn-secondary btn-sm" onClick={() => onNavigate('coach')}>
                 Mit Gemini anpassen
               </button>
