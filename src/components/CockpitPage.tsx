@@ -190,6 +190,10 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   );
   const z2HrCeiling = karvonenZones[1]?.maxBpm ?? 148;
   const highHrSecondsRef = useRef(0);
+  const lowHrSecondsRef = useRef(0);
+  const recentHr30Ref = useRef<number[]>([]);
+  const lastHardIntervalEndSecRef = useRef<number>(-999);
+  const [hr30sAvg, setHr30sAvg] = useState<number>(profile.restingHrBaseline + 38);
 
   const [telemetry, setTelemetry] = useState<LiveTelemetry>({
     powerWatts: 0,
@@ -378,6 +382,16 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         if (recentPower30Ref.current.length > 30) {
           recentPower30Ref.current.shift();
         }
+        recentHr30Ref.current.push(hr);
+        if (recentHr30Ref.current.length > 30) {
+          recentHr30Ref.current.shift();
+        }
+        setHr30sAvg(
+          Math.round(
+            recentHr30Ref.current.reduce((s, v) => s + v, 0) /
+              Math.max(1, recentHr30Ref.current.length)
+          )
+        );
         const slice3 = recentPower30Ref.current.slice(-3);
         const power3s = Math.round(slice3.reduce((s, v) => s + v, 0) / Math.max(1, slice3.length));
         const avg30 =
@@ -495,28 +509,77 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     setTelemetry((prev) => ({ ...prev, elapsedSec: acc }));
   };
 
-  // Z2 HF-Guard: if riding a Z1/Z2 ERG interval and HR stays above Karvonen Z2 ceiling,
-  // gently step ERG intensity down by 5% when Auto-Guard is enabled.
+  // Smart Z2 HF-Guard 2.0:
+  // 1) 120s HR-Recovery cooldown after any hard interval (zone >= 3)
+  // 2) Uses 30s smoothed HR; waits 60s above (z2HrCeiling + 3) before stepping down -3%
+  // 3) Gently steps back up +3% (max 100%) after 90s at least 5 bpm below z2HrCeiling
+  const currentZoneNum = currentInterval?.zone ?? 3;
+  if (isRunning && mode === 'erg' && currentZoneNum >= 3 && telemetry.elapsedSec > 0) {
+    lastHardIntervalEndSecRef.current = telemetry.elapsedSec;
+  }
+
+  const secSinceHardInterval = telemetry.elapsedSec - lastHardIntervalEndSecRef.current;
+  const hrRecoveryRemainingSec =
+    mode === 'erg' &&
+    isRunning &&
+    currentZoneNum <= 2 &&
+    lastHardIntervalEndSecRef.current > 0 &&
+    secSinceHardInterval >= 0 &&
+    secSinceHardInterval < 120
+      ? 120 - secSinceHardInterval
+      : 0;
+
   const isZ2HrHigh =
     mode === 'erg' &&
     isRunning &&
-    (currentInterval?.zone ?? 3) <= 2 &&
-    telemetry.heartRateBpm > z2HrCeiling + 2;
+    currentZoneNum <= 2 &&
+    hrRecoveryRemainingSec === 0 &&
+    hr30sAvg > z2HrCeiling + 3;
 
   useEffect(() => {
-    if (!isZ2HrHigh) {
+    if (mode !== 'erg' || !isRunning || currentZoneNum > 2 || hrRecoveryRemainingSec > 0) {
       highHrSecondsRef.current = 0;
+      lowHrSecondsRef.current = 0;
       return;
     }
-    highHrSecondsRef.current += 1;
-    if (hrGuardAuto && highHrSecondsRef.current >= 15 && ergBiasPct > 80) {
+
+    if (hr30sAvg > z2HrCeiling + 3) {
+      highHrSecondsRef.current += 1;
+      lowHrSecondsRef.current = 0;
+      if (hrGuardAuto && highHrSecondsRef.current >= 60 && ergBiasPct > 79) {
+        highHrSecondsRef.current = 0;
+        const nextBias = Math.max(79, ergBiasPct - 3);
+        setErgBiasPct(nextBias);
+        setStatusMessage(
+          `Smart HF-Guard: 30s-Ø-Puls 60s über Z2-Limit (${z2HrCeiling} bpm) — ERG sanft auf ${nextBias} % (−3 %) gesenkt.`
+        );
+      }
+    } else if (ergBiasPct < 100 && hr30sAvg <= z2HrCeiling - 5) {
+      lowHrSecondsRef.current += 1;
       highHrSecondsRef.current = 0;
-      setErgBiasPct((b) => Math.max(80, b - 5));
-      setStatusMessage(
-        `HF-Guard aktiv: Puls lag über Z2-Limit (${z2HrCeiling} bpm) — ERG automatisch um −5 % gesenkt.`
-      );
+      if (hrGuardAuto && lowHrSecondsRef.current >= 90) {
+        lowHrSecondsRef.current = 0;
+        const nextBias = Math.min(100, ergBiasPct + 3);
+        setErgBiasPct(nextBias);
+        setStatusMessage(
+          `Smart HF-Guard: Puls stabil unter Z2-Limit — ERG sanft wieder auf ${nextBias} % (+3 %) erhöht.`
+        );
+      }
+    } else {
+      highHrSecondsRef.current = 0;
+      lowHrSecondsRef.current = 0;
     }
-  }, [telemetry.elapsedSec, isZ2HrHigh, hrGuardAuto, ergBiasPct, z2HrCeiling]);
+  }, [
+    telemetry.elapsedSec,
+    mode,
+    isRunning,
+    currentZoneNum,
+    hrRecoveryRemainingSec,
+    hr30sAvg,
+    hrGuardAuto,
+    ergBiasPct,
+    z2HrCeiling,
+  ]);
 
   const handleFinishRide = () => {
     setIsRunning(false);
@@ -1005,21 +1068,32 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         </section>
       )}
 
-      {/* Z2 HF-Guard Live Alert */}
+      {/* Smart Z2 HF-Guard 2.0 Status / Alert */}
+      {hrRecoveryRemainingSec > 0 && (
+        <div className="notice-banner" style={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+          <span>
+            <strong>HR-Recovery-Fenster aktiv ({hrRecoveryRemainingSec}s):</strong> Nach deinem harten Intervall
+            pausiert der Z2 HF-Guard automatisch, damit dein Puls in Ruhe absinken kann.
+          </span>
+        </div>
+      )}
+
       {isZ2HrHigh && (
         <div className="notice-banner warn" style={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <AlertTriangle size={18} color="#f59e0b" />
             <span>
-              <strong>Puls zu hoch für Zone 2 (+{telemetry.heartRateBpm - z2HrCeiling} bpm über Z2-Limit):</strong>{' '}
-              Kühlung/Trinken prüfen oder Watt sanft absenken, damit du sauber aerob bleibst.
+              <strong>30s-Ø-Puls über Z2-Limit ({hr30sAvg} bpm · Limit {z2HrCeiling} bpm):</strong>{' '}
+              {hrGuardAuto
+                ? `Auto-Senkung (−3 %) in ${Math.max(1, 60 - highHrSecondsRef.current)}s, falls Puls oben bleibt.`
+                : 'Kühlung/Trinken prüfen oder ERG sanft absenken.'}
             </span>
           </div>
           <button
             className="btn btn-secondary btn-sm"
-            onClick={() => setErgBiasPct((b) => Math.max(75, b - 5))}
+            onClick={() => setErgBiasPct((b) => Math.max(75, b - 3))}
           >
-            ERG sofort −5 %
+            ERG sofort −3 %
           </button>
         </div>
       )}
