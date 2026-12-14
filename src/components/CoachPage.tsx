@@ -1,10 +1,14 @@
 import React, { useRef, useState } from 'react';
 import { CalendarPlus, Play, Send, Sparkles } from 'lucide-react';
 import { askGeminiCoach } from '../services/coach/geminiService';
+import { PHASE_META, SEASON_FOCUS_META } from '../services/fitness/pmcEngine';
 import type {
   CoachMessage,
+  FormSummary,
   RideActivity,
   RiderProfile,
+  SeasonEvent,
+  SeasonPlan,
   StructuredWorkout,
   WhoopDayMetric,
 } from '../types/cycling';
@@ -12,6 +16,9 @@ import { WorkoutBars } from './WorkoutBars';
 
 interface CoachPageProps {
   profile: RiderProfile;
+  seasonPlan: SeasonPlan;
+  events: SeasonEvent[];
+  formSummary: FormSummary;
   whoopHistory: WhoopDayMetric[];
   activities: RideActivity[];
   messages: CoachMessage[];
@@ -20,14 +27,17 @@ interface CoachPageProps {
 }
 
 const QUICK_PROMPTS = [
+  'Wie steht meine aktuelle Form für mein Saisonhighlight?',
   'Kann ich heute härter trainieren oder lieber ruhiger?',
   'Ich fühle mich heute etwas müde – passe meinen Plan an',
-  'Erstelle mir ein intensives VO2-Max oder Over/Under Workout',
-  'Gib mir eine Sweet-Spot-Einheit für meinen Formaufbau',
+  'Erstelle mir ein intensives Berg- oder Over/Under-Workout',
 ];
 
 export const CoachPage: React.FC<CoachPageProps> = ({
   profile,
+  seasonPlan,
+  events,
+  formSummary,
   whoopHistory,
   activities,
   messages,
@@ -56,6 +66,9 @@ export const CoachPage: React.FC<CoachPageProps> = ({
     try {
       const reply = await askGeminiCoach(prompt, [...messages, userMsg], {
         profile,
+        seasonPlan,
+        events,
+        formSummary,
         latestWhoop,
         whoopHistory,
         recentActivities: activities,
@@ -220,6 +233,26 @@ export const CoachPage: React.FC<CoachPageProps> = ({
 
           <div className="list-stack">
             <div className="list-row" style={{ padding: '10px 12px' }}>
+              <span style={{ color: 'var(--text-secondary)', fontSize: 12.5 }}>Form-Score (PMC)</span>
+              <strong className="mono" style={{ color: '#38bdf8' }}>
+                {formSummary.formScore}/100 (TSB {formSummary.tsb >= 0 ? `+${formSummary.tsb}` : formSummary.tsb})
+              </strong>
+            </div>
+            <div className="list-row" style={{ padding: '10px 12px' }}>
+              <span style={{ color: 'var(--text-secondary)', fontSize: 12.5 }}>Phase / Fokus</span>
+              <strong style={{ fontSize: 12.5 }}>
+                {PHASE_META[formSummary.currentPhase].label.split(' ')[0]} · {SEASON_FOCUS_META[seasonPlan.focus].short}
+              </strong>
+            </div>
+            {formSummary.nextAEvent && (
+              <div className="list-row" style={{ padding: '10px 12px' }}>
+                <span style={{ color: 'var(--text-secondary)', fontSize: 12.5 }}>A-Highlight</span>
+                <strong className="mono" style={{ fontSize: 12, color: '#4ade80' }}>
+                  {formSummary.daysToNextAEvent} Tage
+                </strong>
+              </div>
+            )}
+            <div className="list-row" style={{ padding: '10px 12px' }}>
               <span style={{ color: 'var(--text-secondary)', fontSize: 12.5 }}>Whoop Recovery</span>
               <strong className="mono" style={{ color: '#4ade80' }}>
                 {latestWhoop.recoveryPct} %
@@ -236,14 +269,6 @@ export const CoachPage: React.FC<CoachPageProps> = ({
               <strong className="mono">
                 {profile.ftp} W · {(profile.ftp / profile.weightKg).toFixed(2)} W/kg
               </strong>
-            </div>
-            <div className="list-row" style={{ padding: '10px 12px' }}>
-              <span style={{ color: 'var(--text-secondary)', fontSize: 12.5 }}>Methode</span>
-              <strong style={{ fontSize: 12.5 }}>{profile.trainingMethod}</strong>
-            </div>
-            <div className="list-row" style={{ padding: '10px 12px' }}>
-              <span style={{ color: 'var(--text-secondary)', fontSize: 12.5 }}>Letzte Fahrten</span>
-              <strong className="mono">{activities.length} Einheiten</strong>
             </div>
           </div>
         </aside>

@@ -4,6 +4,67 @@ export type TrainerModel = 'Wahoo KICKR CORE' | 'Tacx NEO' | 'Virtueller Simulat
 
 export type TrainerControlMode = 'erg' | 'sim';
 
+export type SeasonFocus = 'climbing' | 'ftp' | 'endurance' | 'allround';
+
+export type EventPriority = 'A' | 'B' | 'C';
+
+export type TrainingPhaseName = 'Base' | 'Build' | 'Peak' | 'Taper' | 'Recovery';
+
+export interface SeasonPlan {
+  year: number;
+  focus: SeasonFocus;
+  goalStatement: string;
+  targetFtp?: number;
+  baselineWeeklyHours: number; // Used to seed realistic initial 42-day CTL
+}
+
+export interface SeasonEvent {
+  id: string;
+  name: string;
+  date: string; // YYYY-MM-DD
+  priority: EventPriority;
+  discipline: 'Bergpass / Gran Fondo' | 'Bergzeitfahren' | 'Radmarathon' | 'Kriterium' | 'Alpen-Tour';
+  distanceKm: number;
+  elevationM: number;
+}
+
+export interface PeriodizationBlock {
+  phase: TrainingPhaseName;
+  label: string;
+  weeks: number;
+  startDate: string;
+  endDate: string;
+  focusDescription: string;
+  targetWeeklyTss: number;
+  isCurrent: boolean;
+}
+
+export interface PmcPoint {
+  isoDate: string;
+  label: string;
+  tss: number;
+  ctl: number; // Fitness (42d EMA)
+  atl: number; // Fatigue (7d EMA)
+  tsb: number; // Form (CTL - ATL)
+  isProjection: boolean;
+  phase?: TrainingPhaseName;
+}
+
+export interface FormSummary {
+  ctl: number;
+  atl: number;
+  tsb: number;
+  formScore: number; // 0-100 combined PMC + Whoop readiness score
+  statusLabel: 'Wettkampf-Peak' | 'Frisch' | 'Optimaler Aufbau' | 'Hohe Belastung' | 'Überlastungsrisiko';
+  statusTier: 'green' | 'blue' | 'amber' | 'red';
+  explanation: string;
+  projectedEventCtl?: number;
+  projectedEventTsb?: number;
+  daysToNextAEvent?: number;
+  nextAEvent?: SeasonEvent;
+  currentPhase: TrainingPhaseName;
+}
+
 export interface RiderProfile {
   name: string;
   ftp: number; // Functional Threshold Power in Watts
@@ -70,7 +131,8 @@ export interface WhoopDayMetric {
 
 export interface RideActivity {
   id: string;
-  date: string;
+  date: string; // DD.MM.YYYY
+  isoDate?: string; // YYYY-MM-DD
   title: string;
   mode: TrainerControlMode;
   durationMin: number;

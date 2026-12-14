@@ -1,10 +1,13 @@
 import React from 'react';
 import { Share2 } from 'lucide-react';
 import { POWER_CURVE_BESTS } from '../data/mockData';
-import type { RideActivity, RiderProfile, WhoopDayMetric } from '../types/cycling';
+import type { FormSummary, PmcPoint, RideActivity, RiderProfile, WhoopDayMetric } from '../types/cycling';
+import { PmcChart } from './PmcChart';
 
 interface AnalyticsPageProps {
   profile: RiderProfile;
+  pmcSeries: PmcPoint[];
+  formSummary: FormSummary;
   whoopHistory: WhoopDayMetric[];
   activities: RideActivity[];
   onSyncStrava: (activityId: string) => void;
@@ -77,6 +80,8 @@ const TrendChart: React.FC<{
 
 export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
   profile,
+  pmcSeries,
+  formSummary,
   whoopHistory,
   activities,
   onSyncStrava,
@@ -92,21 +97,26 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
     <>
       <header className="page-header">
         <div>
-          <h1 className="page-title">Statistiken & Whoop-Trends</h1>
+          <h1 className="page-title">Statistiken & Form-Analyse</h1>
           <p className="page-subtitle">
-            Verfolge Ruhepuls, HRV, Trainingsvolumen, Leistungskurve und Strava-Synchronisation.
+            Verfolge Fitness (CTL), Ermüdung (ATL), Form (TSB), Ruhepuls, HRV, Leistungskurve und Strava-Sync.
           </p>
         </div>
       </header>
 
       <section className="grid-4">
         <div className="surface-card surface-card-tight">
-          <div className="kpi-label">Trainingseinheiten</div>
-          <div className="kpi-value">{activities.length}</div>
-          <div className="kpi-delta">Gesamt erfasst</div>
+          <div className="kpi-label">Aktuelle Form (Score)</div>
+          <div className="kpi-value" style={{ color: '#38bdf8' }}>
+            {formSummary.formScore}
+            <span className="kpi-unit">/ 100</span>
+          </div>
+          <div className="kpi-delta">
+            CTL {formSummary.ctl} · ATL {formSummary.atl} · TSB {formSummary.tsb >= 0 ? `+${formSummary.tsb}` : formSummary.tsb}
+          </div>
         </div>
         <div className="surface-card surface-card-tight">
-          <div className="kpi-label">Trainingszeit</div>
+          <div className="kpi-label">Trainingszeit ({activities.length} Rides)</div>
           <div className="kpi-value">
             {totalHours}
             <span className="kpi-unit">h</span>
@@ -130,6 +140,8 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
           <div className="kpi-delta">FTP {profile.ftp} W @ {profile.weightKg} kg</div>
         </div>
       </section>
+
+      <PmcChart series={pmcSeries} summary={formSummary} />
 
       <section className="grid-2">
         <TrendChart

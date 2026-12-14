@@ -3,6 +3,8 @@ import type {
   RideActivity,
   RiderProfile,
   RoutePoint,
+  SeasonEvent,
+  SeasonPlan,
   StructuredWorkout,
   VirtualRoute,
   WhoopDayMetric,
@@ -18,6 +20,35 @@ export const DEFAULT_RIDER_PROFILE: RiderProfile = {
   weeklyGoalHours: 7.5,
   trainingMethod: 'Polarized (80/20)',
 };
+
+export const INITIAL_SEASON_PLAN: SeasonPlan = {
+  year: 2027,
+  focus: 'climbing',
+  goalStatement: '2027 deutlich stärker am Berg werden (Ziel: 4.0 W/kg)',
+  targetFtp: 295,
+  baselineWeeklyHours: 7.5,
+};
+
+export const INITIAL_SEASON_EVENTS: SeasonEvent[] = [
+  {
+    id: 'evt-alpenbrevet',
+    name: 'Alpenbrevet Gold-Tour',
+    date: '2027-08-28',
+    priority: 'A',
+    discipline: 'Bergpass / Gran Fondo',
+    distanceKm: 172,
+    elevationM: 5290,
+  },
+  {
+    id: 'evt-susten-test',
+    name: 'Sustenpass Frühjahrs-Test',
+    date: '2027-06-12',
+    priority: 'B',
+    discipline: 'Alpen-Tour',
+    distanceKm: 86,
+    elevationM: 2150,
+  },
+];
 
 export const ZONE_META: Record<
   1 | 2 | 3 | 4 | 5 | 6,

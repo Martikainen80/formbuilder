@@ -1,11 +1,32 @@
 import React from 'react';
-import { Activity, ArrowRight, CheckCircle2, Flame, HeartPulse, Play, Sparkles, TrendingDown } from 'lucide-react';
+import {
+  Activity,
+  ArrowRight,
+  CheckCircle2,
+  Flag,
+  Flame,
+  HeartPulse,
+  Play,
+  Sparkles,
+  TrendingDown,
+} from 'lucide-react';
 import { getRecoveryTier } from '../data/mockData';
-import type { NavTab, RideActivity, RiderProfile, StructuredWorkout, WhoopDayMetric } from '../types/cycling';
+import { PHASE_META, SEASON_FOCUS_META } from '../services/fitness/pmcEngine';
+import type {
+  FormSummary,
+  NavTab,
+  RideActivity,
+  RiderProfile,
+  SeasonPlan,
+  StructuredWorkout,
+  WhoopDayMetric,
+} from '../types/cycling';
 import { WorkoutBars } from './WorkoutBars';
 
 interface OverviewPageProps {
   profile: RiderProfile;
+  seasonPlan: SeasonPlan;
+  formSummary: FormSummary;
   whoopHistory: WhoopDayMetric[];
   workouts: StructuredWorkout[];
   activities: RideActivity[];
@@ -15,6 +36,8 @@ interface OverviewPageProps {
 
 export const OverviewPage: React.FC<OverviewPageProps> = ({
   profile,
+  seasonPlan,
+  formSummary,
   whoopHistory,
   workouts,
   activities,
@@ -32,6 +55,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
     (activities.reduce((sum, a) => sum + a.durationMin, 0) / 60).toFixed(1)
   );
   const wkg = (profile.ftp / profile.weightKg).toFixed(2);
+  const phaseInfo = PHASE_META[formSummary.currentPhase];
 
   // SVG Ring math
   const radius = 46;
@@ -44,7 +68,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
         <div>
           <h1 className="page-title">Trainingsübersicht</h1>
           <p className="page-subtitle">
-            Whoop-Readiness, aktuelle Form und dein heutiges adaptives Training im Blick.
+            Whoop-Readiness, live berechnete Form (PMC) und dein heutiges adaptives Training im Blick.
           </p>
         </div>
         <div className="header-actions">
@@ -67,8 +91,82 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
         </div>
       </header>
 
+      {/* Season Highlight & Phase Banner */}
+      <section
+        className="surface-card surface-card-tight"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 16,
+          flexWrap: 'wrap',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+          <div
+            style={{
+              width: 38,
+              height: 38,
+              borderRadius: 10,
+              background: phaseInfo.bg,
+              display: 'grid',
+              placeItems: 'center',
+              color: phaseInfo.color,
+              flexShrink: 0,
+            }}
+          >
+            <Flag size={18} />
+          </div>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <strong style={{ fontSize: 14 }}>
+                {formSummary.nextAEvent
+                  ? `Saisonhighlight: ${formSummary.nextAEvent.name}`
+                  : `Jahresfokus ${seasonPlan.year}: ${SEASON_FOCUS_META[seasonPlan.focus].short}`}
+              </strong>
+              <span
+                className="tag"
+                style={{ color: phaseInfo.color, background: phaseInfo.bg, borderColor: `${phaseInfo.color}44` }}
+              >
+                Phase: {phaseInfo.label}
+              </span>
+              {formSummary.daysToNextAEvent !== undefined && (
+                <span className="tag tag-green mono">noch {formSummary.daysToNextAEvent} Tage</span>
+              )}
+            </div>
+            <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 3 }}>
+              {seasonPlan.goalStatement}
+              {formSummary.nextAEvent &&
+                ` · ${formSummary.nextAEvent.distanceKm} km / ${formSummary.nextAEvent.elevationM} hm am ${formSummary.nextAEvent.date
+                  .split('-')
+                  .reverse()
+                  .join('.')}`}
+            </div>
+          </div>
+        </div>
+
+        <button className="btn btn-secondary btn-sm" onClick={() => onNavigate('plan')}>
+          Saisonplan öffnen <ArrowRight size={14} />
+        </button>
+      </section>
+
       {/* Top KPI Row */}
       <section className="grid-4" aria-label="Kernkennzahlen">
+        <div className="surface-card surface-card-tight">
+          <div className="kpi-label">
+            <span>Aktuelle Form (PMC + Whoop)</span>
+            <Activity size={15} color="#38bdf8" />
+          </div>
+          <div className="kpi-value">
+            {formSummary.formScore}
+            <span className="kpi-unit">/ 100 · {formSummary.statusLabel}</span>
+          </div>
+          <div className="kpi-delta">
+            CTL {formSummary.ctl} · ATL {formSummary.atl} · TSB{' '}
+            {formSummary.tsb >= 0 ? `+${formSummary.tsb}` : formSummary.tsb}
+          </div>
+        </div>
+
         <div className="surface-card surface-card-tight">
           <div className="kpi-label">
             <span>Aktuelle FTP</span>
@@ -78,7 +176,9 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             {profile.ftp}
             <span className="kpi-unit">W</span>
           </div>
-          <div className="kpi-delta positive">{wkg} W/kg · {profile.trainingMethod}</div>
+          <div className="kpi-delta positive">
+            {wkg} W/kg · {profile.trainingMethod}
+          </div>
         </div>
 
         <div className="surface-card surface-card-tight">
@@ -98,18 +198,6 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
 
         <div className="surface-card surface-card-tight">
           <div className="kpi-label">
-            <span>Form-Index (TSB)</span>
-            <Activity size={15} color="#38bdf8" />
-          </div>
-          <div className="kpi-value">
-            +4
-            <span className="kpi-unit">Frisch</span>
-          </div>
-          <div className="kpi-delta">Fitness (CTL) 62 · Ermüdung (ATL) 58</div>
-        </div>
-
-        <div className="surface-card surface-card-tight">
-          <div className="kpi-label">
             <span>Einheiten erfasst</span>
             <CheckCircle2 size={15} color="#38bdf8" />
           </div>
@@ -118,7 +206,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             <span className="kpi-unit">Rides</span>
           </div>
           <div className="kpi-delta">
-            {weeklyHours} h von {profile.weeklyGoalHours} h Wochenziel
+            {weeklyHours} h von {seasonPlan.baselineWeeklyHours} h Wochenbasis
           </div>
         </div>
       </section>
@@ -140,7 +228,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
           </h2>
 
           <p style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 14 }}>
-            {todayWorkout.rationale}
+            {todayWorkout.rationale || formSummary.explanation}
           </p>
 
           <WorkoutBars intervals={todayWorkout.intervals} height={82} />
@@ -173,16 +261,10 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             </div>
 
             <div style={{ display: 'flex', gap: 8 }}>
-              <button
-                className="btn btn-secondary btn-sm"
-                onClick={() => onNavigate('coach')}
-              >
+              <button className="btn btn-secondary btn-sm" onClick={() => onNavigate('coach')}>
                 Mit Gemini anpassen
               </button>
-              <button
-                className="btn btn-accent btn-sm"
-                onClick={() => onStartWorkout(todayWorkout)}
-              >
+              <button className="btn btn-accent btn-sm" onClick={() => onStartWorkout(todayWorkout)}>
                 <Play size={14} />
                 Im Cockpit starten
               </button>
@@ -239,8 +321,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
               </div>
               <p className="readiness-copy">
                 HRV liegt {latestWhoop.hrvMs - prevWhoop.hrvMs >= 0 ? '+' : ''}
-                {latestWhoop.hrvMs - prevWhoop.hrvMs} ms zum Vortag. Schlafleistung bei{' '}
-                {latestWhoop.sleepPerfPct} %.
+                {latestWhoop.hrvMs - prevWhoop.hrvMs} ms zum Vortag. {formSummary.explanation}
               </p>
 
               <div className="readiness-metrics">

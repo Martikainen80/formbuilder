@@ -1,13 +1,20 @@
+import { PHASE_META, SEASON_FOCUS_META } from '../fitness/pmcEngine';
 import type {
   CoachMessage,
+  FormSummary,
   RideActivity,
   RiderProfile,
+  SeasonEvent,
+  SeasonPlan,
   StructuredWorkout,
   WhoopDayMetric,
 } from '../../types/cycling';
 
 export interface CoachContext {
   profile: RiderProfile;
+  seasonPlan: SeasonPlan;
+  events: SeasonEvent[];
+  formSummary: FormSummary;
   latestWhoop: WhoopDayMetric;
   whoopHistory: WhoopDayMetric[];
   recentActivities: RideActivity[];
@@ -22,7 +29,7 @@ export interface CoachReply {
 /**
  * Calls the Firebase Cloud Function (`geminiCoach` backed by Google Vertex AI / Gemini)
  * when `VITE_API_BASE_URL` is configured, or falls back to a sports-science adaptive engine
- * so the user can test coaching & dynamic plan adaptation immediately.
+ * aware of Season Focus, A-Highlight countdown, live PMC (CTL/ATL/TSB), and Whoop metrics.
  */
 export async function askGeminiCoach(
   prompt: string,
@@ -56,11 +63,15 @@ export async function askGeminiCoach(
 
 function buildLocalAdaptiveReply(prompt: string, ctx: CoachContext): CoachReply {
   const lower = prompt.toLowerCase();
-  const { latestWhoop, profile } = ctx;
+  const { latestWhoop, profile, seasonPlan, formSummary } = ctx;
   const rhrDiff = latestWhoop.restingHr - profile.restingHrBaseline;
   const isFresh = latestWhoop.recoveryPct >= 67 && rhrDiff <= 1;
+  const phaseLabel = PHASE_META[formSummary.currentPhase].label;
+  const focusLabel = SEASON_FOCUS_META[seasonPlan.focus].short;
+
   const isTired =
     latestWhoop.recoveryPct < 50 ||
+    formSummary.tsb < -24 ||
     lower.includes('müde') ||
     lower.includes('schlapp') ||
     lower.includes('weniger') ||
@@ -69,9 +80,9 @@ function buildLocalAdaptiveReply(prompt: string, ctx: CoachContext): CoachReply 
   if (isTired) {
     return {
       readinessVerdict: 'recover',
-      text: `Verstanden – ich nehme sofort Druck aus deinem Plan. Bei ${latestWhoop.recoveryPct} % Recovery (Ruhepuls ${latestWhoop.restingHr} bpm, HRV ${latestWhoop.hrvMs} ms) und deinem subjektiven Gefühl wäre ein harter Intervallblock heute kontraproduktiv. Stattdessen empfehle ich eine lockere 40-minütige Z1/Z2-Einheit (${Math.round(
+      text: `Verstanden – ich nehme sofort Druck aus deinem Plan. Bei ${latestWhoop.recoveryPct} % Whoop-Recovery (Ruhepuls ${latestWhoop.restingHr} bpm, HRV ${latestWhoop.hrvMs} ms) und deiner aktuellen Form (TSB ${formSummary.tsb}) wäre ein harter Intervallblock heute kontraproduktiv. Stattdessen empfehle ich eine lockere 40-minütige Z1/Z2-Einheit (${Math.round(
         profile.ftp * 0.56
-      )}–${Math.round(profile.ftp * 0.65)} W), um die Durchblutung zu fördern und morgen wieder frisch anzugreifen.`,
+      )}–${Math.round(profile.ftp * 0.65)} W), um morgen wieder frisch in deiner ${phaseLabel}-Phase anzugreifen.`,
       suggestedWorkout: {
         id: `wo-adapt-rec-${Date.now()}`,
         title: 'Adaptierte Erholungsfahrt Z1/Z2',
@@ -90,10 +101,44 @@ function buildLocalAdaptiveReply(prompt: string, ctx: CoachContext): CoachReply 
     };
   }
 
+  if (lower.includes('saison') || lower.includes('highlight') || lower.includes('form') || lower.includes('berg')) {
+    const eventText = formSummary.nextAEvent
+      ? `Bis zu deinem A-Highlight **${formSummary.nextAEvent.name}** sind es noch **${formSummary.daysToNextAEvent} Tage**. Aktuell bist du in der Phase **${phaseLabel}**.`
+      : `Du trainierst aktuell nach deinem Jahresfokus **${focusLabel}** im strukturierten 3:1-Zyklus.`;
+
+    return {
+      readinessVerdict: isFresh ? 'push' : 'steady',
+      text: `${eventText} Deine live berechnete Form liegt bei **${formSummary.formScore}/100 (${formSummary.statusLabel})** — Fitness CTL ${formSummary.ctl}, Ermüdung ATL ${formSummary.atl}, Form TSB ${
+        formSummary.tsb >= 0 ? `+${formSummary.tsb}` : formSummary.tsb
+      }. Passend zu deinem Ziel „${seasonPlan.goalStatement}“ empfehle ich dir heute einen bergspezifischen **Kraftausdauer-Sweet-Spot-Block (3 × 10 min bei 90 % FTP / ${Math.round(
+        profile.ftp * 0.9
+      )} W mit 72 rpm)** — ideal um deine W/kg am Anstieg systematisch zu pushen.`,
+      suggestedWorkout: {
+        id: `wo-climb-ss-${Date.now()}`,
+        title: 'Berg-Kraftausdauer 3 × 10 min',
+        subtitle: `Fokus ${focusLabel} · 90 % FTP bei 72 rpm (Anstiegs-Simulation)`,
+        category: 'Sweet Spot',
+        durationMin: 50,
+        tss: 65,
+        intensityFactor: 0.86,
+        scheduledDay: 'Heute',
+        intervals: [
+          { id: 'c1', name: 'Warm-up', durationSec: 480, targetFtpPct: 0.56, cadenceTarget: 88, zone: 1 },
+          { id: 'c2', name: 'Bergblock 1 (72 rpm)', durationSec: 600, targetFtpPct: 0.9, cadenceTarget: 72, zone: 4, coachCue: 'Ruhiger Oberkörper, sauberer Zug über den Totpunkt.' },
+          { id: 'c3', name: 'Locker kurbeln', durationSec: 240, targetFtpPct: 0.54, cadenceTarget: 90, zone: 1 },
+          { id: 'c4', name: 'Bergblock 2 (72 rpm)', durationSec: 600, targetFtpPct: 0.91, cadenceTarget: 72, zone: 4 },
+          { id: 'c5', name: 'Locker kurbeln', durationSec: 240, targetFtpPct: 0.54, cadenceTarget: 90, zone: 1 },
+          { id: 'c6', name: 'Bergblock 3 (75 rpm)', durationSec: 600, targetFtpPct: 0.92, cadenceTarget: 75, zone: 4, coachCue: 'Letzter Anstieg — sauber durchziehen!' },
+          { id: 'c7', name: 'Cool-down', durationSec: 240, targetFtpPct: 0.48, cadenceTarget: 86, zone: 1 },
+        ],
+      },
+    };
+  }
+
   if (lower.includes('härter') || lower.includes('push') || lower.includes('vo2') || lower.includes('intensiv')) {
     return {
       readinessVerdict: 'push',
-      text: `Grünes Licht zum Pushen! Deine Whoop-Recovery (${latestWhoop.recoveryPct} %), HRV (${latestWhoop.hrvMs} ms) und dein niedriger Ruhepuls (${latestWhoop.restingHr} bpm) zeigen volle Belastbarkeit. Ich habe dir ein anspruchsvolles Over/Under-Schwellen-Workout (3 × 10 min um deine FTP von ${profile.ftp} W) erstellt, um deine Laktattoleranz gezielt nach oben zu schieben.`,
+      text: `Grünes Licht zum Pushen! Deine Whoop-Recovery (${latestWhoop.recoveryPct} %), HRV (${latestWhoop.hrvMs} ms) und dein Form-Score (${formSummary.formScore}/100, TSB ${formSummary.tsb}) zeigen volle Belastbarkeit in der **${phaseLabel}**-Phase. Ich habe dir ein anspruchsvolles Over/Under-Schwellen-Workout (3 × 10 min um deine FTP von ${profile.ftp} W) erstellt.`,
       suggestedWorkout: {
         id: `wo-adapt-ou-${Date.now()}`,
         title: 'Threshold Over/Unders 3 × 10 min',
@@ -121,11 +166,9 @@ function buildLocalAdaptiveReply(prompt: string, ctx: CoachContext): CoachReply 
 
   return {
     readinessVerdict: isFresh ? 'push' : 'steady',
-    text: `Basierend auf deiner ${profile.trainingMethod}-Methode, deiner aktuellen FTP (${profile.ftp} W · ${(
-      profile.ftp / profile.weightKg
-    ).toFixed(2)} W/kg) und deiner heutigen Whoop-Recovery von ${latestWhoop.recoveryPct} % empfehle ich dir heute eine strukturierte **Sweet-Spot-Einheit (3 × 10 min bei 90 % FTP / ${Math.round(
+    text: `Basierend auf deinem Jahresfokus (${focusLabel}), deiner aktuellen Phase (${phaseLabel}), Form-Score ${formSummary.formScore}/100 (CTL ${formSummary.ctl} / TSB ${formSummary.tsb}) und Whoop-Recovery (${latestWhoop.recoveryPct} %) empfehle ich heute eine strukturierte **Sweet-Spot-Einheit (3 × 10 min bei 90 % FTP / ${Math.round(
       profile.ftp * 0.9
-    )} W)**. Sie liefert maximalen aeroben Anpassungsreiz bei kontrollierter Ermüdung, sodass du übermorgen wieder frisch bist.`,
+    )} W)**.`,
     suggestedWorkout: {
       id: `wo-adapt-ss-${Date.now()}`,
       title: 'Gemini Sweet Spot 3 × 10 min',

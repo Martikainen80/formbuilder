@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -12,6 +12,8 @@ import {
   DEFAULT_RIDER_PROFILE,
   INITIAL_ACTIVITIES,
   INITIAL_COACH_MESSAGES,
+  INITIAL_SEASON_EVENTS,
+  INITIAL_SEASON_PLAN,
   INITIAL_WHOOP_HISTORY,
   INITIAL_WORKOUTS,
 } from './data/mockData';
@@ -21,12 +23,15 @@ import { CockpitPage } from './components/CockpitPage';
 import { OverviewPage } from './components/OverviewPage';
 import { PlanPage } from './components/PlanPage';
 import { SettingsPage } from './components/SettingsPage';
+import { calculatePmcAndForm } from './services/fitness/pmcEngine';
 import type {
   CoachMessage,
   IntegrationState,
   NavTab,
   RideActivity,
   RiderProfile,
+  SeasonEvent,
+  SeasonPlan,
   StructuredWorkout,
 } from './types/cycling';
 
@@ -34,17 +39,36 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; shortLabel: string; icon: Re
   { id: 'overview', label: 'Übersicht', shortLabel: 'Heute', icon: <LayoutDashboard size={18} /> },
   { id: 'cockpit', label: 'Live-Ride', shortLabel: 'Fahren', icon: <Gauge size={18} /> },
   { id: 'coach', label: 'Gemini Coach', shortLabel: 'Coach', icon: <Sparkles size={18} /> },
-  { id: 'plan', label: 'Trainingsplan', shortLabel: 'Plan', icon: <Calendar size={18} /> },
+  { id: 'plan', label: 'Saison & Plan', shortLabel: 'Plan', icon: <Calendar size={18} /> },
   { id: 'analytics', label: 'Statistiken', shortLabel: 'Stats', icon: <BarChart3 size={18} /> },
   { id: 'settings', label: 'Einstellungen', shortLabel: 'Setup', icon: <Settings size={18} /> },
 ];
 
+function loadSaved<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
-  const [profile, setProfile] = useState<RiderProfile>(DEFAULT_RIDER_PROFILE);
+  const [profile, setProfile] = useState<RiderProfile>(() =>
+    loadSaved('fb_profile', DEFAULT_RIDER_PROFILE)
+  );
+  const [seasonPlan, setSeasonPlan] = useState<SeasonPlan>(() =>
+    loadSaved('fb_season_plan', INITIAL_SEASON_PLAN)
+  );
+  const [seasonEvents, setSeasonEvents] = useState<SeasonEvent[]>(() =>
+    loadSaved('fb_season_events', INITIAL_SEASON_EVENTS)
+  );
   const [workouts, setWorkouts] = useState<StructuredWorkout[]>(INITIAL_WORKOUTS);
   const [activeWorkout, setActiveWorkout] = useState<StructuredWorkout>(INITIAL_WORKOUTS[0]);
-  const [activities, setActivities] = useState<RideActivity[]>(INITIAL_ACTIVITIES);
+  const [activities, setActivities] = useState<RideActivity[]>(() =>
+    loadSaved('fb_activities', INITIAL_ACTIVITIES)
+  );
   const [coachMessages, setCoachMessages] = useState<CoachMessage[]>(INITIAL_COACH_MESSAGES);
   const [trainerLabel, setTrainerLabel] = useState<string>('Simulator aktiv');
   const [trainerConnected, setTrainerConnected] = useState<boolean>(false);
@@ -55,6 +79,25 @@ export default function App() {
     stravaConnected: true,
     mapboxToken: (import.meta.env.VITE_MAPBOX_TOKEN as string) || '',
   });
+
+  // Persist user customizations locally across sessions
+  useEffect(() => {
+    try {
+      localStorage.setItem('fb_profile', JSON.stringify(profile));
+      localStorage.setItem('fb_season_plan', JSON.stringify(seasonPlan));
+      localStorage.setItem('fb_season_events', JSON.stringify(seasonEvents));
+      localStorage.setItem('fb_activities', JSON.stringify(activities));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [profile, seasonPlan, seasonEvents, activities]);
+
+  // Live PMC Form & Reverse Periodization computation
+  const latestWhoop = INITIAL_WHOOP_HISTORY[INITIAL_WHOOP_HISTORY.length - 1];
+  const { series: pmcSeries, summary: formSummary, timeline } = useMemo(
+    () => calculatePmcAndForm(seasonPlan, seasonEvents, activities, latestWhoop),
+    [seasonPlan, seasonEvents, activities, latestWhoop]
+  );
 
   const handleStartWorkout = (workout: StructuredWorkout) => {
     setActiveWorkout(workout);
@@ -70,12 +113,16 @@ export default function App() {
   };
 
   const handleSaveActivity = (activity: RideActivity) => {
+    const enriched: RideActivity = {
+      ...activity,
+      isoDate: activity.isoDate ?? new Date().toISOString().slice(0, 10),
+    };
     setActivities((prev) => {
-      const exists = prev.some((a) => a.id === activity.id);
+      const exists = prev.some((a) => a.id === enriched.id);
       if (exists) {
-        return prev.map((a) => (a.id === activity.id ? activity : a));
+        return prev.map((a) => (a.id === enriched.id ? enriched : a));
       }
-      return [activity, ...prev];
+      return [enriched, ...prev];
     });
   };
 
@@ -121,7 +168,9 @@ export default function App() {
               <span className={`status-dot ${trainerConnected ? 'connected' : 'sim'}`} />
               <div style={{ minWidth: 0 }}>
                 <div className="trainer-pill-name">{trainerLabel}</div>
-                <div className="trainer-pill-sub">FTP {profile.ftp} W · Whoop 88 %</div>
+                <div className="trainer-pill-sub">
+                  Form {formSummary.formScore}/100 · CTL {formSummary.ctl}
+                </div>
               </div>
             </div>
           </div>
@@ -144,7 +193,7 @@ export default function App() {
             aria-label="Einstellungen"
           >
             <Settings size={14} />
-            FTP {profile.ftp} W
+            Form {formSummary.formScore}
           </button>
         </header>
 
@@ -152,6 +201,8 @@ export default function App() {
           {activeTab === 'overview' && (
             <OverviewPage
               profile={profile}
+              seasonPlan={seasonPlan}
+              formSummary={formSummary}
               whoopHistory={INITIAL_WHOOP_HISTORY}
               workouts={workouts}
               activities={activities}
@@ -180,6 +231,9 @@ export default function App() {
           {activeTab === 'coach' && (
             <CoachPage
               profile={profile}
+              seasonPlan={seasonPlan}
+              events={seasonEvents}
+              formSummary={formSummary}
               whoopHistory={INITIAL_WHOOP_HISTORY}
               activities={activities}
               messages={coachMessages}
@@ -191,7 +245,15 @@ export default function App() {
           {activeTab === 'plan' && (
             <PlanPage
               profile={profile}
+              seasonPlan={seasonPlan}
+              events={seasonEvents}
+              timeline={timeline}
+              pmcSeries={pmcSeries}
+              formSummary={formSummary}
               workouts={workouts}
+              onUpdateSeasonPlan={setSeasonPlan}
+              onAddEvent={(evt) => setSeasonEvents((prev) => [...prev, evt])}
+              onDeleteEvent={(id) => setSeasonEvents((prev) => prev.filter((e) => e.id !== id))}
               onStartWorkout={handleStartWorkout}
               onNavigate={setActiveTab}
             />
@@ -200,6 +262,8 @@ export default function App() {
           {activeTab === 'analytics' && (
             <AnalyticsPage
               profile={profile}
+              pmcSeries={pmcSeries}
+              formSummary={formSummary}
               whoopHistory={INITIAL_WHOOP_HISTORY}
               activities={activities}
               onSyncStrava={handleSyncStrava}
