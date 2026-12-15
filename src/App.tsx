@@ -21,9 +21,11 @@ import {
 import { AnalyticsPage } from './components/AnalyticsPage';
 import { CoachPage } from './components/CoachPage';
 import { CockpitPage } from './components/CockpitPage';
+import { LoginScreen } from './components/LoginScreen';
 import { OverviewPage } from './components/OverviewPage';
 import { PlanPage } from './components/PlanPage';
 import { SettingsPage } from './components/SettingsPage';
+import { isFirebaseConfigured } from './services/firebase/client';
 import { calculatePmcAndForm } from './services/fitness/pmcEngine';
 import {
   DEFAULT_WEEKLY_AVAILABILITY,
@@ -111,6 +113,8 @@ export default function App() {
   });
 
   const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authChecking, setAuthChecking] = useState<boolean>(isFirebaseConfigured);
+  const [signingIn, setSigningIn] = useState<boolean>(false);
   const [cloudSyncStatus, setCloudSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -120,6 +124,7 @@ export default function App() {
   useEffect(() => {
     const unsub = subscribeToAuth(async (user) => {
       setAuthUser(user);
+      setAuthChecking(false);
       setAuthError(null);
       if (!user) {
         setCloudHydrated(false);
@@ -296,6 +301,45 @@ export default function App() {
   };
 
   const wkg = (profile.ftp / profile.weightKg).toFixed(2);
+
+  const handleGoogleLogin = async () => {
+    setAuthError(null);
+    setSigningIn(true);
+    try {
+      await signInWithGoogle();
+    } catch (err: any) {
+      setAuthError(err?.message || 'Google-Anmeldung fehlgeschlagen.');
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  if (isFirebaseConfigured && authChecking) {
+    return (
+      <div
+        style={{
+          minHeight: '100vh',
+          display: 'grid',
+          placeItems: 'center',
+          background: 'var(--bg-canvas)',
+          color: 'var(--text-secondary)',
+          fontSize: 13.5,
+        }}
+      >
+        Lade FormBuilder...
+      </div>
+    );
+  }
+
+  if (isFirebaseConfigured && !authUser) {
+    return (
+      <LoginScreen
+        loading={signingIn}
+        error={authError}
+        onGoogleSignIn={handleGoogleLogin}
+      />
+    );
+  }
 
   return (
     <div className="app-shell">

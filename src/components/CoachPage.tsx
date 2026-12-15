@@ -1,7 +1,13 @@
-import React, { useRef, useState } from 'react';
-import { CalendarPlus, Play, Send, Sparkles } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { CalendarPlus, Mic, MicOff, Play, Send, Sparkles, Volume2, VolumeX } from 'lucide-react';
 import { askGeminiCoach } from '../services/coach/geminiService';
 import { PHASE_META, SEASON_FOCUS_META } from '../services/fitness/pmcEngine';
+import {
+  isSpeechRecognitionSupported,
+  speakCoachText,
+  startVoiceListening,
+  stopCoachSpeech,
+} from '../services/voice/voiceService';
 import type {
   CoachMessage,
   FormSummary,
@@ -46,8 +52,20 @@ export const CoachPage: React.FC<CoachPageProps> = ({
 }) => {
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [voiceOutput, setVoiceOutput] = useState(true);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const stopListenRef = useRef<(() => void) | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const latestWhoop = whoopHistory[whoopHistory.length - 1];
+  const speechSupported = isSpeechRecognitionSupported();
+
+  useEffect(() => {
+    return () => {
+      stopListenRef.current?.();
+      stopCoachSpeech();
+    };
+  }, []);
 
   const handleSend = async (textOverride?: string) => {
     const prompt = (textOverride ?? input).trim();
@@ -62,6 +80,7 @@ export const CoachPage: React.FC<CoachPageProps> = ({
     onAddMessage(userMsg);
     if (!textOverride) setInput('');
     setLoading(true);
+    setVoiceError(null);
 
     try {
       const reply = await askGeminiCoach(prompt, [...messages, userMsg], {
@@ -82,26 +101,69 @@ export const CoachPage: React.FC<CoachPageProps> = ({
         readinessVerdict: reply.readinessVerdict,
         suggestedWorkout: reply.suggestedWorkout,
       });
+
+      if (voiceOutput) {
+        speakCoachText(reply.text);
+      }
     } finally {
       setLoading(false);
       setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
     }
   };
 
+  const handleToggleVoiceInput = () => {
+    if (listening) {
+      stopListenRef.current?.();
+      setListening(false);
+      return;
+    }
+    stopCoachSpeech();
+    setVoiceError(null);
+    setListening(true);
+    stopListenRef.current = startVoiceListening({
+      onInterim: (partial) => setInput(partial),
+      onFinal: (finalText) => {
+        setListening(false);
+        setInput('');
+        handleSend(finalText);
+      },
+      onEnd: () => setListening(false),
+      onError: (msg) => {
+        setVoiceError(msg);
+        setListening(false);
+      },
+    });
+  };
+
   return (
     <>
       <header className="page-header">
         <div>
-          <h1 className="page-title">Gemini AI Coach</h1>
+          <h1 className="page-title">Gemini Voice Coach</h1>
           <p className="page-subtitle">
-            Trainingsplanung nach modernster Leistungsphysiologie — live gekoppelt an Whoop, FTP & Strava.
+            Sprich oder schreibe mit deinem KI-Trainer — live gekoppelt an Firebase AI Logic, Whoop, FTP & Saisonplan.
           </p>
         </div>
-        <span className="tag tag-blue">
-          <Sparkles size={13} />
-          Vertex AI / Gemini bereit
-        </span>
+        <div className="header-actions">
+          <button
+            id="btn-coach-voice-output"
+            className={`btn btn-sm ${voiceOutput ? 'btn-accent' : 'btn-secondary'}`}
+            onClick={() => {
+              if (voiceOutput) stopCoachSpeech();
+              setVoiceOutput((v) => !v);
+            }}
+          >
+            {voiceOutput ? <Volume2 size={14} /> : <VolumeX size={14} />}
+            Stimme: {voiceOutput ? 'AN' : 'AUS'}
+          </button>
+          <span className="tag tag-blue">
+            <Sparkles size={13} />
+            Gemini 2.5 Flash
+          </span>
+        </div>
       </header>
+
+      {voiceError && <div className="notice-banner warn">{voiceError}</div>}
 
       <div className="coach-layout">
         {/* Chat Panel */}
@@ -109,26 +171,40 @@ export const CoachPage: React.FC<CoachPageProps> = ({
           <div className="chat-messages">
             {messages.map((msg) => (
               <div key={msg.id} className={`chat-bubble ${msg.role}`}>
-                <div className="chat-role">
-                  <span>{msg.role === 'assistant' ? 'Gemini Radsport-Coach' : 'Du'}</span>
-                  <span>·</span>
-                  <span>{msg.timestamp}</span>
-                  {msg.readinessVerdict && (
-                    <span
-                      className={`tag ${
-                        msg.readinessVerdict === 'push'
-                          ? 'tag-green'
+                <div className="chat-role" style={{ justifyContent: 'space-between' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span>{msg.role === 'assistant' ? 'Gemini Radsport-Coach' : 'Du'}</span>
+                    <span>·</span>
+                    <span>{msg.timestamp}</span>
+                    {msg.readinessVerdict && (
+                      <span
+                        className={`tag ${
+                          msg.readinessVerdict === 'push'
+                            ? 'tag-green'
+                            : msg.readinessVerdict === 'recover'
+                            ? 'tag-amber'
+                            : 'tag-blue'
+                        }`}
+                      >
+                        {msg.readinessVerdict === 'push'
+                          ? 'Belastbar'
                           : msg.readinessVerdict === 'recover'
-                          ? 'tag-amber'
-                          : 'tag-blue'
-                      }`}
+                          ? 'Regeneration'
+                          : 'Konstant'}
+                      </span>
+                    )}
+                  </div>
+                  {msg.role === 'assistant' && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      style={{ padding: '2px 6px' }}
+                      onClick={() => speakCoachText(msg.text)}
+                      title="Antwort vorlesen"
+                      aria-label="Antwort vorlesen"
                     >
-                      {msg.readinessVerdict === 'push'
-                        ? 'Belastbar'
-                        : msg.readinessVerdict === 'recover'
-                        ? 'Regeneration'
-                        : 'Konstant'}
-                    </span>
+                      <Volume2 size={13} />
+                    </button>
                   )}
                 </div>
 
@@ -207,11 +283,28 @@ export const CoachPage: React.FC<CoachPageProps> = ({
               handleSend();
             }}
           >
+            {speechSupported && (
+              <button
+                id="btn-coach-mic"
+                type="button"
+                className={`btn ${listening ? 'btn-danger' : 'btn-secondary'}`}
+                onClick={handleToggleVoiceInput}
+                disabled={loading}
+                title={listening ? 'Aufnahme stoppen' : 'Mit dem Coach sprechen (Deutsch)'}
+              >
+                {listening ? <MicOff size={15} /> : <Mic size={15} />}
+                {listening ? 'Höre zu...' : 'Sprechen'}
+              </button>
+            )}
             <input
               id="input-coach-prompt"
               type="text"
               className="text-input"
-              placeholder="Frag Gemini nach Plan-Anpassung, Intensität oder Trainingswoche..."
+              placeholder={
+                listening
+                  ? 'Sprich jetzt mit deinem Coach...'
+                  : 'Sprich über das Mikrofon oder schreibe deinem Coach...'
+              }
               value={input}
               onChange={(e) => setInput(e.target.value)}
             />
@@ -228,7 +321,7 @@ export const CoachPage: React.FC<CoachPageProps> = ({
             <span className="card-title">Live-Kontext für Gemini</span>
           </div>
           <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 14 }}>
-            Diese aktuellen Werte werden bei jeder Frage automatisch an deinen Coach übergeben:
+            Diese aktuellen Werte werden bei jeder Sprach- oder Textfrage automatisch mitgegeben:
           </p>
 
           <div className="list-stack">

@@ -8,6 +8,8 @@ import {
   Heart,
   MapPin,
   Maximize2,
+  Mic,
+  MicOff,
   Minimize2,
   Minus,
   Mountain,
@@ -20,6 +22,8 @@ import {
   SlidersHorizontal,
   Square,
   Upload,
+  Volume2,
+  VolumeX,
   Zap,
 } from 'lucide-react';
 import { getPowerZone, VIRTUAL_ROUTES, ZONE_META } from '../data/mockData';
@@ -40,6 +44,15 @@ import {
   downloadTcxFile,
   uploadActivityToStrava,
 } from '../services/strava/activityExport';
+import {
+  acquireWakeLock,
+  isSpeechRecognitionSupported,
+  playCountdownBeep,
+  releaseWakeLock,
+  speakCoachText,
+  startVoiceListening,
+  stopCoachSpeech,
+} from '../services/voice/voiceService';
 import type { RecordedTrackpoint } from '../services/strava/activityExport';
 import type {
   LiveTelemetry,
@@ -165,6 +178,10 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   );
 
   const [focusMode, setFocusMode] = useState(false);
+  const [audioCoachEnabled, setAudioCoachEnabled] = useState(true);
+  const [voiceListening, setVoiceListening] = useState(false);
+  const stopCockpitVoiceRef = useRef<(() => void) | null>(null);
+  const speechSupported = isSpeechRecognitionSupported();
   const [builderMode, setBuilderMode] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
   const [isSimulator, setIsSimulator] = useState(true);
@@ -507,6 +524,97 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       acc += activeWorkout.intervals[i].durationSec;
     }
     setTelemetry((prev) => ({ ...prev, elapsedSec: acc }));
+  };
+
+  // Keep screen awake on iPhone/iPad/Desktop during active rides
+  useEffect(() => {
+    if (isRunning) {
+      acquireWakeLock();
+    } else {
+      releaseWakeLock();
+    }
+    return () => {
+      releaseWakeLock();
+      stopCockpitVoiceRef.current?.();
+      stopCoachSpeech();
+    };
+  }, [isRunning]);
+
+  // Proactive 3-2-1 interval beeps & 10-second spoken next-interval preview
+  useEffect(() => {
+    if (!audioCoachEnabled || !isRunning || mode !== 'erg') return;
+    if (intervalRemainingSec === 3 || intervalRemainingSec === 2) {
+      playCountdownBeep(false);
+    } else if (intervalRemainingSec === 1) {
+      playCountdownBeep(true);
+    } else if (intervalRemainingSec === 10 && nextInterval) {
+      const nextW = Math.round(profile.ftp * nextInterval.targetFtpPct * (ergBiasPct / 100));
+      speakCoachText(`In 10 Sekunden startet ${nextInterval.name} mit ${nextW} Watt.`);
+    }
+  }, [audioCoachEnabled, isRunning, mode, intervalRemainingSec, nextInterval, profile.ftp, ergBiasPct]);
+
+  // Hands-free Voice Commands directly inside the Live Ride Cockpit
+  const handleToggleCockpitVoice = () => {
+    if (voiceListening) {
+      stopCockpitVoiceRef.current?.();
+      setVoiceListening(false);
+      return;
+    }
+    stopCoachSpeech();
+    setVoiceListening(true);
+    stopCockpitVoiceRef.current = startVoiceListening({
+      onFinal: (spoken) => {
+        setVoiceListening(false);
+        const lower = spoken.toLowerCase();
+        if (lower.includes('leichter') || lower.includes('weniger') || lower.includes('runter')) {
+          if (mode === 'erg') {
+            setErgBiasPct((b) => Math.max(70, b - 5));
+            const msg = 'Verstanden, ich senke den ERG-Widerstand um 5 Prozent.';
+            setStatusMessage(`Sprachbefehl ("${spoken}"): ${msg}`);
+            if (audioCoachEnabled) speakCoachText(msg);
+          } else {
+            handleShiftGear(-1);
+            if (audioCoachEnabled) speakCoachText('Einen Gang leichter geschaltet.');
+          }
+        } else if (lower.includes('härter') || lower.includes('mehr') || lower.includes('schwerer') || lower.includes('hoch')) {
+          if (mode === 'erg') {
+            setErgBiasPct((b) => Math.min(130, b + 5));
+            const msg = 'Stark! Ich erhöhe den ERG-Widerstand um 5 Prozent.';
+            setStatusMessage(`Sprachbefehl ("${spoken}"): ${msg}`);
+            if (audioCoachEnabled) speakCoachText(msg);
+          } else {
+            handleShiftGear(1);
+            if (audioCoachEnabled) speakCoachText('Einen Gang schwerer geschaltet.');
+          }
+        } else if (lower.includes('nächstes') || lower.includes('überspring')) {
+          handleSkipInterval();
+          const msg = 'Springe zum nächsten Intervall.';
+          setStatusMessage(`Sprachbefehl ("${spoken}"): ${msg}`);
+          if (audioCoachEnabled) speakCoachText(msg);
+        } else if (lower.includes('pause') || lower.includes('stopp')) {
+          setIsRunning(false);
+          const msg = 'Fahrt pausiert. Trink einen Schluck!';
+          setStatusMessage(`Sprachbefehl ("${spoken}"): ${msg}`);
+          if (audioCoachEnabled) speakCoachText(msg);
+        } else if (lower.includes('weiter') || lower.includes('start')) {
+          setIsRunning(true);
+          const msg = 'Weiter geht es, sauber treten!';
+          setStatusMessage(`Sprachbefehl ("${spoken}"): ${msg}`);
+          if (audioCoachEnabled) speakCoachText(msg);
+        } else {
+          const summaryMsg = `Aktuell ${telemetry.powerWatts} Watt bei ${telemetry.heartRateBpm} Puls und ${telemetry.cadenceRpm} Trittfrequenz. Noch ${formatDuration(
+            intervalRemainingSec
+          )} in diesem Intervall.`;
+          setStatusMessage(`Coach-Antwort auf "${spoken}": ${summaryMsg}`);
+          if (audioCoachEnabled) speakCoachText(summaryMsg);
+        }
+      },
+      onEnd: () => setVoiceListening(false),
+      onError: (err) => {
+        setStatusMessage(err);
+        setVoiceListening(false);
+      },
+    });
   };
 
   // Smart Z2 HF-Guard 2.0:
@@ -1165,6 +1273,31 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
             <button id="btn-ride-finish" className="btn btn-danger" onClick={handleFinishRide}>
               <Square size={14} />
               Beenden & Speichern
+            </button>
+          )}
+
+          <button
+            id="btn-toggle-audio-coach"
+            className={`btn btn-sm ${audioCoachEnabled ? 'btn-secondary' : 'btn-ghost'}`}
+            onClick={() => {
+              if (audioCoachEnabled) stopCoachSpeech();
+              setAudioCoachEnabled((v) => !v);
+            }}
+            title="3-2-1 Intervall-Signaltöne & gesprochene Coach-Ansagen"
+          >
+            {audioCoachEnabled ? <Volume2 size={14} color="#38bdf8" /> : <VolumeX size={14} />}
+            Audio: {audioCoachEnabled ? 'AN' : 'AUS'}
+          </button>
+
+          {speechSupported && (
+            <button
+              id="btn-cockpit-voice"
+              className={`btn btn-sm ${voiceListening ? 'btn-danger' : 'btn-secondary'}`}
+              onClick={handleToggleCockpitVoice}
+              title="Sag z.B. 'leichter', 'härter', 'nächstes Intervall', 'Pause' oder 'Status'"
+            >
+              {voiceListening ? <MicOff size={14} /> : <Mic size={14} />}
+              {voiceListening ? 'Höre zu...' : 'Coach sprechen'}
             </button>
           )}
         </div>
