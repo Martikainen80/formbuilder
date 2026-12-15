@@ -2,16 +2,16 @@ import { onRequest } from 'firebase-functions/v2/https';
 import { defineSecret } from 'firebase-functions/params';
 import { GoogleGenAI } from '@google/genai';
 
-const geminiApiKey = defineSecret('GEMINI_API_KEY');
 const stravaAccessToken = defineSecret('STRAVA_ACCESS_TOKEN');
 const whoopAccessToken = defineSecret('WHOOP_ACCESS_TOKEN');
 
 /**
- * Adaptive Cycling Coach powered by Google Gemini / Vertex AI.
- * Accepts rider profile, Whoop recovery/HRV/RHR metrics, recent rides, and user question.
+ * Adaptive Cycling Coach powered by Google Vertex AI Gemini (server-side IAM, zero API key needed).
+ * Matches the FragEmil / TheGrid architecture: 2nd-gen Function in europe-west6 (Zurich)
+ * calling Vertex AI Gemini 2.5 Flash in Europe.
  */
 export const geminiCoach = onRequest(
-  { region: 'europe-west6', cors: true, secrets: [geminiApiKey] },
+  { region: 'europe-west6', cors: true },
   async (req, res) => {
     if (req.method !== 'POST') {
       res.status(405).json({ error: 'Method not allowed' });
@@ -20,17 +20,26 @@ export const geminiCoach = onRequest(
 
     try {
       const { prompt, history = [], context } = req.body;
-      const ai = new GoogleGenAI({ apiKey: geminiApiKey.value() });
+      const project =
+        process.env.GCLOUD_PROJECT ||
+        process.env.GOOGLE_CLOUD_PROJECT ||
+        JSON.parse(process.env.FIREBASE_CONFIG || '{}').projectId;
+
+      const ai = new GoogleGenAI({
+        vertexai: true,
+        project,
+        location: 'europe-west4',
+      });
 
       const systemInstruction = `Du bist ein moderner Radsport-Leistungsdiagnostiker und KI-Coach (Trainingslehre: Polarized 80/20, Pyramidal, Sweet Spot, Seiler, Coggan).
-Antworte auf Deutsch, präzise, motivierend und datenbasiert.
-Berücksichtige immer Whoop Recovery, HRV, Ruhepuls (RHR), FTP und bisherige Belastung.
+Schreibe immer in Schweizer Hochdeutsch (ss statt ß), präzise, motivierend und datenbasiert.
+Berücksichtige immer Whoop Recovery, HRV, Ruhepuls (RHR), FTP, W/kg, PMC (CTL/ATL/TSB), Jahresfokus, Saisonhighlight und Trainingsphase.
 Gib immer eine klare Empfehlung, ob der Athlet heute härter trainieren ("push"), konstant bleiben ("steady") oder regenerieren ("recover") soll.
-Antworte als JSON mit den Feldern:
+Antworte ausschliesslich als gültiges JSON mit den Feldern:
 {
-  "text": "Deine Coaching-Antwort",
+  "text": "Deine Coaching-Antwort auf Deutsch (ss statt ß)",
   "readinessVerdict": "push" | "steady" | "recover",
-  "suggestedWorkout": optionales Workout-Objekt mit id, title, subtitle, category, durationMin, tss, intensityFactor, scheduledDay, intervals[]
+  "suggestedWorkout": optionales Workout-Objekt mit id, title, subtitle, category ("Recovery"|"Endurance"|"Sweet Spot"|"Threshold"|"VO2 Max"), durationMin, tss, intensityFactor, scheduledDay, intervals[] (jedes Intervall mit id, name, durationSec, targetFtpPct, cadenceTarget, zone 1..6, coachCue)
 }`;
 
       const response = await ai.models.generateContent({
@@ -56,7 +65,7 @@ Antworte als JSON mit den Feldern:
       const parsed = JSON.parse(response.text || '{}');
       res.status(200).json(parsed);
     } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Gemini Coach Fehler' });
+      res.status(500).json({ error: err?.message || 'Vertex AI Gemini Coach Fehler' });
     }
   }
 );

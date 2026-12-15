@@ -91,9 +91,19 @@ export async function uploadActivityToStrava(
   tcxXml: string
 ): Promise<{ synced: boolean; stravaActivityId: string; mode: 'live' | 'demo' }> {
   const apiBase = import.meta.env.VITE_API_BASE_URL as string | undefined;
+  const isFirebaseHost =
+    typeof window !== 'undefined' &&
+    (window.location.hostname.endsWith('.web.app') ||
+      window.location.hostname.endsWith('.firebaseapp.com'));
 
-  if (apiBase) {
-    const res = await fetch(`${apiBase}/stravaUpload`, {
+  const endpoint = apiBase
+    ? `${apiBase}/stravaUpload`
+    : isFirebaseHost
+    ? '/api/stravaUpload'
+    : null;
+
+  if (endpoint) {
+    const res = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({

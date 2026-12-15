@@ -4,6 +4,27 @@
     "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
     "rewrites": [
       {
+        "source": "/api/geminiCoach",
+        "function": {
+          "functionId": "geminiCoach",
+          "region": "europe-west6"
+        }
+      },
+      {
+        "source": "/api/stravaUpload",
+        "function": {
+          "functionId": "stravaUpload",
+          "region": "europe-west6"
+        }
+      },
+      {
+        "source": "/api/whoopSync",
+        "function": {
+          "functionId": "whoopSync",
+          "region": "europe-west6"
+        }
+      },
+      {
         "source": "**",
         "destination": "/index.html"
       }
