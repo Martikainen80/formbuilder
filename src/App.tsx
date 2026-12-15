@@ -493,6 +493,7 @@ export default function App() {
               seasonPlan={seasonPlan}
               events={seasonEvents}
               formSummary={formSummary}
+              weeklyAvailability={defaultAvailability}
               whoopHistory={INITIAL_WHOOP_HISTORY}
               activities={activities}
               messages={coachMessages}

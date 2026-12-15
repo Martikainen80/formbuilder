@@ -1,6 +1,7 @@
 import { getGenerativeModel } from 'firebase/ai';
 import { ai, isFirebaseConfigured } from '../firebase/client';
 import { PHASE_META, SEASON_FOCUS_META } from '../fitness/pmcEngine';
+import { evaluateFitnessProfile } from '../fitness/physiologyEngine';
 import type {
   CoachMessage,
   FormSummary,
@@ -9,6 +10,7 @@ import type {
   SeasonEvent,
   SeasonPlan,
   StructuredWorkout,
+  WeeklyAvailability,
   WhoopDayMetric,
 } from '../../types/cycling';
 
@@ -20,230 +22,210 @@ export interface CoachContext {
   latestWhoop: WhoopDayMetric;
   whoopHistory: WhoopDayMetric[];
   recentActivities: RideActivity[];
+  weeklyAvailability?: WeeklyAvailability;
 }
 
 export interface CoachReply {
   text: string;
-  readinessVerdict: 'push' | 'steady' | 'recover';
+  readinessVerdict?: 'push' | 'steady' | 'recover';
   suggestedWorkout?: StructuredWorkout;
+  source: 'gemini-live' | 'fallback';
+  errorDetail?: string;
 }
 
-const COACH_SYSTEM_INSTRUCTION = `Du bist ein moderner Radsport-Leistungsdiagnostiker und KI-Coach (Trainingslehre: Polarized 80/20, Pyramidal, Sweet Spot, Seiler, Coggan).
-Schreibe immer in Schweizer Hochdeutsch (ss statt ß), präzise, motivierend und datenbasiert.
-Berücksichtige immer Whoop Recovery, HRV, Ruhepuls (RHR), FTP, W/kg, PMC (CTL/ATL/TSB), Jahresfokus, Saisonhighlight und Trainingsphase.
-Gib immer eine klare Empfehlung, ob der Athlet heute härter trainieren ("push"), konstant bleiben ("steady") oder regenerieren ("recover") soll.
-Antworte ausschliesslich als gültiges JSON mit den Feldern:
+function buildHumanCoachSystemPrompt(ctx: CoachContext): string {
+  const fitEval = evaluateFitnessProfile(
+    ctx.profile.weightKg,
+    ctx.profile.heightCm || 179,
+    ctx.profile.sex || 'male',
+    ctx.profile.powerBests ?? { s5: 945, m1: 465, m5: 328, ftp: ctx.profile.ftp }
+  );
+
+  const availStr = ctx.weeklyAvailability
+    ? Object.entries(ctx.weeklyAvailability)
+        .map(([d, m]) => `${d}: ${m > 0 ? `${m}m` : 'Ruhe'}`)
+        .join(', ')
+    : `${ctx.seasonPlan.baselineWeeklyHours} h/Woche`;
+
+  const eventsStr =
+    ctx.events.length > 0
+      ? ctx.events
+          .map((e) => `- ${e.priority}-Event: ${e.name} am ${e.date} (${e.distanceKm} km, ${e.elevationM} hm, ${e.discipline})`)
+          .join('\n')
+      : 'Kein konkretes Rennen eingetragen (3:1 Makrozyklus aktiv).';
+
+  const ridesStr = ctx.recentActivities
+    .slice(0, 6)
+    .map(
+      (r) =>
+        `- ${r.date}: ${r.title} (${r.durationMin}m, Ø ${r.avgPower} W, NP ${r.normalizedPower} W, HF ${r.avgHr}, ${r.tss} TSS${
+          r.efficiencyFactor ? `, EF ${r.efficiencyFactor}` : ''
+        })`
+    )
+    .join('\n');
+
+  return `Du bist der persönliche Radsport-Coach des Athleten in der App "FormBuilder".
+Sprich mit ihm wie ein echter, erfahrener, sympathischer Profi-Trainer (WorldTour-Wissen: Polarized 80/20, Pyramidal, Sweet Spot, Seiler, Coggan, San Millán, Ernährung, Pacing, Regeneration, Mental-Coaching).
+
+DEIN STIL:
+- Schreibe und sprich in natürlichem Schweizer Hochdeutsch (immer "ss" statt "ß", du-Form).
+- Antworte wie ein Mensch im echten Gespräch: direkt, verständlich, konkret, motivierend – kein Roboter-Deutsch, keine unnötigen Listenwüsten.
+- Da deine Antworten oft auch laut vorgelesen werden (Voice-Coach), halte dich prägnant (meist 3–6 klare Sätze, ausser der Athlet fragt nach einer ausführlichen Analyse oder einem kompletten Plan).
+- Du darfst ALLES beantworten: aktuelle Form, Strategie fürs Saisonhighlight, wie man am Berg stärker wird, Pacing am Gotthard/Alpenbrevet, Ernährung/Carbs, Schlaf/Whoop, Schmerzen/Müdigkeit, Material oder Motivation.
+- Stelle gelegentlich eine kurze, smarte Rückfrage wie ein echter Trainer (z. B. wie sich die Beine anfühlen oder wie viel Zeit am Wochenende ist).
+
+AKTUELLE ECHTZEIT-DATEN DEINES ATHLETEN:
+- Profil: FTP ${ctx.profile.ftp} W, Gewicht ${ctx.profile.weightKg} kg (${fitEval.ftpWkg} W/kg), Grösse ${ctx.profile.heightCm} cm, Max-HF ${ctx.profile.maxHr} bpm, Ruhepuls-Baseline ${ctx.profile.restingHrBaseline} bpm.
+- Leistungsstufe (Coggan): ${fitEval.currentTier.name} (Stufe ${fitEval.currentTier.level}/7), Fahrertyp: ${fitEval.riderType}. Nächste Stufe: ${
+    fitEval.nextTier ? `${fitEval.nextTier.name} (+${fitEval.wattsNeededForNext} W FTP oder -${fitEval.kgLossNeededForNext} kg)` : 'Top-Stufe'
+  }.
+- Trainingsmethodik: ${ctx.profile.trainingMethod} · Rolle: ${ctx.profile.preferredTrainer}.
+- Verfügbarkeit (Mo–So): ${availStr}.
+- Jahresfokus ${ctx.seasonPlan.year}: ${SEASON_FOCUS_META[ctx.seasonPlan.focus].label} — Ziel: "${ctx.seasonPlan.goalStatement}".
+- Saisonhighlights:
+${eventsStr}
+- Live-Form (PMC Banister): Form-Score ${ctx.formSummary.formScore}/100 (${ctx.formSummary.statusLabel}) · Fitness CTL ${ctx.formSummary.ctl} · Ermüdung ATL ${ctx.formSummary.atl} · Form TSB ${ctx.formSummary.tsb} · Aktuelle Phase: ${PHASE_META[ctx.formSummary.currentPhase].label}${
+    ctx.formSummary.daysToNextAEvent !== undefined ? ` · Noch ${ctx.formSummary.daysToNextAEvent} Tage bis ${ctx.formSummary.nextAEvent?.name}` : ''
+  }.
+- Whoop heute: Recovery ${ctx.latestWhoop.recoveryPct} %, HRV ${ctx.latestWhoop.hrvMs} ms, Ruhepuls ${ctx.latestWhoop.restingHr} bpm, Schlaf ${ctx.latestWhoop.sleepPerfPct} %, Strain ${ctx.latestWhoop.strain}.
+- Letzte Fahrten:
+${ridesStr}
+
+OPTIONALER WORKOUT-ANHANG:
+Hänge NUR DANN, wenn der Athlet explizit nach einem konkreten neuen Training, einer Plan-Anpassung oder einem Ersatz-Workout fragt, ganz am Ende deiner Antwort einen JSON-Block in genau diesem Format an (sonst antworte einfach als reiner, natürlicher Text!):
+\`\`\`workout_json
 {
-  "text": "Deine Coaching-Antwort auf Deutsch (ss statt ß)",
-  "readinessVerdict": "push" | "steady" | "recover",
-  "suggestedWorkout": optionales Workout-Objekt mit id, title, subtitle, category ("Recovery"|"Endurance"|"Sweet Spot"|"Threshold"|"VO2 Max"), durationMin, tss, intensityFactor, scheduledDay, intervals[] (jedes Intervall mit id, name, durationSec, targetFtpPct, cadenceTarget, zone 1..6, coachCue)
-}`;
+  "id": "wo-gemini-1",
+  "title": "Name des Workouts",
+  "subtitle": "Kurze Beschreibung",
+  "category": "Recovery" | "Endurance" | "Sweet Spot" | "Threshold" | "VO2 Max",
+  "durationMin": 50,
+  "tss": 62,
+  "intensityFactor": 0.85,
+  "scheduledDay": "Heute",
+  "intervals": [
+    { "id": "i1", "name": "Warm-up", "durationSec": 480, "targetFtpPct": 0.56, "cadenceTarget": 88, "zone": 1, "coachCue": "Locker einrollen" }
+  ]
+}
+\`\`\``;
+}
+
+function extractOptionalWorkout(rawText: string): { cleanText: string; workout?: StructuredWorkout } {
+  const match = rawText.match(/```workout_json\s*([\s\S]*?)```/i);
+  if (!match) {
+    return { cleanText: rawText.trim() };
+  }
+  const cleanText = rawText.replace(match[0], '').trim();
+  try {
+    const parsed = JSON.parse(match[1]) as StructuredWorkout;
+    if (parsed && parsed.title && Array.isArray(parsed.intervals) && parsed.intervals.length > 0) {
+      return {
+        cleanText,
+        workout: { ...parsed, id: `wo-gemini-${Date.now()}` },
+      };
+    }
+  } catch {
+    // Ignore malformed optional workout block, keep natural text intact
+  }
+  return { cleanText };
+}
 
 /**
- * Calls Firebase AI Logic (Gemini 2.5 Flash) directly when Firebase is configured,
- * falls back to Cloud Function `/api/geminiCoach` if set, and finally to the local adaptive engine.
+ * Multi-turn natural human coaching via Firebase AI Logic (Gemini 2.5 Flash).
+ * Transparently reports whether Gemini answered live or if an error occurred.
  */
 export async function askGeminiCoach(
   prompt: string,
   history: CoachMessage[],
   context: CoachContext
 ): Promise<CoachReply> {
-  // 1. Direct Firebase AI Logic SDK (active as soon as VITE_FIREBASE_* is configured)
+  let liveError: string | undefined;
+
   if (isFirebaseConfigured && ai) {
     try {
       const model = getGenerativeModel(ai, {
         model: 'gemini-2.5-flash',
-        systemInstruction: COACH_SYSTEM_INSTRUCTION,
-        generationConfig: {
-          responseMimeType: 'application/json',
-        },
+        systemInstruction: buildHumanCoachSystemPrompt(context),
       });
 
-      const userPayload = `Athleten-Kontext:\n${JSON.stringify(
-        context
-      )}\n\nBisheriger Verlauf:\n${JSON.stringify(
-        history.slice(-6).map((m) => ({ role: m.role, text: m.text }))
-      )}\n\nAktuelle Frage:\n${prompt}`;
+      // Build genuine multi-turn conversation history (last 16 messages, excluding the current user message)
+      const priorMessages = history.slice(0, -1).slice(-16);
+      const chatHistory = priorMessages
+        .filter((m) => m.text && m.text.trim().length > 0)
+        .map((m) => ({
+          role: m.role === 'assistant' ? ('model' as const) : ('user' as const),
+          parts: [{ type: 'text' as const, text: m.text }],
+        }));
 
-      const result = await model.generateContent(userPayload);
+      // Gemini requires history to start with a 'user' turn if non-empty
+      while (chatHistory.length > 0 && chatHistory[0].role !== 'user') {
+        chatHistory.shift();
+      }
+
+      const chat = model.startChat({ history: chatHistory });
+      const result = await chat.sendMessage(prompt);
       const rawText = result.response.text();
-      if (rawText) {
-        const parsed = JSON.parse(rawText) as Partial<CoachReply>;
-        if (parsed.text) {
-          return {
-            text: parsed.text,
-            readinessVerdict: parsed.readinessVerdict ?? 'steady',
-            suggestedWorkout: parsed.suggestedWorkout,
-          };
-        }
+
+      if (rawText && rawText.trim().length > 0) {
+        const { cleanText, workout } = extractOptionalWorkout(rawText);
+        const verdict: CoachReply['readinessVerdict'] =
+          context.latestWhoop.recoveryPct >= 67 && context.formSummary.tsb > -20
+            ? 'push'
+            : context.latestWhoop.recoveryPct < 45 || context.formSummary.tsb < -24
+            ? 'recover'
+            : 'steady';
+
+        return {
+          text: cleanText,
+          readinessVerdict: verdict,
+          suggestedWorkout: workout,
+          source: 'gemini-live',
+        };
       }
-    } catch {
-      // Fall through to Cloud Function or local adaptive engine
+    } catch (err: any) {
+      liveError = err?.message || String(err);
     }
+  } else {
+    liveError = 'Firebase AI Logic ist in dieser Umgebung nicht konfiguriert.';
   }
 
-  // 2. Optional Cloud Function endpoint
-  const apiBase = import.meta.env.VITE_API_BASE_URL as string | undefined;
-  const isFirebaseHost =
-    typeof window !== 'undefined' &&
-    (window.location.hostname.endsWith('.web.app') ||
-      window.location.hostname.endsWith('.firebaseapp.com'));
-
-  const endpoint = apiBase
-    ? `${apiBase}/geminiCoach`
-    : isFirebaseHost
-    ? '/api/geminiCoach'
-    : null;
-
-  if (endpoint) {
-    try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt,
-          history: history.slice(-6).map((m) => ({ role: m.role, text: m.text })),
-          context,
-        }),
-      });
-      if (res.ok) {
-        return (await res.json()) as CoachReply;
-      }
-    } catch {
-      // Fall back to local adaptive coaching if backend is unreachable
-    }
-  }
-
-  await new Promise((r) => setTimeout(r, 550));
-  return buildLocalAdaptiveReply(prompt, context);
+  // Fallback with transparent error detail so we immediately see if Firebase AI Logic had an issue
+  await new Promise((r) => setTimeout(r, 350));
+  const fallback = buildLocalAdaptiveReply(prompt, context);
+  return {
+    ...fallback,
+    source: 'fallback',
+    errorDetail: liveError,
+  };
 }
 
-function buildLocalAdaptiveReply(prompt: string, ctx: CoachContext): CoachReply {
+function buildLocalAdaptiveReply(
+  prompt: string,
+  ctx: CoachContext
+): Omit<CoachReply, 'source' | 'errorDetail'> {
   const lower = prompt.toLowerCase();
   const { latestWhoop, profile, seasonPlan, formSummary } = ctx;
-  const rhrDiff = latestWhoop.restingHr - profile.restingHrBaseline;
-  const isFresh = latestWhoop.recoveryPct >= 67 && rhrDiff <= 1;
   const phaseLabel = PHASE_META[formSummary.currentPhase].label;
   const focusLabel = SEASON_FOCUS_META[seasonPlan.focus].short;
 
-  const isTired =
+  if (
     latestWhoop.recoveryPct < 50 ||
     formSummary.tsb < -24 ||
     lower.includes('müde') ||
     lower.includes('schlapp') ||
     lower.includes('weniger') ||
-    lower.includes('erhol');
-
-  if (isTired) {
+    lower.includes('erhol')
+  ) {
     return {
       readinessVerdict: 'recover',
-      text: `Verstanden – ich nehme sofort Druck aus deinem Plan. Bei ${latestWhoop.recoveryPct} % Whoop-Recovery (Ruhepuls ${latestWhoop.restingHr} bpm, HRV ${latestWhoop.hrvMs} ms) und deiner aktuellen Form (TSB ${formSummary.tsb}) wäre ein harter Intervallblock heute kontraproduktiv. Stattdessen empfehle ich eine lockere 40-minütige Z1/Z2-Einheit (${Math.round(
+      text: `Verstanden – ich nehme Druck aus deinem Plan. Bei ${latestWhoop.recoveryPct} % Recovery und Form TSB ${formSummary.tsb} wäre ein harter Intervallblock heute kontraproduktiv. Fahre lieber 40 Minuten locker in Z1/Z2 (${Math.round(
         profile.ftp * 0.56
-      )}–${Math.round(profile.ftp * 0.65)} W), um morgen wieder frisch in deiner ${phaseLabel}-Phase anzugreifen.`,
-      suggestedWorkout: {
-        id: `wo-adapt-rec-${Date.now()}`,
-        title: 'Adaptierte Erholungsfahrt Z1/Z2',
-        subtitle: 'Von Gemini angepasst für schnelle Regeneration',
-        category: 'Recovery',
-        durationMin: 40,
-        tss: 24,
-        intensityFactor: 0.58,
-        scheduledDay: 'Heute',
-        intervals: [
-          { id: 'ar1', name: 'Sanftes Einrollen', durationSec: 360, targetFtpPct: 0.48, cadenceTarget: 86, zone: 1 },
-          { id: 'ar2', name: 'Lockeres Grundlagentempo', durationSec: 1680, targetFtpPct: 0.6, cadenceTarget: 90, zone: 2, coachCue: 'Herzfrequenz unter 132 bpm halten.' },
-          { id: 'ar3', name: 'Ausrollen', durationSec: 360, targetFtpPct: 0.45, cadenceTarget: 84, zone: 1 },
-        ],
-      },
-    };
-  }
-
-  if (lower.includes('saison') || lower.includes('highlight') || lower.includes('form') || lower.includes('berg')) {
-    const eventText = formSummary.nextAEvent
-      ? `Bis zu deinem A-Highlight **${formSummary.nextAEvent.name}** sind es noch **${formSummary.daysToNextAEvent} Tage**. Aktuell bist du in der Phase **${phaseLabel}**.`
-      : `Du trainierst aktuell nach deinem Jahresfokus **${focusLabel}** im strukturierten 3:1-Zyklus.`;
-
-    return {
-      readinessVerdict: isFresh ? 'push' : 'steady',
-      text: `${eventText} Deine live berechnete Form liegt bei **${formSummary.formScore}/100 (${formSummary.statusLabel})** — Fitness CTL ${formSummary.ctl}, Ermüdung ATL ${formSummary.atl}, Form TSB ${
-        formSummary.tsb >= 0 ? `+${formSummary.tsb}` : formSummary.tsb
-      }. Passend zu deinem Ziel „${seasonPlan.goalStatement}“ empfehle ich dir heute einen bergspezifischen **Kraftausdauer-Sweet-Spot-Block (3 × 10 min bei 90 % FTP / ${Math.round(
-        profile.ftp * 0.9
-      )} W mit 72 rpm)** — ideal um deine W/kg am Anstieg systematisch zu pushen.`,
-      suggestedWorkout: {
-        id: `wo-climb-ss-${Date.now()}`,
-        title: 'Berg-Kraftausdauer 3 × 10 min',
-        subtitle: `Fokus ${focusLabel} · 90 % FTP bei 72 rpm (Anstiegs-Simulation)`,
-        category: 'Sweet Spot',
-        durationMin: 50,
-        tss: 65,
-        intensityFactor: 0.86,
-        scheduledDay: 'Heute',
-        intervals: [
-          { id: 'c1', name: 'Warm-up', durationSec: 480, targetFtpPct: 0.56, cadenceTarget: 88, zone: 1 },
-          { id: 'c2', name: 'Bergblock 1 (72 rpm)', durationSec: 600, targetFtpPct: 0.9, cadenceTarget: 72, zone: 4, coachCue: 'Ruhiger Oberkörper, sauberer Zug über den Totpunkt.' },
-          { id: 'c3', name: 'Locker kurbeln', durationSec: 240, targetFtpPct: 0.54, cadenceTarget: 90, zone: 1 },
-          { id: 'c4', name: 'Bergblock 2 (72 rpm)', durationSec: 600, targetFtpPct: 0.91, cadenceTarget: 72, zone: 4 },
-          { id: 'c5', name: 'Locker kurbeln', durationSec: 240, targetFtpPct: 0.54, cadenceTarget: 90, zone: 1 },
-          { id: 'c6', name: 'Bergblock 3 (75 rpm)', durationSec: 600, targetFtpPct: 0.92, cadenceTarget: 75, zone: 4, coachCue: 'Letzter Anstieg — sauber durchziehen!' },
-          { id: 'c7', name: 'Cool-down', durationSec: 240, targetFtpPct: 0.48, cadenceTarget: 86, zone: 1 },
-        ],
-      },
-    };
-  }
-
-  if (lower.includes('härter') || lower.includes('push') || lower.includes('vo2') || lower.includes('intensiv')) {
-    return {
-      readinessVerdict: 'push',
-      text: `Grünes Licht zum Pushen! Deine Whoop-Recovery (${latestWhoop.recoveryPct} %), HRV (${latestWhoop.hrvMs} ms) und dein Form-Score (${formSummary.formScore}/100, TSB ${formSummary.tsb}) zeigen volle Belastbarkeit in der **${phaseLabel}**-Phase. Ich habe dir ein anspruchsvolles Over/Under-Schwellen-Workout (3 × 10 min um deine FTP von ${profile.ftp} W) erstellt.`,
-      suggestedWorkout: {
-        id: `wo-adapt-ou-${Date.now()}`,
-        title: 'Threshold Over/Unders 3 × 10 min',
-        subtitle: 'Wechsel zwischen 95 % & 105 % FTP für Laktat-Clearance',
-        category: 'Threshold',
-        durationMin: 52,
-        tss: 74,
-        intensityFactor: 0.9,
-        scheduledDay: 'Heute',
-        intervals: [
-          { id: 'ou1', name: 'Warm-up', durationSec: 480, targetFtpPct: 0.58, cadenceTarget: 88, zone: 2 },
-          { id: 'ou2', name: 'Under 95 %', durationSec: 180, targetFtpPct: 0.95, cadenceTarget: 90, zone: 4 },
-          { id: 'ou3', name: 'Over 105 %', durationSec: 120, targetFtpPct: 1.05, cadenceTarget: 94, zone: 5, coachCue: 'Kurz über Schwelle drücken!' },
-          { id: 'ou4', name: 'Under 95 %', durationSec: 180, targetFtpPct: 0.95, cadenceTarget: 90, zone: 4 },
-          { id: 'ou5', name: 'Over 105 %', durationSec: 120, targetFtpPct: 1.05, cadenceTarget: 94, zone: 5 },
-          { id: 'ou6', name: 'Pause 1', durationSec: 300, targetFtpPct: 0.52, cadenceTarget: 84, zone: 1 },
-          { id: 'ou7', name: 'Block 2 Over/Under', durationSec: 600, targetFtpPct: 0.99, cadenceTarget: 92, zone: 4 },
-          { id: 'ou8', name: 'Pause 2', durationSec: 300, targetFtpPct: 0.52, cadenceTarget: 84, zone: 1 },
-          { id: 'ou9', name: 'Block 3 Over/Under', durationSec: 600, targetFtpPct: 1.01, cadenceTarget: 92, zone: 4 },
-          { id: 'ou10', name: 'Cool-down', durationSec: 240, targetFtpPct: 0.48, cadenceTarget: 84, zone: 1 },
-        ],
-      },
+      )}–${Math.round(profile.ftp * 0.65)} W), damit du morgen wieder frisch in deiner ${phaseLabel}-Phase angreifen kannst.`,
     };
   }
 
   return {
-    readinessVerdict: isFresh ? 'push' : 'steady',
-    text: `Basierend auf deinem Jahresfokus (${focusLabel}), deiner aktuellen Phase (${phaseLabel}), Form-Score ${formSummary.formScore}/100 (CTL ${formSummary.ctl} / TSB ${formSummary.tsb}) und Whoop-Recovery (${latestWhoop.recoveryPct} %) empfehle ich heute eine strukturierte **Sweet-Spot-Einheit (3 × 10 min bei 90 % FTP / ${Math.round(
-      profile.ftp * 0.9
-    )} W)**.`,
-    suggestedWorkout: {
-      id: `wo-adapt-ss-${Date.now()}`,
-      title: 'Gemini Sweet Spot 3 × 10 min',
-      subtitle: `Ziel: ${Math.round(profile.ftp * 0.9)} W (90 % FTP) · Effizienter Formaufbau`,
-      category: 'Sweet Spot',
-      durationMin: 48,
-      tss: 62,
-      intensityFactor: 0.85,
-      scheduledDay: 'Heute',
-      intervals: [
-        { id: 'gs1', name: 'Warm-up', durationSec: 420, targetFtpPct: 0.56, cadenceTarget: 88, zone: 1 },
-        { id: 'gs2', name: 'Sweet Spot 1', durationSec: 600, targetFtpPct: 0.9, cadenceTarget: 90, zone: 4, coachCue: 'Runder Tritt, stabiler Core.' },
-        { id: 'gs3', name: 'Pause 1', durationSec: 240, targetFtpPct: 0.54, cadenceTarget: 84, zone: 1 },
-        { id: 'gs4', name: 'Sweet Spot 2', durationSec: 600, targetFtpPct: 0.9, cadenceTarget: 90, zone: 4 },
-        { id: 'gs5', name: 'Pause 2', durationSec: 240, targetFtpPct: 0.54, cadenceTarget: 84, zone: 1 },
-        { id: 'gs6', name: 'Sweet Spot 3', durationSec: 600, targetFtpPct: 0.91, cadenceTarget: 92, zone: 4 },
-        { id: 'gs7', name: 'Cool-down', durationSec: 180, targetFtpPct: 0.48, cadenceTarget: 84, zone: 1 },
-      ],
-    },
+    readinessVerdict: latestWhoop.recoveryPct >= 67 ? 'push' : 'steady',
+    text: `Deine Form liegt aktuell bei ${formSummary.formScore}/100 (${formSummary.statusLabel}, CTL ${formSummary.ctl}, TSB ${formSummary.tsb}) und deine Whoop-Recovery bei ${latestWhoop.recoveryPct} %. Für dein Ziel „${seasonPlan.goalStatement}“ (Fokus ${focusLabel}, Phase ${phaseLabel}) bist du gut auf Kurs.`,
   };
 }

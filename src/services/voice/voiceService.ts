@@ -88,14 +88,20 @@ export function startVoiceListening(callbacks: {
 /**
  * Speaks a German coaching message aloud using the best available natural German voice.
  */
-export function speakCoachText(rawText: string): void {
-  if (!isSpeechSynthesisSupported()) return;
+export function speakCoachText(rawText: string, onEnd?: () => void): void {
+  if (!isSpeechSynthesisSupported()) {
+    onEnd?.();
+    return;
+  }
   const clean = rawText
     .replace(/\*\*/g, '')
     .replace(/[*_`#]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
-  if (!clean) return;
+  if (!clean) {
+    onEnd?.();
+    return;
+  }
 
   try {
     window.speechSynthesis.cancel();
@@ -103,6 +109,8 @@ export function speakCoachText(rawText: string): void {
     utter.lang = 'de-CH';
     utter.rate = 1.03;
     utter.pitch = 1.0;
+    utter.onend = () => onEnd?.();
+    utter.onerror = () => onEnd?.();
 
     const voices = window.speechSynthesis.getVoices();
     const preferred =
@@ -114,7 +122,7 @@ export function speakCoachText(rawText: string): void {
     }
     window.speechSynthesis.speak(utter);
   } catch {
-    // Ignore speech synthesis errors on restricted devices
+    onEnd?.();
   }
 }
 
