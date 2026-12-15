@@ -32,7 +32,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     typeof window !== 'undefined' &&
     (window.location.hostname.endsWith('.web.app') ||
       window.location.hostname.endsWith('.firebaseapp.com'));
-  const apiBaseConfigured = Boolean(import.meta.env.VITE_API_BASE_URL) || isFirebaseHost;
+  const apiBaseConfigured =
+    isFirebaseConfigured || Boolean(import.meta.env.VITE_API_BASE_URL) || isFirebaseHost;
 
   return (
     <>

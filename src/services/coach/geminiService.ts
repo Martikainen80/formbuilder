@@ -1,3 +1,5 @@
+import { getGenerativeModel } from 'firebase/ai';
+import { ai, isFirebaseConfigured } from '../firebase/client';
 import { PHASE_META, SEASON_FOCUS_META } from '../fitness/pmcEngine';
 import type {
   CoachMessage,
@@ -26,16 +28,61 @@ export interface CoachReply {
   suggestedWorkout?: StructuredWorkout;
 }
 
+const COACH_SYSTEM_INSTRUCTION = `Du bist ein moderner Radsport-Leistungsdiagnostiker und KI-Coach (Trainingslehre: Polarized 80/20, Pyramidal, Sweet Spot, Seiler, Coggan).
+Schreibe immer in Schweizer Hochdeutsch (ss statt ß), präzise, motivierend und datenbasiert.
+Berücksichtige immer Whoop Recovery, HRV, Ruhepuls (RHR), FTP, W/kg, PMC (CTL/ATL/TSB), Jahresfokus, Saisonhighlight und Trainingsphase.
+Gib immer eine klare Empfehlung, ob der Athlet heute härter trainieren ("push"), konstant bleiben ("steady") oder regenerieren ("recover") soll.
+Antworte ausschliesslich als gültiges JSON mit den Feldern:
+{
+  "text": "Deine Coaching-Antwort auf Deutsch (ss statt ß)",
+  "readinessVerdict": "push" | "steady" | "recover",
+  "suggestedWorkout": optionales Workout-Objekt mit id, title, subtitle, category ("Recovery"|"Endurance"|"Sweet Spot"|"Threshold"|"VO2 Max"), durationMin, tss, intensityFactor, scheduledDay, intervals[] (jedes Intervall mit id, name, durationSec, targetFtpPct, cadenceTarget, zone 1..6, coachCue)
+}`;
+
 /**
- * Calls the Firebase Cloud Function (`geminiCoach` backed by Google Vertex AI / Gemini)
- * when `VITE_API_BASE_URL` is configured, or falls back to a sports-science adaptive engine
- * aware of Season Focus, A-Highlight countdown, live PMC (CTL/ATL/TSB), and Whoop metrics.
+ * Calls Firebase AI Logic (Gemini 2.5 Flash) directly when Firebase is configured,
+ * falls back to Cloud Function `/api/geminiCoach` if set, and finally to the local adaptive engine.
  */
 export async function askGeminiCoach(
   prompt: string,
   history: CoachMessage[],
   context: CoachContext
 ): Promise<CoachReply> {
+  // 1. Direct Firebase AI Logic SDK (active as soon as VITE_FIREBASE_* is configured)
+  if (isFirebaseConfigured && ai) {
+    try {
+      const model = getGenerativeModel(ai, {
+        model: 'gemini-2.5-flash',
+        systemInstruction: COACH_SYSTEM_INSTRUCTION,
+        generationConfig: {
+          responseMimeType: 'application/json',
+        },
+      });
+
+      const userPayload = `Athleten-Kontext:\n${JSON.stringify(
+        context
+      )}\n\nBisheriger Verlauf:\n${JSON.stringify(
+        history.slice(-6).map((m) => ({ role: m.role, text: m.text }))
+      )}\n\nAktuelle Frage:\n${prompt}`;
+
+      const result = await model.generateContent(userPayload);
+      const rawText = result.response.text();
+      if (rawText) {
+        const parsed = JSON.parse(rawText) as Partial<CoachReply>;
+        if (parsed.text) {
+          return {
+            text: parsed.text,
+            readinessVerdict: parsed.readinessVerdict ?? 'steady',
+            suggestedWorkout: parsed.suggestedWorkout,
+          };
+        }
+      }
+    } catch {
+      // Fall through to Cloud Function or local adaptive engine
+    }
+  }
+
+  // 2. Optional Cloud Function endpoint
   const apiBase = import.meta.env.VITE_API_BASE_URL as string | undefined;
   const isFirebaseHost =
     typeof window !== 'undefined' &&
