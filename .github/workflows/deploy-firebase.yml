@@ -67,7 +67,7 @@ jobs:
         with:
           credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
 
-      - name: Build & Deploy WHOOP Cloud Functions
+      - name: Deploy Firestore Rules & WHOOP Cloud Functions
         if: steps.check.outputs.ready == 'true' && steps.check.outputs.whoop_ready == 'true'
         env:
           FIREBASE_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID }}
@@ -78,6 +78,7 @@ jobs:
           (cd functions && npm install && npm run build)
           npx --yes firebase-tools deploy \
             --project "$FIREBASE_PROJECT_ID" \
-            --only functions:whoopOAuthStart,functions:whoopOAuthCallback,functions:whoopSync \
+            --only firestore:rules,functions:whoopOAuthStart,functions:whoopOAuthCallback,functions:whoopSync \
+            --force \
             --non-interactive
           rm -f functions/.env

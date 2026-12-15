@@ -181,7 +181,10 @@ export default function App() {
       setCloudSyncStatus('syncing');
       try {
         const [remote, cachedWhoop] = await Promise.all([
-          loadCloudUserState(user.uid),
+          loadCloudUserState(user.uid).catch((err) => {
+            setAuthError(err?.message || 'Cloud-Daten konnten nicht geladen werden.');
+            return null;
+          }),
           loadCachedWhoopData(user.uid).catch(() => null),
         ]);
         if (remote) {
@@ -199,22 +202,33 @@ export default function App() {
         setCloudHydrated(true);
         setCloudSyncStatus('synced');
         setLastSyncedAt(new Date().toLocaleTimeString('de-CH', { hour: '2-digit', minute: '2-digit' }));
-
-        // Detect return from WHOOP OAuth callback (?whoop=connected)
-        const params = new URLSearchParams(window.location.search);
-        const whoopParam = params.get('whoop');
-        if (whoopParam === 'connected') {
-          window.history.replaceState({}, '', window.location.pathname);
-          setActiveTab('settings');
-          handleSyncWhoopLive();
-        } else if (whoopParam === 'error') {
-          window.history.replaceState({}, '', window.location.pathname);
-          setActiveTab('settings');
-          setWhoopStatusMsg('WHOOP-Anmeldung wurde abgebrochen oder ist fehlgeschlagen.');
-        }
       } catch (err: any) {
         setCloudSyncStatus('error');
         setAuthError(err?.message || 'Cloud-Daten konnten nicht geladen werden.');
+      }
+
+      // Always handle WHOOP OAuth callback & trigger automatic live WHOOP refresh on app launch
+      const params = new URLSearchParams(window.location.search);
+      const whoopParam = params.get('whoop');
+      if (whoopParam === 'connected') {
+        window.history.replaceState({}, '', window.location.pathname);
+        setActiveTab('settings');
+        handleSyncWhoopLive();
+      } else if (whoopParam === 'error') {
+        window.history.replaceState({}, '', window.location.pathname);
+        setActiveTab('settings');
+        setWhoopStatusMsg('WHOOP-Anmeldung wurde abgebrochen oder ist fehlgeschlagen.');
+      } else {
+        // Silent background live sync so today's fresh WHOOP metrics load automatically on startup
+        syncWhoopLive()
+          .then((res) => {
+            if (res.history && res.history.length > 0) {
+              applyWhoopResult(res.history, res.body);
+            }
+          })
+          .catch(() => {
+            // User hasn't connected WHOOP yet — keep default metrics silently
+          });
       }
     });
     return unsub;
