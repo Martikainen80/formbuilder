@@ -29,6 +29,14 @@ import {
   DEFAULT_WEEKLY_AVAILABILITY,
   generateMultiWeekPlan,
 } from './services/fitness/planGenerator';
+import {
+  loadCloudUserState,
+  saveCloudUserState,
+  signInWithGoogle,
+  signOutUser,
+  subscribeToAuth,
+} from './services/firebase/syncService';
+import type { User } from 'firebase/auth';
 import type {
   CoachMessage,
   IntegrationState,
@@ -101,6 +109,79 @@ export default function App() {
     stravaConnected: true,
     mapboxToken: (import.meta.env.VITE_MAPBOX_TOKEN as string) || '',
   });
+
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [cloudHydrated, setCloudHydrated] = useState(false);
+
+  // Subscribe to Firebase Auth & hydrate state from Firestore on sign-in
+  useEffect(() => {
+    const unsub = subscribeToAuth(async (user) => {
+      setAuthUser(user);
+      setAuthError(null);
+      if (!user) {
+        setCloudHydrated(false);
+        setCloudSyncStatus('idle');
+        return;
+      }
+      setCloudSyncStatus('syncing');
+      try {
+        const remote = await loadCloudUserState(user.uid);
+        if (remote) {
+          if (remote.profile) setProfile((prev) => ({ ...prev, ...remote.profile }));
+          if (remote.seasonPlan) setSeasonPlan(remote.seasonPlan);
+          if (remote.seasonEvents) setSeasonEvents(remote.seasonEvents);
+          if (remote.defaultAvailability) setDefaultAvailability(remote.defaultAvailability);
+          if (remote.weekOverrides) setWeekOverrides(remote.weekOverrides);
+          if (remote.activities) setActivities(remote.activities);
+          if (remote.coachMessages) setCoachMessages(remote.coachMessages);
+        }
+        setCloudHydrated(true);
+        setCloudSyncStatus('synced');
+        setLastSyncedAt(new Date().toLocaleTimeString('de-CH', { hour: '2-digit', minute: '2-digit' }));
+      } catch (err: any) {
+        setCloudSyncStatus('error');
+        setAuthError(err?.message || 'Cloud-Daten konnten nicht geladen werden.');
+      }
+    });
+    return unsub;
+  }, []);
+
+  // Debounced auto-save to Firestore when signed in
+  useEffect(() => {
+    if (!authUser || !cloudHydrated) return;
+    const handle = window.setTimeout(async () => {
+      setCloudSyncStatus('syncing');
+      try {
+        await saveCloudUserState(authUser.uid, {
+          profile,
+          seasonPlan,
+          seasonEvents,
+          defaultAvailability,
+          weekOverrides,
+          activities,
+          coachMessages,
+        });
+        setCloudSyncStatus('synced');
+        setLastSyncedAt(new Date().toLocaleTimeString('de-CH', { hour: '2-digit', minute: '2-digit' }));
+      } catch {
+        setCloudSyncStatus('error');
+      }
+    }, 1200);
+    return () => window.clearTimeout(handle);
+  }, [
+    authUser,
+    cloudHydrated,
+    profile,
+    seasonPlan,
+    seasonEvents,
+    defaultAvailability,
+    weekOverrides,
+    activities,
+    coachMessages,
+  ]);
 
   // Persist user customizations locally across sessions
   useEffect(() => {
@@ -437,6 +518,21 @@ export default function App() {
             <SettingsPage
               profile={profile}
               integrations={integrations}
+              authEmail={authUser?.email ?? null}
+              cloudSyncStatus={cloudSyncStatus}
+              lastSyncedAt={lastSyncedAt}
+              authError={authError}
+              onGoogleSignIn={async () => {
+                setAuthError(null);
+                try {
+                  await signInWithGoogle();
+                } catch (err: any) {
+                  setAuthError(err?.message || 'Google-Anmeldung fehlgeschlagen.');
+                }
+              }}
+              onSignOut={async () => {
+                await signOutUser();
+              }}
               onUpdateProfile={handleProfileUpdate}
               onUpdateIntegrations={setIntegrations}
             />

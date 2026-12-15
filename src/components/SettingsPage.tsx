@@ -1,11 +1,17 @@
 import React from 'react';
-import { CheckCircle2, Cloud, KeyRound, Link2 } from 'lucide-react';
+import { CheckCircle2, Cloud, KeyRound, Link2, LogIn, LogOut, RefreshCw } from 'lucide-react';
 import { isFirebaseConfigured } from '../services/firebase/client';
 import type { IntegrationState, RiderProfile, TrainerModel } from '../types/cycling';
 
 interface SettingsPageProps {
   profile: RiderProfile;
   integrations: IntegrationState;
+  authEmail: string | null;
+  cloudSyncStatus: 'idle' | 'syncing' | 'synced' | 'error';
+  lastSyncedAt: string | null;
+  authError: string | null;
+  onGoogleSignIn: () => void;
+  onSignOut: () => void;
   onUpdateProfile: (next: RiderProfile) => void;
   onUpdateIntegrations: (next: IntegrationState) => void;
 }
@@ -13,16 +19,24 @@ interface SettingsPageProps {
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   profile,
   integrations,
+  authEmail,
+  cloudSyncStatus,
+  lastSyncedAt,
+  authError,
+  onGoogleSignIn,
+  onSignOut,
   onUpdateProfile,
   onUpdateIntegrations,
 }) => {
+  const apiBaseConfigured = Boolean(import.meta.env.VITE_API_BASE_URL);
+
   return (
     <>
       <header className="page-header">
         <div>
           <h1 className="page-title">Einstellungen & Verbindungen</h1>
           <p className="page-subtitle">
-            Athletenprofil, Smart-Trainer-Präferenz sowie Firebase, Vertex AI, Whoop, Strava und Mapbox.
+            Athletenprofil, Smart-Trainer-Präferenz sowie Firebase Cloud-Sync, Vertex AI / Gemini, Whoop, Strava und Mapbox.
           </p>
         </div>
       </header>
@@ -51,10 +65,24 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <input
                 id="field-weight"
                 type="number"
+                step="0.5"
                 className="text-input mono"
                 value={profile.weightKg}
                 onChange={(e) =>
                   onUpdateProfile({ ...profile, weightKg: Math.max(40, Number(e.target.value) || 70) })
+                }
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="field-height">Grösse (cm)</label>
+              <input
+                id="field-height"
+                type="number"
+                className="text-input mono"
+                value={profile.heightCm || 179}
+                onChange={(e) =>
+                  onUpdateProfile({ ...profile, heightCm: Math.max(140, Number(e.target.value) || 179) })
                 }
               />
             </div>
@@ -99,7 +127,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </select>
             </div>
 
-            <div className="field">
+            <div className="field" style={{ gridColumn: '1 / -1' }}>
               <label htmlFor="field-method">Trainingsmethodik</label>
               <select
                 id="field-method"
@@ -128,27 +156,56 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </div>
 
           <div className="list-stack">
-            <div className="list-row">
+            {/* Firebase Auth + Firestore Cloud Sync */}
+            <div className="list-row" style={{ flexWrap: 'wrap' }}>
               <div>
-                <div style={{ fontWeight: 600, fontSize: 13 }}>Firebase Hosting & Firestore</div>
+                <div style={{ fontWeight: 600, fontSize: 13 }}>Firebase Auth & Firestore Cloud-Sync</div>
                 <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
-                  {isFirebaseConfigured ? 'Über .env verbunden' : 'Demo-Modus (lokal) — .env konfigurierbar'}
+                  {authEmail
+                    ? `Angemeldet als ${authEmail}${lastSyncedAt ? ` · Sync ${lastSyncedAt}` : ''}`
+                    : isFirebaseConfigured
+                    ? 'Firebase verbunden — melde dich an für iPhone/iPad/PC-Sync'
+                    : 'Noch lokal — Firebase Web-Config in GitHub Variables hinterlegen'}
                 </div>
               </div>
-              <span className={`tag ${isFirebaseConfigured ? 'tag-green' : 'tag-amber'}`}>
-                {isFirebaseConfigured ? 'Live' : 'Demo'}
-              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                {cloudSyncStatus === 'syncing' && <RefreshCw size={14} color="#38bdf8" />}
+                {authEmail ? (
+                  <button className="btn btn-secondary btn-sm" onClick={onSignOut}>
+                    <LogOut size={13} />
+                    Abmelden
+                  </button>
+                ) : (
+                  <button
+                    id="btn-google-signin"
+                    className="btn btn-accent btn-sm"
+                    onClick={onGoogleSignIn}
+                    disabled={!isFirebaseConfigured}
+                    title={isFirebaseConfigured ? 'Mit Google anmelden' : 'Zuerst Firebase-Variablen hinterlegen'}
+                  >
+                    <LogIn size={13} />
+                    Google Login
+                  </button>
+                )}
+              </div>
             </div>
 
+            {authError && (
+              <div style={{ fontSize: 12, color: '#fca5a5', padding: '0 4px' }}>{authError}</div>
+            )}
+
+            {/* Google Vertex AI / Gemini Cloud Function */}
             <div className="list-row">
               <div>
-                <div style={{ fontWeight: 600, fontSize: 13 }}>Google Vertex AI / Gemini</div>
+                <div style={{ fontWeight: 600, fontSize: 13 }}>Google Vertex AI / Gemini Coach</div>
                 <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
-                  Cloud Function `geminiCoach` (Backend bereit)
+                  {apiBaseConfigured
+                    ? 'Live verbunden mit Cloud Function (europe-west6 Zürich)'
+                    : 'Aktuell lokaler Sportwissenschafts-Fallback — VITE_API_BASE_URL setzen für Live-Gemini'}
                 </div>
               </div>
-              <span className={`tag ${integrations.vertexAiConnected ? 'tag-green' : 'tag-blue'}`}>
-                {integrations.vertexAiConnected ? 'Verbunden' : 'Backend bereit'}
+              <span className={`tag ${apiBaseConfigured ? 'tag-green' : 'tag-blue'}`}>
+                {apiBaseConfigured ? 'Live Gemini' : 'Backend bereit'}
               </span>
             </div>
 

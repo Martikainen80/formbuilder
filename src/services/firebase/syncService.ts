@@ -1,0 +1,72 @@
+import {
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
+import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { auth, db, isFirebaseConfigured } from './client';
+import type {
+  CoachMessage,
+  RideActivity,
+  RiderProfile,
+  SeasonEvent,
+  SeasonPlan,
+  WeeklyAvailability,
+} from '../../types/cycling';
+
+export interface CloudUserState {
+  profile: RiderProfile;
+  seasonPlan: SeasonPlan;
+  seasonEvents: SeasonEvent[];
+  defaultAvailability: WeeklyAvailability;
+  weekOverrides: Record<number, WeeklyAvailability>;
+  activities: RideActivity[];
+  coachMessages: CoachMessage[];
+}
+
+export function subscribeToAuth(callback: (user: User | null) => void): () => void {
+  if (!isFirebaseConfigured || !auth) {
+    callback(null);
+    return () => {};
+  }
+  return onAuthStateChanged(auth, callback);
+}
+
+export async function signInWithGoogle(): Promise<User> {
+  if (!isFirebaseConfigured || !auth) {
+    throw new Error(
+      'Firebase ist noch nicht konfiguriert. Hinterlege deine Firebase Web-Config in den GitHub/Env-Variablen.'
+    );
+  }
+  const provider = new GoogleAuthProvider();
+  const result = await signInWithPopup(auth, provider);
+  return result.user;
+}
+
+export async function signOutUser(): Promise<void> {
+  if (!auth) return;
+  await signOut(auth);
+}
+
+export async function loadCloudUserState(uid: string): Promise<Partial<CloudUserState> | null> {
+  if (!isFirebaseConfigured || !db) return null;
+  const ref = doc(db, 'users', uid, 'state', 'main');
+  const snap = await getDoc(ref);
+  if (!snap.exists()) return null;
+  return snap.data() as Partial<CloudUserState>;
+}
+
+export async function saveCloudUserState(uid: string, state: CloudUserState): Promise<void> {
+  if (!isFirebaseConfigured || !db) return;
+  const ref = doc(db, 'users', uid, 'state', 'main');
+  await setDoc(
+    ref,
+    {
+      ...state,
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+}
