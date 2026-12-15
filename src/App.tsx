@@ -38,6 +38,11 @@ import {
   signOutUser,
   subscribeToAuth,
 } from './services/firebase/syncService';
+import {
+  loadCachedWhoopData,
+  startWhoopOAuth,
+  syncWhoopLive,
+} from './services/whoop/whoopService';
 import type { User } from 'firebase/auth';
 import type {
   CoachMessage,
@@ -50,6 +55,7 @@ import type {
   SeasonPlan,
   StructuredWorkout,
   WeeklyAvailability,
+  WhoopDayMetric,
 } from './types/cycling';
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; shortLabel: string; icon: React.ReactNode }> = [
@@ -120,7 +126,48 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [cloudHydrated, setCloudHydrated] = useState(false);
 
-  // Subscribe to Firebase Auth & hydrate state from Firestore on sign-in
+  const [whoopHistory, setWhoopHistory] = useState<WhoopDayMetric[]>(INITIAL_WHOOP_HISTORY);
+  const [whoopLiveConnected, setWhoopLiveConnected] = useState(false);
+  const [whoopSyncing, setWhoopSyncing] = useState(false);
+  const [whoopStatusMsg, setWhoopStatusMsg] = useState<string | null>(null);
+
+  const applyWhoopResult = (
+    history: WhoopDayMetric[],
+    body?: { heightCm?: number; weightKg?: number; maxHr?: number } | null
+  ) => {
+    if (history.length > 0) {
+      setWhoopHistory(history);
+      setWhoopLiveConnected(true);
+      const latestRhr = history[history.length - 1]?.restingHr;
+      setProfile((prev) => ({
+        ...prev,
+        restingHrBaseline: latestRhr && latestRhr > 30 ? latestRhr : prev.restingHrBaseline,
+        heightCm: body?.heightCm ?? prev.heightCm,
+        weightKg: body?.weightKg ?? prev.weightKg,
+        maxHr: body?.maxHr ?? prev.maxHr,
+      }));
+    }
+  };
+
+  const handleSyncWhoopLive = async () => {
+    setWhoopSyncing(true);
+    setWhoopStatusMsg(null);
+    try {
+      const res = await syncWhoopLive();
+      applyWhoopResult(res.history, res.body);
+      setWhoopStatusMsg(
+        `WHOOP synchronisiert (${res.history.length} Tage geladen · heute ${
+          res.history[res.history.length - 1]?.recoveryPct ?? '–'
+        } % Recovery).`
+      );
+    } catch (err: any) {
+      setWhoopStatusMsg(err?.message || 'WHOOP Sync fehlgeschlagen.');
+    } finally {
+      setWhoopSyncing(false);
+    }
+  };
+
+  // Subscribe to Firebase Auth & hydrate state + cached WHOOP data from Firestore on sign-in
   useEffect(() => {
     const unsub = subscribeToAuth(async (user) => {
       setAuthUser(user);
@@ -133,7 +180,10 @@ export default function App() {
       }
       setCloudSyncStatus('syncing');
       try {
-        const remote = await loadCloudUserState(user.uid);
+        const [remote, cachedWhoop] = await Promise.all([
+          loadCloudUserState(user.uid),
+          loadCachedWhoopData(user.uid).catch(() => null),
+        ]);
         if (remote) {
           if (remote.profile) setProfile((prev) => ({ ...prev, ...remote.profile }));
           if (remote.seasonPlan) setSeasonPlan(remote.seasonPlan);
@@ -143,9 +193,25 @@ export default function App() {
           if (remote.activities) setActivities(remote.activities);
           if (remote.coachMessages) setCoachMessages(remote.coachMessages);
         }
+        if (cachedWhoop && cachedWhoop.history.length > 0) {
+          applyWhoopResult(cachedWhoop.history, cachedWhoop.body);
+        }
         setCloudHydrated(true);
         setCloudSyncStatus('synced');
         setLastSyncedAt(new Date().toLocaleTimeString('de-CH', { hour: '2-digit', minute: '2-digit' }));
+
+        // Detect return from WHOOP OAuth callback (?whoop=connected)
+        const params = new URLSearchParams(window.location.search);
+        const whoopParam = params.get('whoop');
+        if (whoopParam === 'connected') {
+          window.history.replaceState({}, '', window.location.pathname);
+          setActiveTab('settings');
+          handleSyncWhoopLive();
+        } else if (whoopParam === 'error') {
+          window.history.replaceState({}, '', window.location.pathname);
+          setActiveTab('settings');
+          setWhoopStatusMsg('WHOOP-Anmeldung wurde abgebrochen oder ist fehlgeschlagen.');
+        }
       } catch (err: any) {
         setCloudSyncStatus('error');
         setAuthError(err?.message || 'Cloud-Daten konnten nicht geladen werden.');
@@ -203,7 +269,7 @@ export default function App() {
   }, [profile, seasonPlan, seasonEvents, defaultAvailability, weekOverrides, activities]);
 
   // Live PMC Form & Reverse Periodization computation
-  const latestWhoop = INITIAL_WHOOP_HISTORY[INITIAL_WHOOP_HISTORY.length - 1];
+  const latestWhoop = whoopHistory[whoopHistory.length - 1] ?? INITIAL_WHOOP_HISTORY[INITIAL_WHOOP_HISTORY.length - 1];
   const { series: pmcSeries, summary: formSummary, timeline } = useMemo(
     () => calculatePmcAndForm(seasonPlan, seasonEvents, activities, latestWhoop),
     [seasonPlan, seasonEvents, activities, latestWhoop]
@@ -449,7 +515,7 @@ export default function App() {
               profile={profile}
               seasonPlan={seasonPlan}
               formSummary={formSummary}
-              whoopHistory={INITIAL_WHOOP_HISTORY}
+              whoopHistory={whoopHistory}
               workouts={allAvailableWorkouts}
               activities={activities}
               rebalanceSuggestion={rebalanceSuggestion}
@@ -494,7 +560,7 @@ export default function App() {
               events={seasonEvents}
               formSummary={formSummary}
               weeklyAvailability={defaultAvailability}
-              whoopHistory={INITIAL_WHOOP_HISTORY}
+              whoopHistory={whoopHistory}
               activities={activities}
               messages={coachMessages}
               onAddMessage={(msg) => setCoachMessages((prev) => [...prev, msg])}
@@ -544,7 +610,7 @@ export default function App() {
               profile={profile}
               pmcSeries={pmcSeries}
               formSummary={formSummary}
-              whoopHistory={INITIAL_WHOOP_HISTORY}
+              whoopHistory={whoopHistory}
               activities={activities}
               onUpdateProfile={handleProfileUpdate}
               onAdoptTierGoal={(goalStatement, targetFtp) =>
@@ -567,17 +633,21 @@ export default function App() {
               cloudSyncStatus={cloudSyncStatus}
               lastSyncedAt={lastSyncedAt}
               authError={authError}
-              onGoogleSignIn={async () => {
-                setAuthError(null);
-                try {
-                  await signInWithGoogle();
-                } catch (err: any) {
-                  setAuthError(err?.message || 'Google-Anmeldung fehlgeschlagen.');
-                }
-              }}
+              whoopLiveConnected={whoopLiveConnected}
+              whoopSyncing={whoopSyncing}
+              whoopStatusMsg={whoopStatusMsg}
+              onGoogleSignIn={handleGoogleLogin}
               onSignOut={async () => {
                 await signOutUser();
               }}
+              onConnectWhoop={() => {
+                if (!authUser) {
+                  setWhoopStatusMsg('Bitte zuerst mit Google anmelden.');
+                  return;
+                }
+                startWhoopOAuth(authUser.uid);
+              }}
+              onSyncWhoop={handleSyncWhoopLive}
               onUpdateProfile={handleProfileUpdate}
               onUpdateIntegrations={setIntegrations}
             />

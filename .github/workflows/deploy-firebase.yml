@@ -17,13 +17,15 @@ jobs:
         id: check
         env:
           HAS_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT != '' }}
+          HAS_WHOOP: ${{ secrets.WHOOP_CLIENT_ID != '' && secrets.WHOOP_CLIENT_SECRET != '' }}
           PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID }}
         run: |
           if [ "$HAS_SA" != "true" ] || [ -z "$PROJECT_ID" ]; then
             echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "Firebase Auto-Deploy übersprungen."
+            echo "whoop_ready=false" >> "$GITHUB_OUTPUT"
           else
             echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "whoop_ready=$HAS_WHOOP" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Checkout
@@ -58,3 +60,24 @@ jobs:
           firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           projectId: ${{ vars.VITE_FIREBASE_PROJECT_ID }}
           channelId: live
+
+      - name: Authenticate to Google Cloud (for WHOOP Functions)
+        if: steps.check.outputs.ready == 'true' && steps.check.outputs.whoop_ready == 'true'
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+
+      - name: Build & Deploy WHOOP Cloud Functions
+        if: steps.check.outputs.ready == 'true' && steps.check.outputs.whoop_ready == 'true'
+        env:
+          FIREBASE_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID }}
+          WHOOP_CLIENT_ID: ${{ secrets.WHOOP_CLIENT_ID }}
+          WHOOP_CLIENT_SECRET: ${{ secrets.WHOOP_CLIENT_SECRET }}
+        run: |
+          printf "WHOOP_CLIENT_ID=%s\nWHOOP_CLIENT_SECRET=%s\n" "$WHOOP_CLIENT_ID" "$WHOOP_CLIENT_SECRET" > functions/.env
+          (cd functions && npm install && npm run build)
+          npx --yes firebase-tools deploy \
+            --project "$FIREBASE_PROJECT_ID" \
+            --only functions:whoopOAuthStart,functions:whoopOAuthCallback,functions:whoopSync \
+            --non-interactive
+          rm -f functions/.env

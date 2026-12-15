@@ -10,8 +10,13 @@ interface SettingsPageProps {
   cloudSyncStatus: 'idle' | 'syncing' | 'synced' | 'error';
   lastSyncedAt: string | null;
   authError: string | null;
+  whoopLiveConnected: boolean;
+  whoopSyncing: boolean;
+  whoopStatusMsg: string | null;
   onGoogleSignIn: () => void;
   onSignOut: () => void;
+  onConnectWhoop: () => void;
+  onSyncWhoop: () => void;
   onUpdateProfile: (next: RiderProfile) => void;
   onUpdateIntegrations: (next: IntegrationState) => void;
 }
@@ -23,8 +28,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   cloudSyncStatus,
   lastSyncedAt,
   authError,
+  whoopLiveConnected,
+  whoopSyncing,
+  whoopStatusMsg,
   onGoogleSignIn,
   onSignOut,
+  onConnectWhoop,
+  onSyncWhoop,
   onUpdateProfile,
   onUpdateIntegrations,
 }) => {
@@ -214,30 +224,49 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </span>
             </div>
 
-            <div className="list-row">
+            <div className="list-row" style={{ flexWrap: 'wrap' }}>
               <div>
-                <div style={{ fontWeight: 600, fontSize: 13 }}>Whoop Developer API</div>
+                <div style={{ fontWeight: 600, fontSize: 13 }}>WHOOP Developer API (Live)</div>
                 <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
-                  OAuth 2.0 für Recovery, HRV, Ruhepuls & Schlaf
+                  {whoopLiveConnected
+                    ? 'Live verbunden — echte Recovery, HRV, Ruhepuls & Schlafdaten aktiv'
+                    : 'OAuth 2.0 für echte Recovery, HRV, Ruhepuls, Schlaf & Körperwerte'}
                 </div>
               </div>
-              <button
-                className="btn btn-secondary btn-sm"
-                onClick={() =>
-                  onUpdateIntegrations({ ...integrations, whoopConnected: !integrations.whoopConnected })
-                }
-              >
-                {integrations.whoopConnected ? (
-                  <>
-                    <CheckCircle2 size={14} color="#22c55e" /> Verbunden
-                  </>
-                ) : (
-                  <>
-                    <Link2 size={14} /> Verbinden
-                  </>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                {whoopLiveConnected && (
+                  <button
+                    id="btn-whoop-sync-now"
+                    className="btn btn-secondary btn-sm"
+                    onClick={onSyncWhoop}
+                    disabled={whoopSyncing}
+                  >
+                    <RefreshCw size={13} />
+                    {whoopSyncing ? 'Lädt...' : 'Sync'}
+                  </button>
                 )}
-              </button>
+                <button
+                  id="btn-whoop-connect"
+                  className={`btn btn-sm ${whoopLiveConnected ? 'btn-secondary' : 'btn-accent'}`}
+                  onClick={onConnectWhoop}
+                >
+                  {whoopLiveConnected ? (
+                    <>
+                      <CheckCircle2 size={14} color="#22c55e" /> Neu verbinden
+                    </>
+                  ) : (
+                    <>
+                      <Link2 size={14} /> Mit WHOOP verbinden
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
+            {whoopStatusMsg && (
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)', padding: '0 4px' }}>
+                {whoopStatusMsg}
+              </div>
+            )}
 
             <div className="list-row">
               <div>

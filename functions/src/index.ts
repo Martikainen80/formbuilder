@@ -1,127 +1,314 @@
 import { onRequest } from 'firebase-functions/v2/https';
-import { defineSecret } from 'firebase-functions/params';
-import { GoogleGenAI } from '@google/genai';
+import { initializeApp, getApps } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import { getFirestore, FieldValue } from 'firebase-admin/firestore';
+import { randomBytes } from 'crypto';
 
-const stravaAccessToken = defineSecret('STRAVA_ACCESS_TOKEN');
-const whoopAccessToken = defineSecret('WHOOP_ACCESS_TOKEN');
+if (getApps().length === 0) {
+  initializeApp();
+}
+
+const db = getFirestore();
+const adminAuth = getAuth();
+
+const REGION = 'europe-west6';
+const WHOOP_AUTH_URL = 'https://api.prod.whoop.com/oauth/oauth2/auth';
+const WHOOP_TOKEN_URL = 'https://api.prod.whoop.com/oauth/oauth2/token';
+const WHOOP_API_BASE = 'https://api.prod.whoop.com/developer/v1';
+
+const APP_BASE_URL = 'https://formbuilder-caa85.web.app';
+const REDIRECT_URI = `https://${REGION}-formbuilder-caa85.cloudfunctions.net/whoopOAuthCallback`;
+const WHOOP_SCOPES =
+  'read:recovery read:cycles read:sleep read:workout read:profile read:body_measurement offline';
+
+interface WhoopTokenDoc {
+  accessToken: string;
+  refreshToken?: string;
+  expiresAtMs: number;
+}
+
+interface WhoopDayMetric {
+  date: string;
+  recoveryPct: number;
+  hrvMs: number;
+  restingHr: number;
+  sleepPerfPct: number;
+  strain: number;
+}
+
+function formatDayMonth(iso?: string): string {
+  if (!iso) return '01.01';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '01.01';
+  return `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+async function fetchWhoopJson(path: string, accessToken: string): Promise<any> {
+  const res = await fetch(`${WHOOP_API_BASE}${path}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) {
+    const txt = await res.text().catch(() => '');
+    throw new Error(`WHOOP API ${path} Fehler (${res.status}): ${txt.slice(0, 140)}`);
+  }
+  return res.json();
+}
+
+async function getValidWhoopAccessToken(uid: string): Promise<string> {
+  const clientId = process.env.WHOOP_CLIENT_ID;
+  const clientSecret = process.env.WHOOP_CLIENT_SECRET;
+  if (!clientId || !clientSecret) {
+    throw new Error('WHOOP_CLIENT_ID oder WHOOP_CLIENT_SECRET fehlt im Backend.');
+  }
+
+  const tokenRef = db.doc(`users/${uid}/private/whoop`);
+  const snap = await tokenRef.get();
+  if (!snap.exists) {
+    throw new Error('WHOOP ist für dieses Konto noch nicht verbunden.');
+  }
+
+  const data = snap.data() as WhoopTokenDoc;
+  if (data.accessToken && data.expiresAtMs > Date.now() + 60_000) {
+    return data.accessToken;
+  }
+
+  if (!data.refreshToken) {
+    throw new Error('WHOOP-Sitzung abgelaufen — bitte erneut verbinden.');
+  }
+
+  const body = new URLSearchParams({
+    grant_type: 'refresh_token',
+    refresh_token: data.refreshToken,
+    client_id: clientId,
+    client_secret: clientSecret,
+    scope: WHOOP_SCOPES,
+  });
+
+  const refreshRes = await fetch(WHOOP_TOKEN_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body,
+  });
+
+  if (!refreshRes.ok) {
+    throw new Error('WHOOP Token-Refresh fehlgeschlagen — bitte Whoop erneut verbinden.');
+  }
+
+  const tokenJson = (await refreshRes.json()) as {
+    access_token: string;
+    refresh_token?: string;
+    expires_in: number;
+  };
+
+  await tokenRef.set(
+    {
+      accessToken: tokenJson.access_token,
+      refreshToken: tokenJson.refresh_token || data.refreshToken,
+      expiresAtMs: Date.now() + (tokenJson.expires_in || 3600) * 1000,
+      updatedAt: FieldValue.serverTimestamp(),
+    },
+    { merge: true }
+  );
+
+  return tokenJson.access_token;
+}
+
+async function pullAndStoreWhoopData(uid: string, accessToken: string) {
+  const [recRes, sleepRes, cycleRes, bodyRes] = await Promise.allSettled([
+    fetchWhoopJson('/recovery?limit=14', accessToken),
+    fetchWhoopJson('/activity/sleep?limit=14', accessToken),
+    fetchWhoopJson('/cycle?limit=14', accessToken),
+    fetchWhoopJson('/user/measurement/body', accessToken),
+  ]);
+
+  const recoveries: any[] =
+    recRes.status === 'fulfilled' && Array.isArray(recRes.value?.records)
+      ? recRes.value.records
+      : [];
+  const sleeps: any[] =
+    sleepRes.status === 'fulfilled' && Array.isArray(sleepRes.value?.records)
+      ? sleepRes.value.records
+      : [];
+  const cycles: any[] =
+    cycleRes.status === 'fulfilled' && Array.isArray(cycleRes.value?.records)
+      ? cycleRes.value.records
+      : [];
+
+  const sleepByCycle = new Map<number, number>();
+  sleeps.forEach((s) => {
+    const perf = s?.score?.sleep_performance_percentage;
+    if (typeof s?.id === 'number' && typeof perf === 'number') {
+      sleepByCycle.set(s.id, Math.round(perf));
+    }
+  });
+
+  const strainByCycle = new Map<number, number>();
+  cycles.forEach((c) => {
+    const strain = c?.score?.strain;
+    if (typeof c?.id === 'number' && typeof strain === 'number') {
+      strainByCycle.set(c.id, Number(strain.toFixed(1)));
+    }
+  });
+
+  const history: WhoopDayMetric[] = recoveries
+    .filter((r) => r?.score)
+    .map((r) => ({
+      date: formatDayMonth(r.created_at || r.updated_at),
+      recoveryPct: Math.round(r.score.recovery_score ?? 0),
+      hrvMs: Math.round(r.score.hrv_rmssd_milli ?? 0),
+      restingHr: Math.round(r.score.resting_heart_rate ?? 50),
+      sleepPerfPct: sleepByCycle.get(r.sleep_id) ?? 85,
+      strain: strainByCycle.get(r.cycle_id) ?? 10.0,
+    }))
+    .reverse();
+
+  let body: { heightCm?: number; weightKg?: number; maxHr?: number } | undefined;
+  if (bodyRes.status === 'fulfilled' && bodyRes.value) {
+    const b = bodyRes.value;
+    body = {
+      heightCm: typeof b.height_meter === 'number' ? Math.round(b.height_meter * 100) : undefined,
+      weightKg: typeof b.weight_kilogram === 'number' ? Number(b.weight_kilogram.toFixed(1)) : undefined,
+      maxHr: typeof b.max_heart_rate === 'number' ? Math.round(b.max_heart_rate) : undefined,
+    };
+  }
+
+  await db.doc(`users/${uid}/whoop/latest`).set(
+    {
+      connected: true,
+      history,
+      body: body ?? null,
+      syncedAt: FieldValue.serverTimestamp(),
+    },
+    { merge: true }
+  );
+
+  return { history, body };
+}
 
 /**
- * Adaptive Cycling Coach powered by Google Vertex AI Gemini (server-side IAM, zero API key needed).
- * Matches the FragEmil / TheGrid architecture: 2nd-gen Function in europe-west6 (Zurich)
- * calling Vertex AI Gemini 2.5 Flash in Europe.
+ * Step 1: Starts WHOOP OAuth 2.0 flow by storing a short-lived state and redirecting to WHOOP.
  */
-export const geminiCoach = onRequest(
-  { region: 'europe-west6', cors: true },
-  async (req, res) => {
-    if (req.method !== 'POST') {
-      res.status(405).json({ error: 'Method not allowed' });
+export const whoopOAuthStart = onRequest({ region: REGION, cors: true }, async (req, res) => {
+  try {
+    const uid = String(req.query.uid || '').trim();
+    const clientId = process.env.WHOOP_CLIENT_ID;
+    if (!uid || !clientId) {
+      res.status(400).send('Fehlende uid oder WHOOP_CLIENT_ID Konfiguration.');
       return;
     }
 
-    try {
-      const { prompt, history = [], context } = req.body;
-      const project =
-        process.env.GCLOUD_PROJECT ||
-        process.env.GOOGLE_CLOUD_PROJECT ||
-        JSON.parse(process.env.FIREBASE_CONFIG || '{}').projectId;
+    const state = randomBytes(16).toString('hex');
+    await db.doc(`oauthStates/${state}`).set({
+      uid,
+      provider: 'whoop',
+      createdAt: Date.now(),
+    });
 
-      const ai = new GoogleGenAI({
-        vertexai: true,
-        project,
-        location: 'europe-west4',
-      });
+    const params = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: REDIRECT_URI,
+      response_type: 'code',
+      scope: WHOOP_SCOPES,
+      state,
+    });
 
-      const systemInstruction = `Du bist ein moderner Radsport-Leistungsdiagnostiker und KI-Coach (Trainingslehre: Polarized 80/20, Pyramidal, Sweet Spot, Seiler, Coggan).
-Schreibe immer in Schweizer Hochdeutsch (ss statt ß), präzise, motivierend und datenbasiert.
-Berücksichtige immer Whoop Recovery, HRV, Ruhepuls (RHR), FTP, W/kg, PMC (CTL/ATL/TSB), Jahresfokus, Saisonhighlight und Trainingsphase.
-Gib immer eine klare Empfehlung, ob der Athlet heute härter trainieren ("push"), konstant bleiben ("steady") oder regenerieren ("recover") soll.
-Antworte ausschliesslich als gültiges JSON mit den Feldern:
-{
-  "text": "Deine Coaching-Antwort auf Deutsch (ss statt ß)",
-  "readinessVerdict": "push" | "steady" | "recover",
-  "suggestedWorkout": optionales Workout-Objekt mit id, title, subtitle, category ("Recovery"|"Endurance"|"Sweet Spot"|"Threshold"|"VO2 Max"), durationMin, tss, intensityFactor, scheduledDay, intervals[] (jedes Intervall mit id, name, durationSec, targetFtpPct, cadenceTarget, zone 1..6, coachCue)
-}`;
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                text: `Athleten-Kontext:\n${JSON.stringify(context)}\n\nBisheriger Verlauf:\n${JSON.stringify(
-                  history
-                )}\n\nAktuelle Frage:\n${prompt}`,
-              },
-            ],
-          },
-        ],
-        config: {
-          systemInstruction,
-          responseMimeType: 'application/json',
-        },
-      });
-
-      const parsed = JSON.parse(response.text || '{}');
-      res.status(200).json(parsed);
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Vertex AI Gemini Coach Fehler' });
-    }
+    res.redirect(`${WHOOP_AUTH_URL}?${params.toString()}`);
+  } catch (err: any) {
+    res.status(500).send(err?.message || 'Whoop OAuth Start Fehler');
   }
-);
+});
 
 /**
- * Uploads a recorded TCX ride directly to Strava (/api/v3/uploads).
+ * Step 2: WHOOP OAuth 2.0 callback — exchanges code for tokens, pulls 14-day data, redirects back to app.
  */
-export const stravaUpload = onRequest(
-  { region: 'europe-west6', cors: true, secrets: [stravaAccessToken] },
-  async (req, res) => {
-    if (req.method !== 'POST') {
-      res.status(405).json({ error: 'Method not allowed' });
+export const whoopOAuthCallback = onRequest({ region: REGION }, async (req, res) => {
+  try {
+    const code = String(req.query.code || '');
+    const state = String(req.query.state || '');
+    const clientId = process.env.WHOOP_CLIENT_ID;
+    const clientSecret = process.env.WHOOP_CLIENT_SECRET;
+
+    if (!code || !state || !clientId || !clientSecret) {
+      res.redirect(`${APP_BASE_URL}/?whoop=error`);
       return;
     }
 
-    try {
-      const { name, description, tcxXml } = req.body;
-      const formData = new FormData();
-      formData.append('data_type', 'tcx');
-      formData.append('activity_type', 'VirtualRide');
-      formData.append('name', name || 'FormBuilder Indoor Ride');
-      formData.append('description', description || 'Recorded with FormBuilder');
-      formData.append('file', new Blob([tcxXml], { type: 'application/xml' }), 'ride.tcx');
-
-      const stravaRes = await fetch('https://www.strava.com/api/v3/uploads', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${stravaAccessToken.value()}`,
-        },
-        body: formData,
-      });
-
-      const data = await stravaRes.json();
-      res.status(stravaRes.status).json(data);
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Strava Upload Fehler' });
+    const stateRef = db.doc(`oauthStates/${state}`);
+    const stateSnap = await stateRef.get();
+    if (!stateSnap.exists) {
+      res.redirect(`${APP_BASE_URL}/?whoop=error`);
+      return;
     }
+
+    const { uid } = stateSnap.data() as { uid: string };
+    await stateRef.delete();
+
+    const body = new URLSearchParams({
+      grant_type: 'authorization_code',
+      code,
+      client_id: clientId,
+      client_secret: clientSecret,
+      redirect_uri: REDIRECT_URI,
+    });
+
+    const tokenRes = await fetch(WHOOP_TOKEN_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body,
+    });
+
+    if (!tokenRes.ok) {
+      res.redirect(`${APP_BASE_URL}/?whoop=error`);
+      return;
+    }
+
+    const tokenJson = (await tokenRes.json()) as {
+      access_token: string;
+      refresh_token?: string;
+      expires_in: number;
+    };
+
+    await db.doc(`users/${uid}/private/whoop`).set({
+      accessToken: tokenJson.access_token,
+      refreshToken: tokenJson.refresh_token || null,
+      expiresAtMs: Date.now() + (tokenJson.expires_in || 3600) * 1000,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    await pullAndStoreWhoopData(uid, tokenJson.access_token);
+    res.redirect(`${APP_BASE_URL}/?whoop=connected`);
+  } catch {
+    res.redirect(`${APP_BASE_URL}/?whoop=error`);
   }
-);
+});
 
 /**
- * Fetches latest Recovery, HRV, and Resting Heart Rate from the Whoop Developer API.
+ * Step 3: Authenticated live sync endpoint called from FormBuilder frontend.
  */
-export const whoopSync = onRequest(
-  { region: 'europe-west6', cors: true, secrets: [whoopAccessToken] },
-  async (_req, res) => {
-    try {
-      const whoopRes = await fetch('https://api.prod.whoop.com/developer/v1/recovery?limit=14', {
-        headers: {
-          Authorization: `Bearer ${whoopAccessToken.value()}`,
-        },
-      });
-      const data = await whoopRes.json();
-      res.status(whoopRes.status).json(data);
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Whoop Sync Fehler' });
-    }
+export const whoopSync = onRequest({ region: REGION, cors: true }, async (req, res) => {
+  if (req.method === 'OPTIONS') {
+    res.status(204).send('');
+    return;
   }
-);
+
+  try {
+    const authHeader = req.headers.authorization || '';
+    const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+    if (!idToken) {
+      res.status(401).json({ error: 'Nicht angemeldet (Firebase ID Token fehlt).' });
+      return;
+    }
+
+    const decoded = await adminAuth.verifyIdToken(idToken);
+    const accessToken = await getValidWhoopAccessToken(decoded.uid);
+    const result = await pullAndStoreWhoopData(decoded.uid, accessToken);
+
+    res.status(200).json({
+      connected: true,
+      history: result.history,
+      body: result.body ?? null,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Whoop Sync Fehler' });
+  }
+});
