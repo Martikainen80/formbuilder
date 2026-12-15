@@ -8,12 +8,14 @@ import {
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { auth, db, isFirebaseConfigured } from './client';
 import type {
+  CoachMemoryNote,
   CoachMessage,
   RideActivity,
   RiderProfile,
   SeasonEvent,
   SeasonPlan,
   WeeklyAvailability,
+  WeeklyFocusGoal,
 } from '../../types/cycling';
 
 export interface CloudUserState {
@@ -24,6 +26,8 @@ export interface CloudUserState {
   weekOverrides: Record<number, WeeklyAvailability>;
   activities: RideActivity[];
   coachMessages: CoachMessage[];
+  coachMemory?: CoachMemoryNote[];
+  weeklyFocus?: WeeklyFocusGoal | null;
 }
 
 export function subscribeToAuth(callback: (user: User | null) => void): () => void {

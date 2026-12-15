@@ -39,12 +39,19 @@ import {
   subscribeToAuth,
 } from './services/firebase/syncService';
 import {
+  deriveDefaultWeeklyFocus,
+  getCurrentIsoWeekKey,
+  type CoachActionPayload,
+} from './services/coach/geminiService';
+import {
   loadCachedWhoopData,
   startWhoopOAuth,
   syncWhoopLive,
 } from './services/whoop/whoopService';
 import type { User } from 'firebase/auth';
 import type {
+  CoachActionSummary,
+  CoachMemoryNote,
   CoachMessage,
   IntegrationState,
   NavTab,
@@ -54,7 +61,9 @@ import type {
   SeasonEvent,
   SeasonPlan,
   StructuredWorkout,
+  WeekdayKey,
   WeeklyAvailability,
+  WeeklyFocusGoal,
   WhoopDayMetric,
 } from './types/cycling';
 
@@ -108,6 +117,12 @@ export default function App() {
     loadSaved('fb_activities', INITIAL_ACTIVITIES)
   );
   const [coachMessages, setCoachMessages] = useState<CoachMessage[]>(INITIAL_COACH_MESSAGES);
+  const [coachMemory, setCoachMemory] = useState<CoachMemoryNote[]>(() =>
+    loadSaved<CoachMemoryNote[]>('fb_coach_memory', [])
+  );
+  const [savedWeeklyFocus, setSavedWeeklyFocus] = useState<WeeklyFocusGoal | null>(() =>
+    loadSaved<WeeklyFocusGoal | null>('fb_weekly_focus', null)
+  );
   const [trainerLabel, setTrainerLabel] = useState<string>('Simulator aktiv');
   const [trainerConnected, setTrainerConnected] = useState<boolean>(false);
   const [integrations, setIntegrations] = useState<IntegrationState>({
@@ -212,6 +227,8 @@ export default function App() {
           if (remote.weekOverrides) setWeekOverrides(remote.weekOverrides);
           if (remote.activities) setActivities(remote.activities);
           if (remote.coachMessages) setCoachMessages(remote.coachMessages);
+          if (Array.isArray(remote.coachMemory)) setCoachMemory(remote.coachMemory);
+          if (remote.weeklyFocus) setSavedWeeklyFocus(remote.weeklyFocus);
         }
         if (cachedWhoop && (cachedWhoop.connected || cachedWhoop.history.length > 0)) {
           applyWhoopResult(cachedWhoop.history, cachedWhoop.body, cachedWhoop.connected);
@@ -270,6 +287,8 @@ export default function App() {
           weekOverrides,
           activities,
           coachMessages,
+          coachMemory,
+          weeklyFocus: savedWeeklyFocus,
         });
         setCloudSyncStatus('synced');
         setLastSyncedAt(new Date().toLocaleTimeString('de-CH', { hour: '2-digit', minute: '2-digit' }));
@@ -288,6 +307,8 @@ export default function App() {
     weekOverrides,
     activities,
     coachMessages,
+    coachMemory,
+    savedWeeklyFocus,
   ]);
 
   // Persist user customizations locally across sessions
@@ -299,10 +320,14 @@ export default function App() {
       localStorage.setItem('fb_default_avail', JSON.stringify(defaultAvailability));
       localStorage.setItem('fb_week_overrides', JSON.stringify(weekOverrides));
       localStorage.setItem('fb_activities', JSON.stringify(activities));
+      localStorage.setItem('fb_coach_memory', JSON.stringify(coachMemory));
+      if (savedWeeklyFocus) {
+        localStorage.setItem('fb_weekly_focus', JSON.stringify(savedWeeklyFocus));
+      }
     } catch {
       // Ignore storage quota errors
     }
-  }, [profile, seasonPlan, seasonEvents, defaultAvailability, weekOverrides, activities]);
+  }, [profile, seasonPlan, seasonEvents, defaultAvailability, weekOverrides, activities, coachMemory, savedWeeklyFocus]);
 
   // Live PMC Form & Reverse Periodization computation
   const latestWhoop = whoopHistory[whoopHistory.length - 1] ?? INITIAL_WHOOP_HISTORY[INITIAL_WHOOP_HISTORY.length - 1];
@@ -323,6 +348,126 @@ export default function App() {
       ),
     [seasonPlan, timeline, defaultAvailability, weekOverrides, rebalanceCurrentWeekEasy]
   );
+
+  const currentWeekAvailability = weekOverrides[0] ?? defaultAvailability;
+
+  // Locked Weekly Focus for the current ISO week — stays consistent even when training days shift
+  const activeWeeklyFocus = useMemo<WeeklyFocusGoal>(() => {
+    const currentKey = getCurrentIsoWeekKey();
+    const derived = deriveDefaultWeeklyFocus(plannedWeeks[0], seasonPlan, formSummary, latestWhoop);
+    if (savedWeeklyFocus && savedWeeklyFocus.weekKey === currentKey) {
+      return {
+        ...savedWeeklyFocus,
+        keySessions: derived.keySessions,
+        targetTss: plannedWeeks[0]?.totalTss ?? savedWeeklyFocus.targetTss,
+      };
+    }
+    return derived;
+  }, [savedWeeklyFocus, plannedWeeks, seasonPlan, formSummary, latestWhoop]);
+
+  const handleAddMemoryNote = (
+    text: string,
+    category: CoachMemoryNote['category'],
+    source: 'coach' | 'user' = 'user'
+  ) => {
+    const cleaned = text.trim();
+    if (!cleaned) return;
+    setCoachMemory((prev) => {
+      if (prev.some((n) => n.text.toLowerCase() === cleaned.toLowerCase())) return prev;
+      const next: CoachMemoryNote = {
+        id: `mem-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        text: cleaned,
+        category,
+        createdAt: new Date().toLocaleDateString('de-CH'),
+        source,
+      };
+      return [next, ...prev].slice(0, 30);
+    });
+  };
+
+  const handleDeleteMemoryNote = (id: string) => {
+    setCoachMemory((prev) => prev.filter((n) => n.id !== id));
+  };
+
+  const handleUpdateCurrentWeekDay = (day: WeekdayKey, minutes: number) => {
+    setWeekOverrides((prev) => {
+      const base = prev[0] ?? defaultAvailability;
+      return {
+        ...prev,
+        0: { ...base, [day]: Math.max(0, Math.min(360, minutes)) },
+      };
+    });
+  };
+
+  const handleExecuteCoachActions = (actions: CoachActionPayload[]): CoachActionSummary[] => {
+    const applied: CoachActionSummary[] = [];
+    const validDays: WeekdayKey[] = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
+
+    actions.forEach((act) => {
+      if (act.type === 'update_week_availability' && act.changes) {
+        const wIdx = typeof act.weekIndex === 'number' && act.weekIndex >= 0 ? act.weekIndex : 0;
+        const sanitized: Partial<WeeklyAvailability> = {};
+        const dayParts: string[] = [];
+        validDays.forEach((d) => {
+          const val = act.changes?.[d];
+          if (typeof val === 'number' && !Number.isNaN(val)) {
+            const clamped = Math.max(0, Math.min(360, Math.round(val)));
+            sanitized[d] = clamped;
+            dayParts.push(`${d} ${clamped === 0 ? 'Ruhe' : `${clamped}m`}`);
+          }
+        });
+        if (dayParts.length > 0) {
+          setWeekOverrides((prev) => {
+            const base = prev[wIdx] ?? defaultAvailability;
+            return { ...prev, [wIdx]: { ...base, ...sanitized } };
+          });
+          applied.push({
+            type: 'update_week_availability',
+            label: `${wIdx === 0 ? 'Diese Woche' : `Woche ${wIdx + 1}`} angepasst (${dayParts.join(', ')})`,
+          });
+        }
+      } else if (act.type === 'update_default_availability' && act.changes) {
+        const sanitized: Partial<WeeklyAvailability> = {};
+        const dayParts: string[] = [];
+        validDays.forEach((d) => {
+          const val = act.changes?.[d];
+          if (typeof val === 'number' && !Number.isNaN(val)) {
+            const clamped = Math.max(0, Math.min(360, Math.round(val)));
+            sanitized[d] = clamped;
+            dayParts.push(`${d} ${clamped === 0 ? 'Ruhe' : `${clamped}m`}`);
+          }
+        });
+        if (dayParts.length > 0) {
+          setDefaultAvailability((prev) => ({ ...prev, ...sanitized }));
+          applied.push({
+            type: 'update_default_availability',
+            label: `Standard-Woche aktualisiert (${dayParts.join(', ')})`,
+          });
+        }
+      } else if (act.type === 'add_memory' && act.noteText && act.noteText.trim().length > 0) {
+        handleAddMemoryNote(act.noteText, act.noteCategory ?? 'preference', 'coach');
+        applied.push({
+          type: 'add_memory',
+          label: 'Im Coach-Gedächtnis gespeichert',
+        });
+      } else if (act.type === 'update_weekly_focus' && act.focusTitle) {
+        setSavedWeeklyFocus({
+          ...activeWeeklyFocus,
+          weekKey: getCurrentIsoWeekKey(),
+          title: act.focusTitle,
+          objective: act.focusObjective || activeWeeklyFocus.objective,
+          targetTss: typeof act.targetTss === 'number' ? act.targetTss : activeWeeklyFocus.targetTss,
+          updatedAt: new Date().toLocaleDateString('de-CH'),
+        });
+        applied.push({
+          type: 'update_weekly_focus',
+          label: `Wochenfokus aktualisiert: ${act.focusTitle}`,
+        });
+      }
+    });
+
+    return applied;
+  };
 
   // Combine current week's adaptive workouts with Ramp-Test & any coach-created workouts
   const allAvailableWorkouts = useMemo(() => {
@@ -595,12 +740,20 @@ export default function App() {
               seasonPlan={seasonPlan}
               events={seasonEvents}
               formSummary={formSummary}
-              weeklyAvailability={defaultAvailability}
+              weeklyAvailability={currentWeekAvailability}
+              defaultAvailability={defaultAvailability}
+              plannedWeeks={plannedWeeks}
+              weeklyFocus={activeWeeklyFocus}
+              coachMemory={coachMemory}
               whoopHistory={whoopHistory}
               activities={activities}
               messages={coachMessages}
               onAddMessage={(msg) => setCoachMessages((prev) => [...prev, msg])}
               onApplyWorkout={handleApplyCoachWorkout}
+              onExecuteCoachActions={handleExecuteCoachActions}
+              onUpdateCurrentWeekDay={handleUpdateCurrentWeekDay}
+              onAddMemoryNote={handleAddMemoryNote}
+              onDeleteMemoryNote={handleDeleteMemoryNote}
             />
           )}
 

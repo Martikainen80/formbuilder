@@ -194,6 +194,30 @@ export interface LiveTelemetry {
   currentGradePct: number;
 }
 
+export interface CoachMemoryNote {
+  id: string;
+  text: string;
+  category: 'preference' | 'health' | 'goal' | 'feedback' | 'schedule';
+  createdAt: string;
+  source: 'coach' | 'user';
+}
+
+export interface WeeklyFocusGoal {
+  weekKey: string; // ISO week e.g. "2026-W51"
+  title: string;
+  objective: string;
+  keySessions: string[];
+  targetTss: number;
+  phase: TrainingPhaseName;
+  locked: boolean;
+  updatedAt: string;
+}
+
+export interface CoachActionSummary {
+  type: 'update_week_availability' | 'update_default_availability' | 'add_memory' | 'update_weekly_focus';
+  label: string;
+}
+
 export interface CoachMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -201,6 +225,7 @@ export interface CoachMessage {
   text: string;
   suggestedWorkout?: StructuredWorkout;
   readinessVerdict?: 'push' | 'steady' | 'recover';
+  appliedActions?: CoachActionSummary[];
 }
 
 export interface IntegrationState {

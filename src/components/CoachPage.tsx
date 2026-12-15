@@ -1,18 +1,26 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Brain,
+  CalendarClock,
   CalendarPlus,
+  CheckCircle2,
+  Lock,
   Mic,
   MicOff,
   PhoneCall,
   PhoneOff,
   Play,
+  Plus,
   Send,
   Sparkles,
+  Target,
+  Trash2,
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { askGeminiCoach } from '../services/coach/geminiService';
+import { askGeminiCoach, type CoachActionPayload } from '../services/coach/geminiService';
+import { WEEKDAYS } from '../services/fitness/planGenerator';
 import { PHASE_META, SEASON_FOCUS_META } from '../services/fitness/pmcEngine';
 import {
   isSpeechRecognitionSupported,
@@ -21,14 +29,19 @@ import {
   stopCoachSpeech,
 } from '../services/voice/voiceService';
 import type {
+  CoachActionSummary,
+  CoachMemoryNote,
   CoachMessage,
   FormSummary,
+  PlannedWeek,
   RideActivity,
   RiderProfile,
   SeasonEvent,
   SeasonPlan,
   StructuredWorkout,
+  WeekdayKey,
   WeeklyAvailability,
+  WeeklyFocusGoal,
   WhoopDayMetric,
 } from '../types/cycling';
 import { WorkoutBars } from './WorkoutBars';
@@ -39,19 +52,35 @@ interface CoachPageProps {
   events: SeasonEvent[];
   formSummary: FormSummary;
   weeklyAvailability: WeeklyAvailability;
+  defaultAvailability: WeeklyAvailability;
+  plannedWeeks: PlannedWeek[];
+  weeklyFocus: WeeklyFocusGoal;
+  coachMemory: CoachMemoryNote[];
   whoopHistory: WhoopDayMetric[];
   activities: RideActivity[];
   messages: CoachMessage[];
   onAddMessage: (msg: CoachMessage) => void;
   onApplyWorkout: (workout: StructuredWorkout, startImmediately?: boolean) => void;
+  onExecuteCoachActions: (actions: CoachActionPayload[]) => CoachActionSummary[];
+  onUpdateCurrentWeekDay: (day: WeekdayKey, minutes: number) => void;
+  onAddMemoryNote: (text: string, category: CoachMemoryNote['category'], source?: 'coach' | 'user') => void;
+  onDeleteMemoryNote: (id: string) => void;
 }
 
 const QUICK_PROMPTS = [
-  'Wie steht meine aktuelle Form und wie erreiche ich mein Saisonziel optimal?',
-  'Wie werde ich bis zum Alpenbrevet deutlich stärker am Berg?',
-  'Kann ich heute härter trainieren oder soll ich lieber regenerieren?',
+  'Was ist diese Woche mein Fokus und passen meine geplanten Einheiten?',
+  'Ich kann diese Woche am Mittwoch nicht trainieren – pass mir die Woche an!',
+  'Wie entwickelt sich mein WHOOP-Trend und meine Form der letzten Wochen?',
   'Erstelle mir ein passendes Training für heute',
 ];
+
+const MEMORY_CATEGORY_LABEL: Record<CoachMemoryNote['category'], string> = {
+  preference: 'Vorliebe',
+  health: 'Gesundheit',
+  goal: 'Ziel',
+  feedback: 'Feedback',
+  schedule: 'Zeitplan',
+};
 
 export const CoachPage: React.FC<CoachPageProps> = ({
   profile,
@@ -59,20 +88,31 @@ export const CoachPage: React.FC<CoachPageProps> = ({
   events,
   formSummary,
   weeklyAvailability,
+  defaultAvailability,
+  plannedWeeks,
+  weeklyFocus,
+  coachMemory,
   whoopHistory,
   activities,
   messages,
   onAddMessage,
   onApplyWorkout,
+  onExecuteCoachActions,
+  onUpdateCurrentWeekDay,
+  onAddMemoryNote,
+  onDeleteMemoryNote,
 }) => {
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [streamingText, setStreamingText] = useState('');
   const [listening, setListening] = useState(false);
   const [conversationMode, setConversationMode] = useState(false);
   const [voiceOutput, setVoiceOutput] = useState(true);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [aiStatus, setAiStatus] = useState<'ready' | 'live' | 'fallback'>('ready');
   const [aiErrorDetail, setAiErrorDetail] = useState<string | null>(null);
+  const [showWeekEditor, setShowWeekEditor] = useState(false);
+  const [newMemoryText, setNewMemoryText] = useState('');
 
   const stopListenRef = useRef<(() => void) | null>(null);
   const conversationModeRef = useRef(false);
@@ -83,6 +123,7 @@ export const CoachPage: React.FC<CoachPageProps> = ({
 
   const latestWhoop = whoopHistory[whoopHistory.length - 1];
   const speechSupported = isSpeechRecognitionSupported();
+  const currentWeek = plannedWeeks[0];
 
   useEffect(() => {
     return () => {
@@ -126,22 +167,40 @@ export const CoachPage: React.FC<CoachPageProps> = ({
     onAddMessage(userMsg);
     if (!textOverride) setInput('');
     setLoading(true);
+    setStreamingText('');
     setVoiceError(null);
 
     try {
-      const reply = await askGeminiCoach(prompt, nextHistory, {
-        profile,
-        seasonPlan,
-        events,
-        formSummary,
-        weeklyAvailability,
-        latestWhoop,
-        whoopHistory,
-        recentActivities: activities,
-      });
+      const reply = await askGeminiCoach(
+        prompt,
+        nextHistory,
+        {
+          profile,
+          seasonPlan,
+          events,
+          formSummary,
+          weeklyAvailability,
+          defaultAvailability,
+          plannedWeeks,
+          weeklyFocus,
+          coachMemory,
+          latestWhoop,
+          whoopHistory,
+          recentActivities: activities,
+        },
+        (partialText) => {
+          setStreamingText(partialText);
+          bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+        }
+      );
 
       setAiStatus(reply.source === 'gemini-live' ? 'live' : 'fallback');
       setAiErrorDetail(reply.errorDetail ?? null);
+
+      const appliedActions =
+        reply.actions && reply.actions.length > 0
+          ? onExecuteCoachActions(reply.actions)
+          : [];
 
       onAddMessage({
         id: `a-${Date.now()}`,
@@ -150,11 +209,11 @@ export const CoachPage: React.FC<CoachPageProps> = ({
         text: reply.text,
         readinessVerdict: reply.readinessVerdict,
         suggestedWorkout: reply.suggestedWorkout,
+        appliedActions: appliedActions.length > 0 ? appliedActions : undefined,
       });
 
       if (voiceOutput || conversationModeRef.current) {
         speakCoachText(reply.text, () => {
-          // In Hands-Free Conversation Mode, automatically listen again after Coach finishes speaking!
           if (conversationModeRef.current) {
             window.setTimeout(() => {
               if (conversationModeRef.current) {
@@ -166,6 +225,7 @@ export const CoachPage: React.FC<CoachPageProps> = ({
       }
     } finally {
       setLoading(false);
+      setStreamingText('');
       setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
     }
   };
@@ -194,13 +254,21 @@ export const CoachPage: React.FC<CoachPageProps> = ({
     }
   };
 
+  const handleAddManualMemory = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = newMemoryText.trim();
+    if (!cleaned) return;
+    onAddMemoryNote(cleaned, 'preference', 'user');
+    setNewMemoryText('');
+  };
+
   return (
     <>
       <header className="page-header">
         <div>
           <h1 className="page-title">Gemini Voice Coach</h1>
           <p className="page-subtitle">
-            Sprich ganz natürlich mit deinem KI-Radsporttrainer über Form, Saisonziele, Pacing, Ernährung & Training.
+            Dein persönlicher Profi-Coach mit klarem Wochenfokus, Langzeit-Gedächtnis & direkter Plan-Steuerung.
           </p>
         </div>
         <div className="header-actions">
@@ -236,6 +304,131 @@ export const CoachPage: React.FC<CoachPageProps> = ({
           </span>
         </div>
       </header>
+
+      {/* Locked Weekly Focus Card */}
+      <section
+        className="surface-card"
+        style={{
+          marginBottom: 16,
+          borderColor: 'rgba(56, 189, 248, 0.32)',
+          background: 'linear-gradient(135deg, rgba(14, 165, 233, 0.08), rgba(15, 23, 42, 0.6))',
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'flex-start',
+            gap: 12,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ flex: '1 1 360px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 6 }}>
+              <span className="tag tag-blue">
+                <Target size={12} /> Wochenfokus · {weeklyFocus.weekKey}
+              </span>
+              <span className="tag tag-green">
+                <Lock size={11} /> Fokus stabil
+              </span>
+              <span className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                Ziel: {currentWeek?.totalTss ?? weeklyFocus.targetTss} TSS ·{' '}
+                {currentWeek ? `${(currentWeek.totalMin / 60).toFixed(1)} h` : `${seasonPlan.baselineWeeklyHours} h`}
+              </span>
+            </div>
+            <h2 style={{ fontSize: 17, fontWeight: 700, margin: '2px 0 4px' }}>{weeklyFocus.title}</h2>
+            <p style={{ fontSize: 13, color: 'var(--text-secondary)', margin: 0, lineHeight: 1.5 }}>
+              {weeklyFocus.objective}
+            </p>
+            {weeklyFocus.keySessions.length > 0 && (
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 10 }}>
+                {weeklyFocus.keySessions.map((ks) => (
+                  <span
+                    key={ks}
+                    style={{
+                      fontSize: 11.5,
+                      padding: '3px 9px',
+                      borderRadius: 999,
+                      background: 'rgba(255,255,255,0.06)',
+                      border: '1px solid var(--border-subtle)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    ★ {ks}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => setShowWeekEditor((v) => !v)}
+          >
+            <CalendarClock size={14} />
+            {showWeekEditor ? 'Tage ausblenden' : 'Tage diese Woche anpassen'}
+          </button>
+        </div>
+
+        {showWeekEditor && (
+          <div
+            style={{
+              marginTop: 14,
+              paddingTop: 12,
+              borderTop: '1px solid var(--border-subtle)',
+            }}
+          >
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 8 }}>
+              Stelle deine verfügbaren Minuten für <strong>diese Woche</strong> ein (0 = Ruhetag). Dein{' '}
+              <strong>Wochenfokus bleibt konstant</strong> — die Key-Sessions werden automatisch optimal neu verteilt:
+            </div>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(7, minmax(0, 1fr))',
+                gap: 6,
+              }}
+            >
+              {WEEKDAYS.map((day) => {
+                const mins = weeklyAvailability[day] ?? 0;
+                return (
+                  <div
+                    key={day}
+                    style={{
+                      background: 'var(--bg-canvas)',
+                      border: '1px solid var(--border-subtle)',
+                      borderRadius: 10,
+                      padding: '8px 6px',
+                      textAlign: 'center',
+                    }}
+                  >
+                    <div style={{ fontSize: 11.5, fontWeight: 600, marginBottom: 4 }}>{day}</div>
+                    <select
+                      aria-label={`Minuten am ${day}`}
+                      className="text-input mono"
+                      style={{ padding: '4px 4px', fontSize: 11.5, textAlign: 'center' }}
+                      value={mins}
+                      onChange={(e) => onUpdateCurrentWeekDay(day, Number(e.target.value))}
+                    >
+                      <option value={0}>Ruhe</option>
+                      <option value={30}>30m</option>
+                      <option value={45}>45m</option>
+                      <option value={60}>60m</option>
+                      <option value={75}>75m</option>
+                      <option value={90}>90m</option>
+                      <option value={120}>2h</option>
+                      <option value={150}>2.5h</option>
+                      <option value={180}>3h</option>
+                      <option value={240}>4h</option>
+                    </select>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </section>
 
       {aiErrorDetail && (
         <div className="notice-banner warn">
@@ -293,6 +486,20 @@ export const CoachPage: React.FC<CoachPageProps> = ({
 
                 <div style={{ whiteSpace: 'pre-line' }}>{msg.text}</div>
 
+                {msg.appliedActions && msg.appliedActions.length > 0 && (
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 10 }}>
+                    {msg.appliedActions.map((act, idx) => (
+                      <span
+                        key={`${act.type}-${idx}`}
+                        className="tag tag-green"
+                        style={{ fontSize: 11.5 }}
+                      >
+                        <CheckCircle2 size={12} /> {act.label}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
                 {msg.suggestedWorkout && (
                   <div
                     style={{
@@ -344,8 +551,15 @@ export const CoachPage: React.FC<CoachPageProps> = ({
             ))}
 
             {loading && (
-              <div className="chat-bubble assistant" style={{ color: 'var(--text-secondary)' }}>
-                Coach denkt nach...
+              <div className="chat-bubble assistant">
+                <div className="chat-role">
+                  <span>Dein Radsport-Coach</span>
+                  <span>·</span>
+                  <span>schreibt live...</span>
+                </div>
+                <div style={{ whiteSpace: 'pre-line', color: streamingText ? 'var(--text-primary)' : 'var(--text-secondary)' }}>
+                  {streamingText || 'Analysiere WHOOP-Trend, Wochenfokus & Trainingsbilanz...'}
+                </div>
               </div>
             )}
             <div ref={bottomRef} />
@@ -386,7 +600,7 @@ export const CoachPage: React.FC<CoachPageProps> = ({
               placeholder={
                 listening
                   ? 'Sprich jetzt ganz normal mit deinem Coach...'
-                  : 'Frag deinen Coach alles über Form, Saisonziele, Pacing, Training...'
+                  : 'Frag deinen Coach oder verschiebe direkt Trainingstage (z. B. «Mittwoch fällt aus»)...'
               }
               value={input}
               onChange={(e) => setInput(e.target.value)}
@@ -398,54 +612,107 @@ export const CoachPage: React.FC<CoachPageProps> = ({
           </form>
         </section>
 
-        {/* Live Context Sidebar */}
-        <aside className="surface-card">
-          <div className="card-header">
-            <span className="card-title">Live-Kontext für Gemini</span>
-          </div>
-          <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 14 }}>
-            Dein Coach kennt automatisch deine komplette Form, Saisonziele & Verfügbarkeit:
-          </p>
-
-          <div className="list-stack">
-            <div className="list-row" style={{ padding: '10px 12px' }}>
-              <span style={{ color: 'var(--text-secondary)', fontSize: 12.5 }}>Form-Score (PMC)</span>
-              <strong className="mono" style={{ color: '#38bdf8' }}>
-                {formSummary.formScore}/100 (TSB {formSummary.tsb >= 0 ? `+${formSummary.tsb}` : formSummary.tsb})
-              </strong>
+        {/* Live Context & Coach Memory Sidebar */}
+        <aside style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="surface-card">
+            <div className="card-header">
+              <span className="card-title">Live-Kontext für Gemini</span>
             </div>
-            <div className="list-row" style={{ padding: '10px 12px' }}>
-              <span style={{ color: 'var(--text-secondary)', fontSize: 12.5 }}>Phase / Fokus</span>
-              <strong style={{ fontSize: 12.5 }}>
-                {PHASE_META[formSummary.currentPhase].label.split(' ')[0]} · {SEASON_FOCUS_META[seasonPlan.focus].short}
-              </strong>
-            </div>
-            {formSummary.nextAEvent && (
-              <div className="list-row" style={{ padding: '10px 12px' }}>
-                <span style={{ color: 'var(--text-secondary)', fontSize: 12.5 }}>A-Highlight</span>
-                <strong className="mono" style={{ fontSize: 12, color: '#4ade80' }}>
-                  {formSummary.daysToNextAEvent} Tage
+            <div className="list-stack">
+              <div className="list-row" style={{ padding: '9px 12px' }}>
+                <span style={{ color: 'var(--text-secondary)', fontSize: 12.5 }}>Form-Score (PMC)</span>
+                <strong className="mono" style={{ color: '#38bdf8' }}>
+                  {formSummary.formScore}/100 (TSB {formSummary.tsb >= 0 ? `+${formSummary.tsb}` : formSummary.tsb})
                 </strong>
               </div>
+              <div className="list-row" style={{ padding: '9px 12px' }}>
+                <span style={{ color: 'var(--text-secondary)', fontSize: 12.5 }}>Phase / Fokus</span>
+                <strong style={{ fontSize: 12.5 }}>
+                  {PHASE_META[formSummary.currentPhase].label.split(' ')[0]} · {SEASON_FOCUS_META[seasonPlan.focus].short}
+                </strong>
+              </div>
+              {formSummary.nextAEvent && (
+                <div className="list-row" style={{ padding: '9px 12px' }}>
+                  <span style={{ color: 'var(--text-secondary)', fontSize: 12.5 }}>A-Highlight</span>
+                  <strong className="mono" style={{ fontSize: 12, color: '#4ade80' }}>
+                    {formSummary.daysToNextAEvent} Tage
+                  </strong>
+                </div>
+              )}
+              <div className="list-row" style={{ padding: '9px 12px' }}>
+                <span style={{ color: 'var(--text-secondary)', fontSize: 12.5 }}>WHOOP ({whoopHistory.length}T Trend)</span>
+                <strong className="mono" style={{ color: '#4ade80' }}>
+                  {latestWhoop.recoveryPct} % · {latestWhoop.hrvMs} ms
+                </strong>
+              </div>
+              <div className="list-row" style={{ padding: '9px 12px' }}>
+                <span style={{ color: 'var(--text-secondary)', fontSize: 12.5 }}>FTP / Gewicht</span>
+                <strong className="mono">
+                  {profile.ftp} W · {(profile.ftp / profile.weightKg).toFixed(2)} W/kg
+                </strong>
+              </div>
+            </div>
+          </div>
+
+          {/* Persistent Coach Memory Card */}
+          <div className="surface-card">
+            <div className="card-header">
+              <span className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Brain size={15} color="#38bdf8" /> Coach-Gedächtnis ({coachMemory.length})
+              </span>
+            </div>
+            <p style={{ fontSize: 12, color: 'var(--text-tertiary)', marginBottom: 10 }}>
+              Der Coach merkt sich wichtige Vorlieben, Termine & Hinweise dauerhaft in der Cloud.
+            </p>
+
+            {coachMemory.length === 0 ? (
+              <div style={{ fontSize: 12, color: 'var(--text-tertiary)', padding: '6px 0' }}>
+                Noch keine Notizen — sag dem Coach z. B. deine Lieblingszeiten oder körperliche Hinweise.
+              </div>
+            ) : (
+              <div className="list-stack" style={{ marginBottom: 10 }}>
+                {coachMemory.map((note) => (
+                  <div
+                    key={note.id}
+                    className="list-row"
+                    style={{ padding: '8px 10px', alignItems: 'flex-start', gap: 8 }}
+                  >
+                    <div style={{ flex: 1 }}>
+                      <div style={{ fontSize: 10.5, color: '#38bdf8', fontWeight: 600, marginBottom: 2 }}>
+                        {MEMORY_CATEGORY_LABEL[note.category]} · {note.createdAt}
+                      </div>
+                      <div style={{ fontSize: 12, color: 'var(--text-primary)', lineHeight: 1.4 }}>
+                        {note.text}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      style={{ padding: 4 }}
+                      onClick={() => onDeleteMemoryNote(note.id)}
+                      title="Notiz entfernen"
+                      aria-label="Notiz entfernen"
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                ))}
+              </div>
             )}
-            <div className="list-row" style={{ padding: '10px 12px' }}>
-              <span style={{ color: 'var(--text-secondary)', fontSize: 12.5 }}>Whoop Recovery</span>
-              <strong className="mono" style={{ color: '#4ade80' }}>
-                {latestWhoop.recoveryPct} %
-              </strong>
-            </div>
-            <div className="list-row" style={{ padding: '10px 12px' }}>
-              <span style={{ color: 'var(--text-secondary)', fontSize: 12.5 }}>HRV / Ruhepuls</span>
-              <strong className="mono">
-                {latestWhoop.hrvMs} ms · {latestWhoop.restingHr} bpm
-              </strong>
-            </div>
-            <div className="list-row" style={{ padding: '10px 12px' }}>
-              <span style={{ color: 'var(--text-secondary)', fontSize: 12.5 }}>FTP / Gewicht</span>
-              <strong className="mono">
-                {profile.ftp} W · {(profile.ftp / profile.weightKg).toFixed(2)} W/kg
-              </strong>
-            </div>
+
+            <form onSubmit={handleAddManualMemory} style={{ display: 'flex', gap: 6 }}>
+              <input
+                type="text"
+                className="text-input"
+                style={{ fontSize: 12, padding: '6px 10px' }}
+                placeholder="Notiz für Coach hinzufügen..."
+                value={newMemoryText}
+                onChange={(e) => setNewMemoryText(e.target.value)}
+              />
+              <button type="submit" className="btn btn-secondary btn-sm" disabled={!newMemoryText.trim()}>
+                <Plus size={14} />
+              </button>
+            </form>
           </div>
         </aside>
       </div>

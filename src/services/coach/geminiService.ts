@@ -3,16 +3,31 @@ import { ai, isFirebaseConfigured } from '../firebase/client';
 import { PHASE_META, SEASON_FOCUS_META } from '../fitness/pmcEngine';
 import { evaluateFitnessProfile } from '../fitness/physiologyEngine';
 import type {
+  CoachMemoryNote,
   CoachMessage,
   FormSummary,
+  PlannedWeek,
   RideActivity,
   RiderProfile,
   SeasonEvent,
   SeasonPlan,
   StructuredWorkout,
+  WeekdayKey,
   WeeklyAvailability,
+  WeeklyFocusGoal,
   WhoopDayMetric,
 } from '../../types/cycling';
+
+export interface CoachActionPayload {
+  type: 'update_week_availability' | 'update_default_availability' | 'add_memory' | 'update_weekly_focus';
+  weekIndex?: number; // 0 = current week, 1 = next week
+  changes?: Partial<Record<WeekdayKey, number>>;
+  noteText?: string;
+  noteCategory?: CoachMemoryNote['category'];
+  focusTitle?: string;
+  focusObjective?: string;
+  targetTss?: number;
+}
 
 export interface CoachContext {
   profile: RiderProfile;
@@ -23,14 +38,226 @@ export interface CoachContext {
   whoopHistory: WhoopDayMetric[];
   recentActivities: RideActivity[];
   weeklyAvailability?: WeeklyAvailability;
+  defaultAvailability?: WeeklyAvailability;
+  plannedWeeks?: PlannedWeek[];
+  weeklyFocus?: WeeklyFocusGoal | null;
+  coachMemory?: CoachMemoryNote[];
 }
 
 export interface CoachReply {
   text: string;
   readinessVerdict?: 'push' | 'steady' | 'recover';
   suggestedWorkout?: StructuredWorkout;
+  actions?: CoachActionPayload[];
   source: 'gemini-live' | 'fallback';
   errorDetail?: string;
+}
+
+/**
+ * Returns the ISO calendar week identifier, e.g. "2026-W51".
+ */
+export function getCurrentIsoWeekKey(date = new Date()): string {
+  const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+  const dayNum = d.getUTCDay() || 7;
+  d.setUTCDate(d.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((d.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+  return `${d.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+}
+
+/**
+ * Derives a clear, confident, sport-science weekly focus goal that stays consistent
+ * throughout the week even when the athlete moves training days around.
+ */
+export function deriveDefaultWeeklyFocus(
+  currentWeek: PlannedWeek | undefined,
+  seasonPlan: SeasonPlan,
+  formSummary: FormSummary,
+  latestWhoop: WhoopDayMetric
+): WeeklyFocusGoal {
+  const weekKey = getCurrentIsoWeekKey();
+  const phase = currentWeek?.phase ?? formSummary.currentPhase;
+  const isDeload = Boolean(currentWeek?.isDeload) || phase === 'Recovery' || latestWhoop.recoveryPct < 40;
+  const targetTss = currentWeek?.totalTss ?? Math.round(seasonPlan.baselineWeeklyHours * 55);
+
+  const keySessions =
+    currentWeek?.workouts
+      .filter((w) => w.category === 'VO2 Max' || w.category === 'Threshold' || w.category === 'Sweet Spot')
+      .map((w) => `${w.scheduledDay ?? 'Tag'}: ${w.title} (${w.durationMin}m)`) ?? [];
+
+  if (isDeload) {
+    return {
+      weekKey,
+      title: 'Superkompensation & Frische aufbauen',
+      objective:
+        'Diese Woche holen wir uns gezielt Frische zurück. Volumen und Intensität bleiben kontrolliert, damit dein Körper die letzten Wochen in echte Leistungssteigerung umwandelt.',
+      keySessions: keySessions.length > 0 ? keySessions.slice(0, 1) : ['Lockere Z1/Z2-Einheiten zur Durchblutung'],
+      targetTss,
+      phase,
+      locked: true,
+      updatedAt: new Date().toLocaleDateString('de-CH'),
+    };
+  }
+
+  const focusMap: Record<SeasonPlan['focus'], { title: string; objective: string }> = {
+    climbing: {
+      title:
+        phase === 'Base'
+          ? 'Aerobe Basis & Kraftausdauer am Berg'
+          : phase === 'Build'
+          ? 'Schwellen-Power & Ermüdungsresistenz am Berg'
+          : phase === 'Peak'
+          ? 'Rennspezifische Berg-Schärfe (W/kg Peak)'
+          : 'Taper & Spritzigkeit für den Pass',
+      objective:
+        phase === 'Base'
+          ? 'Wir legen diese Woche ein sauberes aerobes Fundament in Z2 und setzen gezielte Sweet-Spot-Reize für lange Anstiege.'
+          : phase === 'Build'
+          ? 'Unser Fokus diese Woche sind zwei hochwertige Berg-/Schwellen-Key-Sessions. Alles drum herum bleibt strikt locker in Z2, damit du die Intervalle sauber triffst.'
+          : phase === 'Peak'
+          ? 'Wir schärfen deine VO2max und Berg-Schwelle auf Wettkampfniveau — Qualität vor Quantität.'
+          : 'Kurze, knackige Opener bei reduziertem Volumen — wir bauen maximale Frische fürs Highlight auf.',
+    },
+    ftp: {
+      title: `FTP-Ausbau (${PHASE_META[phase].label})`,
+      objective:
+        'Wir heben diese Woche deine funktionelle Schwellenleistung mit klaren, strukturierten Sweet-Spot-/Threshold-Blöcken und sauberer Z2-Erholung dazwischen.',
+    },
+    endurance: {
+      title: `Langdistanz-Ausdauer & Fettstoffwechsel (${PHASE_META[phase].label})`,
+      objective:
+        'Fokus auf hohe aerobe Effizienz (niedriger Puls bei stabilen Watt) und eine lange Schlüsseleinheit am Wochenende.',
+    },
+    allround: {
+      title: `Allround-Formaufbau (${PHASE_META[phase].label})`,
+      objective:
+        'Polarisierte Woche mit 80 % sauberer Grundlage und 1–2 gezielten Intensitätsimpulsen für konstanten CTL-Aufbau.',
+    },
+  };
+
+  const chosen = focusMap[seasonPlan.focus];
+  return {
+    weekKey,
+    title: chosen.title,
+    objective: chosen.objective,
+    keySessions: keySessions.length > 0 ? keySessions : ['1–2 strukturierte Schlüsseleinheiten + Z2-Basis'],
+    targetTss,
+    phase,
+    locked: true,
+    updatedAt: new Date().toLocaleDateString('de-CH'),
+  };
+}
+
+function summarizeWhoop14Days(history: WhoopDayMetric[]): string {
+  if (!history || history.length === 0) {
+    return 'Keine WHOOP-Verlaufsdaten vorhanden.';
+  }
+  const recent7 = history.slice(-7);
+  const prev7 = history.slice(-14, -7);
+
+  const avg = (arr: WhoopDayMetric[], fn: (d: WhoopDayMetric) => number) =>
+    arr.length > 0 ? arr.reduce((s, d) => s + fn(d), 0) / arr.length : 0;
+
+  const r7Rec = Math.round(avg(recent7, (d) => d.recoveryPct));
+  const r7Hrv = Math.round(avg(recent7, (d) => d.hrvMs));
+  const r7Rhr = Math.round(avg(recent7, (d) => d.restingHr));
+  const r7Sleep = Math.round(avg(recent7, (d) => d.sleepPerfPct));
+  const r7Strain = avg(recent7, (d) => d.strain).toFixed(1);
+
+  const latest = history[history.length - 1];
+  let trendNote = '';
+  if (prev7.length >= 3) {
+    const p7Hrv = avg(prev7, (d) => d.hrvMs);
+    const p7Rhr = avg(prev7, (d) => d.restingHr);
+    const hrvDiff = Math.round(r7Hrv - p7Hrv);
+    const rhrDiff = Number((r7Rhr - p7Rhr).toFixed(1));
+    trendNote = ` · 7-Tage-Trend vs. Vorwoche: HRV ${hrvDiff >= 0 ? '+' : ''}${hrvDiff} ms, Ruhepuls ${
+      rhrDiff >= 0 ? '+' : ''
+    }${rhrDiff} bpm`;
+    if (rhrDiff >= 2.5 && hrvDiff <= -6) {
+      trendNote += ' [ACHTUNG: Ermüdungs-/Infekt-Signal!]';
+    }
+  }
+
+  const last5Str = history
+    .slice(-5)
+    .map((d) => `${d.date}: Rec ${d.recoveryPct}%, HRV ${d.hrvMs}ms, RHR ${d.restingHr}`)
+    .join(' | ');
+
+  return `Heute (${latest.date}): Recovery ${latest.recoveryPct} %, HRV ${latest.hrvMs} ms, Ruhepuls ${latest.restingHr} bpm, Schlaf ${latest.sleepPerfPct} %, Strain ${latest.strain}.
+- 7-Tage-Schnitt: Recovery ${r7Rec} %, HRV ${r7Hrv} ms, Ruhepuls ${r7Rhr} bpm, Schlaf ${r7Sleep} %, Strain ${r7Strain}${trendNote}.
+- Letzte 5 Tage: ${last5Str}`;
+}
+
+function summarizeFourWeeksTraining(activities: RideActivity[]): string {
+  if (!activities || activities.length === 0) {
+    return 'Noch keine abgeschlossenen Fahrten in den letzten 4 Wochen erfasst.';
+  }
+  const now = Date.now();
+  const msPerWeek = 7 * 86400000;
+  const buckets = [
+    { label: 'Letzte 7 Tage', rides: 0, min: 0, tss: 0, hardRides: 0 },
+    { label: 'Vor 1–2 Wochen', rides: 0, min: 0, tss: 0, hardRides: 0 },
+    { label: 'Vor 2–3 Wochen', rides: 0, min: 0, tss: 0, hardRides: 0 },
+    { label: 'Vor 3–4 Wochen', rides: 0, min: 0, tss: 0, hardRides: 0 },
+  ];
+
+  activities.forEach((a) => {
+    const parsed = a.isoDate
+      ? Date.parse(a.isoDate)
+      : (() => {
+          const parts = a.date.split('.');
+          if (parts.length === 3) return Date.parse(`${parts[2]}-${parts[1]}-${parts[0]}`);
+          return NaN;
+        })();
+    if (Number.isNaN(parsed)) return;
+    const ageWeeks = Math.floor((now - parsed) / msPerWeek);
+    if (ageWeeks >= 0 && ageWeeks < 4) {
+      buckets[ageWeeks].rides += 1;
+      buckets[ageWeeks].min += a.durationMin;
+      buckets[ageWeeks].tss += a.tss;
+      if (a.tss >= 70 || a.normalizedPower > a.avgPower * 1.07) {
+        buckets[ageWeeks].hardRides += 1;
+      }
+    }
+  });
+
+  const bucketLines = buckets
+    .map(
+      (b) =>
+        `  * ${b.label}: ${b.rides} Einheiten, ${(b.min / 60).toFixed(1)} h, ${b.tss} TSS (${b.hardRides} intensive)`
+    )
+    .join('\n');
+
+  const recentList = activities
+    .slice(0, 6)
+    .map(
+      (r) =>
+        `  * ${r.date}: ${r.title} (${r.durationMin}m, Ø ${r.avgPower} W, NP ${r.normalizedPower} W, HF ${r.avgHr}, ${r.tss} TSS${
+          r.efficiencyFactor ? `, EF ${r.efficiencyFactor}` : ''
+        })`
+    )
+    .join('\n');
+
+  return `4-Wochen-Trainingsbilanz:\n${bucketLines}\nLetzte Einheiten:\n${recentList}`;
+}
+
+function summarizePlannedWeeks(plannedWeeks?: PlannedWeek[]): string {
+  if (!plannedWeeks || plannedWeeks.length === 0) return 'Kein Wochenplan geladen.';
+  return plannedWeeks
+    .slice(0, 2)
+    .map((w) => {
+      const sessions =
+        w.workouts.length > 0
+          ? w.workouts
+              .map((s) => `${s.scheduledDay}: ${s.title} (${s.durationMin}m, ${s.category}, ${s.tss} TSS)`)
+              .join(' | ')
+          : 'Ruhewoche / keine Tage geplant';
+      return `- ${w.label} (${w.dateRange}, Phase ${w.phase}${w.isDeload ? ' · Deload' : ''}, Gesamt ${(
+        w.totalMin / 60
+      ).toFixed(1)} h / ${w.totalTss} TSS): ${sessions}`;
+    })
+    .join('\n');
 }
 
 function buildHumanCoachSystemPrompt(ctx: CoachContext): string {
@@ -47,6 +274,12 @@ function buildHumanCoachSystemPrompt(ctx: CoachContext): string {
         .join(', ')
     : `${ctx.seasonPlan.baselineWeeklyHours} h/Woche`;
 
+  const defaultAvailStr = ctx.defaultAvailability
+    ? Object.entries(ctx.defaultAvailability)
+        .map(([d, m]) => `${d}: ${m > 0 ? `${m}m` : 'Ruhe'}`)
+        .join(', ')
+    : availStr;
+
   const eventsStr =
     ctx.events.length > 0
       ? ctx.events
@@ -54,25 +287,30 @@ function buildHumanCoachSystemPrompt(ctx: CoachContext): string {
           .join('\n')
       : 'Kein konkretes Rennen eingetragen (3:1 Makrozyklus aktiv).';
 
-  const ridesStr = ctx.recentActivities
-    .slice(0, 6)
-    .map(
-      (r) =>
-        `- ${r.date}: ${r.title} (${r.durationMin}m, Ø ${r.avgPower} W, NP ${r.normalizedPower} W, HF ${r.avgHr}, ${r.tss} TSS${
-          r.efficiencyFactor ? `, EF ${r.efficiencyFactor}` : ''
-        })`
-    )
-    .join('\n');
+  const memoryStr =
+    ctx.coachMemory && ctx.coachMemory.length > 0
+      ? ctx.coachMemory.map((m) => `- [${m.category}] (${m.createdAt}): ${m.text}`).join('\n')
+      : 'Noch keine Langzeit-Notizen gespeichert.';
 
-  return `Du bist der persönliche Radsport-Coach des Athleten in der App "FormBuilder".
-Sprich mit ihm wie ein echter, erfahrener, sympathischer Profi-Trainer (WorldTour-Wissen: Polarized 80/20, Pyramidal, Sweet Spot, Seiler, Coggan, San Millán, Ernährung, Pacing, Regeneration, Mental-Coaching).
+  const focusStr = ctx.weeklyFocus
+    ? `${ctx.weeklyFocus.weekKey} — "${ctx.weeklyFocus.title}" (Phase: ${ctx.weeklyFocus.phase}, Ziel: ${ctx.weeklyFocus.targetTss} TSS)\n  Leitlinie: ${ctx.weeklyFocus.objective}\n  Key-Sessions: ${ctx.weeklyFocus.keySessions.join(' · ')}`
+    : 'Noch kein Wochenfokus gesetzt.';
 
-DEIN STIL:
+  return `Du bist der persönliche WorldTour-Radsport-Coach des Athleten in der App "FormBuilder".
+
+DEINE PERSÖNLICHKEIT & HALTUNG:
+- Du bist erfahren, klar, beständig und trittst mit gesundem Selbstvertrauen auf — wie ein echter Profi-Trainer, dem man vertraut.
+- Du flatterst NICHT bei jeder Frage hin und her und bist kein unterwürfiger Jasager ("Gerne, wie du möchtest!"). Du hast einen klaren Plan, stehst dahinter und erklärst knapp & überzeugend das *Warum*.
+- **BESTÄNDIGKEIT DES WOCHENFOKUS:** Der aktuelle Wochenfokus ist dein roter Faden! Wenn der Athlet seine Trainingstage diese Woche verschiebt (z. B. Mittwoch keine Zeit, dafür Sonntag länger), hältst du am selben Wochenfokus fest, rettest die Key-Sessions auf die besten verbleibenden Tage und bestätigst selbstbewusst, dass wir auf Kurs bleiben.
+- Du weichst NUR vom Wochenfokus ab, wenn ein harter physiologischer Grund vorliegt (z. B. WHOOP-Trend stark negativ über mehrere Tage, Krankheit, Schmerzen oder extremer Zeitmangel) — und sagst das dann direkt und bestimmt.
 - Schreibe und sprich in natürlichem Schweizer Hochdeutsch (immer "ss" statt "ß", du-Form).
-- Antworte wie ein Mensch im echten Gespräch: direkt, verständlich, konkret, motivierend – kein Roboter-Deutsch, keine unnötigen Listenwüsten.
-- Da deine Antworten oft auch laut vorgelesen werden (Voice-Coach), halte dich prägnant (meist 3–6 klare Sätze, ausser der Athlet fragt nach einer ausführlichen Analyse oder einem kompletten Plan).
-- Du darfst ALLES beantworten: aktuelle Form, Strategie fürs Saisonhighlight, wie man am Berg stärker wird, Pacing am Gotthard/Alpenbrevet, Ernährung/Carbs, Schlaf/Whoop, Schmerzen/Müdigkeit, Material oder Motivation.
-- Stelle gelegentlich eine kurze, smarte Rückfrage wie ein echter Trainer (z. B. wie sich die Beine anfühlen oder wie viel Zeit am Wochenende ist).
+- Halte Antworten prägnant und natürlich (meist 3–6 Sätze, ideal auch zum Vorlesen im Voice-Coach; nur bei expliziten Detail-Fragen länger). Verzichte auf Markdown-Sterne oder Listenwüsten, wenn Fliesstext natürlicher klingt.
+
+AKTUELLER WOCHENFOKUS (DEIN ROTER FADEN):
+${focusStr}
+
+DEIN LANGZEIT-GEDÄCHTNIS (WAS DU DIR ÜBER DEN ATHLETEN GEMERKT HAST):
+${memoryStr}
 
 AKTUELLE ECHTZEIT-DATEN DEINES ATHLETEN:
 - Profil: FTP ${ctx.profile.ftp} W, Gewicht ${ctx.profile.weightKg} kg (${fitEval.ftpWkg} W/kg), Grösse ${ctx.profile.heightCm} cm, Max-HF ${ctx.profile.maxHr} bpm, Ruhepuls-Baseline ${ctx.profile.restingHrBaseline} bpm.
@@ -80,19 +318,41 @@ AKTUELLE ECHTZEIT-DATEN DEINES ATHLETEN:
     fitEval.nextTier ? `${fitEval.nextTier.name} (+${fitEval.wattsNeededForNext} W FTP oder -${fitEval.kgLossNeededForNext} kg)` : 'Top-Stufe'
   }.
 - Trainingsmethodik: ${ctx.profile.trainingMethod} · Rolle: ${ctx.profile.preferredTrainer}.
-- Verfügbarkeit (Mo–So): ${availStr}.
+- Standard-Woche: ${defaultAvailStr}.
+- Verfügbarkeit DIESE Woche: ${availStr}.
 - Jahresfokus ${ctx.seasonPlan.year}: ${SEASON_FOCUS_META[ctx.seasonPlan.focus].label} — Ziel: "${ctx.seasonPlan.goalStatement}".
 - Saisonhighlights:
 ${eventsStr}
 - Live-Form (PMC Banister): Form-Score ${ctx.formSummary.formScore}/100 (${ctx.formSummary.statusLabel}) · Fitness CTL ${ctx.formSummary.ctl} · Ermüdung ATL ${ctx.formSummary.atl} · Form TSB ${ctx.formSummary.tsb} · Aktuelle Phase: ${PHASE_META[ctx.formSummary.currentPhase].label}${
     ctx.formSummary.daysToNextAEvent !== undefined ? ` · Noch ${ctx.formSummary.daysToNextAEvent} Tage bis ${ctx.formSummary.nextAEvent?.name}` : ''
   }.
-- Whoop heute: Recovery ${ctx.latestWhoop.recoveryPct} %, HRV ${ctx.latestWhoop.hrvMs} ms, Ruhepuls ${ctx.latestWhoop.restingHr} bpm, Schlaf ${ctx.latestWhoop.sleepPerfPct} %, Strain ${ctx.latestWhoop.strain}.
-- Letzte Fahrten:
-${ridesStr}
+
+WHOOP 14-TAGE-VERLAUF & TREND:
+${summarizeWhoop14Days(ctx.whoopHistory)}
+
+GEPLANTER WOCHENPLAN (AKTUELL & NÄCHSTE WOCHE):
+${summarizePlannedWeeks(ctx.plannedWeeks)}
+
+${summarizeFourWeeksTraining(ctx.recentActivities)}
+
+DIREKTE COACH-AKTIONEN (OPTIONAL):
+Wenn du im Gespräch direkt etwas ausführen willst — z. B.:
+1) Die Trainingstage/Minuten für diese Woche ("weekIndex": 0) oder nächste Woche ("weekIndex": 1) anpassen ("update_week_availability"),
+2) Die wiederkehrende Standard-Woche dauerhaft ändern ("update_default_availability"),
+3) Dir eine wichtige Information dauerhaft im Coach-Gedächtnis merken ("add_memory" — z. B. Schmerzen, Vorlieben, private Termine, Feedback),
+4) Den Wochenfokus NUR bei echtem physiologischem Grund / explizitem Wunsch anpassen ("update_weekly_focus"),
+dann hänge ganz am Ende deiner Antwort einen \`\`\`coach_actions\`\`\` JSON-Array-Block an (sonst weglassen!). Beispiel:
+\`\`\`coach_actions
+[
+  { "type": "update_week_availability", "weekIndex": 0, "changes": { "Mi": 0, "Do": 75, "So": 150 } },
+  { "type": "add_memory", "noteCategory": "schedule", "noteText": "Mittwochs diese Woche geschäftlich unterwegs; bevorzugt lange Ausfahrten am Sonntag." }
+]
+\`\`\`
+Gültige Wochentage in "changes": "Mo", "Di", "Mi", "Do", "Fr", "Sa", "So" (Wert = Minuten als Zahl, 0 = Ruhetag).
+Gültige "noteCategory": "preference" | "health" | "goal" | "feedback" | "schedule".
 
 OPTIONALER WORKOUT-ANHANG:
-Hänge NUR DANN, wenn der Athlet explizit nach einem konkreten neuen Training, einer Plan-Anpassung oder einem Ersatz-Workout fragt, ganz am Ende deiner Antwort einen JSON-Block in genau diesem Format an (sonst antworte einfach als reiner, natürlicher Text!):
+Hänge NUR DANN, wenn der Athlet explizit nach einem konkreten neuen Einzel-Workout fragt, ganz am Ende deiner Antwort zusätzlich einen \`\`\`workout_json\`\`\` Block an:
 \`\`\`workout_json
 {
   "id": "wo-gemini-1",
@@ -110,34 +370,69 @@ Hänge NUR DANN, wenn der Athlet explizit nach einem konkreten neuen Training, e
 \`\`\``;
 }
 
-function extractOptionalWorkout(rawText: string): { cleanText: string; workout?: StructuredWorkout } {
-  const match = rawText.match(/```workout_json\s*([\s\S]*?)```/i);
-  if (!match) {
-    return { cleanText: rawText.trim() };
+function stripStructuredBlocksForDisplay(rawText: string): string {
+  // Remove complete or in-progress trailing ```coach_actions or ```workout_json blocks while streaming
+  let cleaned = rawText
+    .replace(/```coach_actions[\s\S]*?```/gi, '')
+    .replace(/```workout_json[\s\S]*?```/gi, '');
+  const partialIdx = cleaned.search(/```(?:coach_actions|workout_json)/i);
+  if (partialIdx !== -1) {
+    cleaned = cleaned.slice(0, partialIdx);
   }
-  const cleanText = rawText.replace(match[0], '').trim();
-  try {
-    const parsed = JSON.parse(match[1]) as StructuredWorkout;
-    if (parsed && parsed.title && Array.isArray(parsed.intervals) && parsed.intervals.length > 0) {
-      return {
-        cleanText,
-        workout: { ...parsed, id: `wo-gemini-${Date.now()}` },
-      };
+  return cleaned.trim();
+}
+
+function extractStructuredExtras(rawText: string): {
+  cleanText: string;
+  workout?: StructuredWorkout;
+  actions: CoachActionPayload[];
+} {
+  let cleanText = rawText;
+  let workout: StructuredWorkout | undefined;
+  const actions: CoachActionPayload[] = [];
+
+  const actionsMatch = cleanText.match(/```coach_actions\s*([\s\S]*?)```/i);
+  if (actionsMatch) {
+    cleanText = cleanText.replace(actionsMatch[0], '');
+    try {
+      const parsed = JSON.parse(actionsMatch[1]);
+      if (Array.isArray(parsed)) {
+        parsed.forEach((item) => {
+          if (item && typeof item.type === 'string') {
+            actions.push(item as CoachActionPayload);
+          }
+        });
+      }
+    } catch {
+      // Ignore malformed optional actions block
     }
-  } catch {
-    // Ignore malformed optional workout block, keep natural text intact
   }
-  return { cleanText };
+
+  const workoutMatch = cleanText.match(/```workout_json\s*([\s\S]*?)```/i);
+  if (workoutMatch) {
+    cleanText = cleanText.replace(workoutMatch[0], '');
+    try {
+      const parsed = JSON.parse(workoutMatch[1]) as StructuredWorkout;
+      if (parsed && parsed.title && Array.isArray(parsed.intervals) && parsed.intervals.length > 0) {
+        workout = { ...parsed, id: `wo-gemini-${Date.now()}` };
+      }
+    } catch {
+      // Ignore malformed optional workout block
+    }
+  }
+
+  return { cleanText: cleanText.trim(), workout, actions };
 }
 
 /**
- * Multi-turn natural human coaching via Firebase AI Logic (Gemini 2.5 Flash).
- * Transparently reports whether Gemini answered live or if an error occurred.
+ * Multi-turn natural human coaching via Firebase AI Logic (Gemini 2.5 Flash) with Live Streaming,
+ * 14-day WHOOP trend, 4-week training summary, locked weekly focus, and executable Coach actions.
  */
 export async function askGeminiCoach(
   prompt: string,
   history: CoachMessage[],
-  context: CoachContext
+  context: CoachContext,
+  onStreamChunk?: (cleanPartialText: string) => void
 ): Promise<CoachReply> {
   let liveError: string | undefined;
 
@@ -148,7 +443,6 @@ export async function askGeminiCoach(
         systemInstruction: buildHumanCoachSystemPrompt(context),
       });
 
-      // Build genuine multi-turn conversation history (last 16 messages, excluding the current user message)
       const priorMessages = history.slice(0, -1).slice(-16);
       const chatHistory = priorMessages
         .filter((m) => m.text && m.text.trim().length > 0)
@@ -157,17 +451,33 @@ export async function askGeminiCoach(
           parts: [{ type: 'text' as const, text: m.text }],
         }));
 
-      // Gemini requires history to start with a 'user' turn if non-empty
       while (chatHistory.length > 0 && chatHistory[0].role !== 'user') {
         chatHistory.shift();
       }
 
       const chat = model.startChat({ history: chatHistory });
-      const result = await chat.sendMessage(prompt);
-      const rawText = result.response.text();
+
+      let rawText = '';
+      if (onStreamChunk) {
+        const streamResult = await chat.sendMessageStream(prompt);
+        for await (const chunk of streamResult.stream) {
+          const piece = chunk.text();
+          if (piece) {
+            rawText += piece;
+            onStreamChunk(stripStructuredBlocksForDisplay(rawText));
+          }
+        }
+        if (!rawText) {
+          const finalResp = await streamResult.response;
+          rawText = finalResp.text();
+        }
+      } else {
+        const result = await chat.sendMessage(prompt);
+        rawText = result.response.text();
+      }
 
       if (rawText && rawText.trim().length > 0) {
-        const { cleanText, workout } = extractOptionalWorkout(rawText);
+        const { cleanText, workout, actions } = extractStructuredExtras(rawText);
         const verdict: CoachReply['readinessVerdict'] =
           context.latestWhoop.recoveryPct >= 67 && context.formSummary.tsb > -20
             ? 'push'
@@ -179,6 +489,7 @@ export async function askGeminiCoach(
           text: cleanText,
           readinessVerdict: verdict,
           suggestedWorkout: workout,
+          actions,
           source: 'gemini-live',
         };
       }
@@ -189,11 +500,11 @@ export async function askGeminiCoach(
     liveError = 'Firebase AI Logic ist in dieser Umgebung nicht konfiguriert.';
   }
 
-  // Fallback with transparent error detail so we immediately see if Firebase AI Logic had an issue
-  await new Promise((r) => setTimeout(r, 350));
+  await new Promise((r) => setTimeout(r, 300));
   const fallback = buildLocalAdaptiveReply(prompt, context);
   return {
     ...fallback,
+    actions: [],
     source: 'fallback',
     errorDetail: liveError,
   };
@@ -202,9 +513,9 @@ export async function askGeminiCoach(
 function buildLocalAdaptiveReply(
   prompt: string,
   ctx: CoachContext
-): Omit<CoachReply, 'source' | 'errorDetail'> {
+): Omit<CoachReply, 'source' | 'errorDetail' | 'actions'> {
   const lower = prompt.toLowerCase();
-  const { latestWhoop, profile, seasonPlan, formSummary } = ctx;
+  const { latestWhoop, profile, seasonPlan, formSummary, weeklyFocus } = ctx;
   const phaseLabel = PHASE_META[formSummary.currentPhase].label;
   const focusLabel = SEASON_FOCUS_META[seasonPlan.focus].short;
 
@@ -218,14 +529,22 @@ function buildLocalAdaptiveReply(
   ) {
     return {
       readinessVerdict: 'recover',
-      text: `Verstanden – ich nehme Druck aus deinem Plan. Bei ${latestWhoop.recoveryPct} % Recovery und Form TSB ${formSummary.tsb} wäre ein harter Intervallblock heute kontraproduktiv. Fahre lieber 40 Minuten locker in Z1/Z2 (${Math.round(
+      text: `Klare Ansage: Wir nehmen heute Druck raus. Bei ${latestWhoop.recoveryPct} % Recovery und Form TSB ${formSummary.tsb} bringt ein harter Block keinen Fortschritt. Fahr 40 Minuten locker in Z1/Z2 (${Math.round(
         profile.ftp * 0.56
-      )}–${Math.round(profile.ftp * 0.65)} W), damit du morgen wieder frisch in deiner ${phaseLabel}-Phase angreifen kannst.`,
+      )}–${Math.round(profile.ftp * 0.65)} W), damit wir morgen wieder sauber an unserem Wochenfokus «${
+        weeklyFocus?.title ?? phaseLabel
+      }» arbeiten können.`,
     };
   }
 
   return {
     readinessVerdict: latestWhoop.recoveryPct >= 67 ? 'push' : 'steady',
-    text: `Deine Form liegt aktuell bei ${formSummary.formScore}/100 (${formSummary.statusLabel}, CTL ${formSummary.ctl}, TSB ${formSummary.tsb}) und deine Whoop-Recovery bei ${latestWhoop.recoveryPct} %. Für dein Ziel „${seasonPlan.goalStatement}“ (Fokus ${focusLabel}, Phase ${phaseLabel}) bist du gut auf Kurs.`,
+    text: `Wir sind sauber auf Kurs: Unser Wochenfokus ist «${
+      weeklyFocus?.title ?? phaseLabel
+    }». Deine Form liegt bei ${formSummary.formScore}/100 (CTL ${formSummary.ctl}, TSB ${
+      formSummary.tsb
+    }) und WHOOP meldet ${latestWhoop.recoveryPct} % Recovery. Für dein Saisonziel «${
+      seasonPlan.goalStatement
+    }» (${focusLabel}) ziehen wir die Key-Sessions diese Woche konsequent durch.`,
   };
 }
