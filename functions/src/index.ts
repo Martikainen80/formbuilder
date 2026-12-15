@@ -14,7 +14,7 @@ const adminAuth = getAuth();
 const REGION = 'europe-west6';
 const WHOOP_AUTH_URL = 'https://api.prod.whoop.com/oauth/oauth2/auth';
 const WHOOP_TOKEN_URL = 'https://api.prod.whoop.com/oauth/oauth2/token';
-const WHOOP_API_BASE = 'https://api.prod.whoop.com/developer/v1';
+const WHOOP_API_BASE = 'https://api.prod.whoop.com/developer/v2';
 
 const APP_BASE_URL = 'https://formbuilder-caa85.web.app';
 const REDIRECT_URI = `https://${REGION}-formbuilder-caa85.cloudfunctions.net/whoopOAuthCallback`;
@@ -43,8 +43,8 @@ function formatDayMonth(iso?: string): string {
   return `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}`;
 }
 
-async function fetchWhoopJson(path: string, accessToken: string): Promise<any> {
-  const res = await fetch(`${WHOOP_API_BASE}${path}`, {
+async function fetchWhoopJson(path: string, accessToken: string, baseUrl = WHOOP_API_BASE): Promise<any> {
+  const res = await fetch(`${baseUrl}${path}`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
   if (!res.ok) {
@@ -121,6 +121,11 @@ async function pullAndStoreWhoopData(uid: string, accessToken: string) {
     fetchWhoopJson('/user/measurement/body', accessToken),
   ]);
 
+  const debugErrors: string[] = [];
+  if (recRes.status === 'rejected') debugErrors.push(String(recRes.reason?.message || recRes.reason));
+  if (sleepRes.status === 'rejected') debugErrors.push(String(sleepRes.reason?.message || sleepRes.reason));
+  if (cycleRes.status === 'rejected') debugErrors.push(String(cycleRes.reason?.message || cycleRes.reason));
+
   const recoveries: any[] =
     recRes.status === 'fulfilled' && Array.isArray(recRes.value?.records)
       ? recRes.value.records
@@ -134,32 +139,44 @@ async function pullAndStoreWhoopData(uid: string, accessToken: string) {
       ? cycleRes.value.records
       : [];
 
-  const sleepByCycle = new Map<number, number>();
+  // WHOOP API v2 uses UUID strings for sleep.id and recovery.sleep_id
+  const sleepById = new Map<string, number>();
   sleeps.forEach((s) => {
     const perf = s?.score?.sleep_performance_percentage;
-    if (typeof s?.id === 'number' && typeof perf === 'number') {
-      sleepByCycle.set(s.id, Math.round(perf));
+    if (s?.id != null && typeof perf === 'number') {
+      sleepById.set(String(s.id), Math.round(perf));
     }
   });
 
-  const strainByCycle = new Map<number, number>();
+  const strainByCycle = new Map<string, number>();
+  const cycleDateById = new Map<string, string>();
   cycles.forEach((c) => {
+    if (c?.id == null) return;
+    const key = String(c.id);
     const strain = c?.score?.strain;
-    if (typeof c?.id === 'number' && typeof strain === 'number') {
-      strainByCycle.set(c.id, Number(strain.toFixed(1)));
+    if (typeof strain === 'number') {
+      strainByCycle.set(key, Number(strain.toFixed(1)));
+    }
+    if (c?.start) {
+      cycleDateById.set(key, c.start);
     }
   });
 
   const history: WhoopDayMetric[] = recoveries
-    .filter((r) => r?.score)
-    .map((r) => ({
-      date: formatDayMonth(r.created_at || r.updated_at),
-      recoveryPct: Math.round(r.score.recovery_score ?? 0),
-      hrvMs: Math.round(r.score.hrv_rmssd_milli ?? 0),
-      restingHr: Math.round(r.score.resting_heart_rate ?? 50),
-      sleepPerfPct: sleepByCycle.get(r.sleep_id) ?? 85,
-      strain: strainByCycle.get(r.cycle_id) ?? 10.0,
-    }))
+    .filter((r) => r?.score && (r.score_state === 'SCORED' || r.score.recovery_score != null))
+    .map((r) => {
+      const cycleKey = r.cycle_id != null ? String(r.cycle_id) : '';
+      const sleepKey = r.sleep_id != null ? String(r.sleep_id) : '';
+      const dateIso = cycleDateById.get(cycleKey) || r.created_at || r.updated_at;
+      return {
+        date: formatDayMonth(dateIso),
+        recoveryPct: Math.round(r.score.recovery_score ?? 0),
+        hrvMs: Math.round(r.score.hrv_rmssd_milli ?? 0),
+        restingHr: Math.round(r.score.resting_heart_rate ?? 50),
+        sleepPerfPct: sleepById.get(sleepKey) ?? 85,
+        strain: strainByCycle.get(cycleKey) ?? 10.0,
+      };
+    })
     .reverse();
 
   let body: { heightCm?: number; weightKg?: number; maxHr?: number } | undefined;
@@ -177,12 +194,13 @@ async function pullAndStoreWhoopData(uid: string, accessToken: string) {
       connected: true,
       history,
       body: body ?? null,
+      debugErrors,
       syncedAt: FieldValue.serverTimestamp(),
     },
     { merge: true }
   );
 
-  return { history, body };
+  return { history, body, debugErrors };
 }
 
 /**
@@ -258,7 +276,8 @@ export const whoopOAuthCallback = onRequest({ region: REGION }, async (req, res)
     });
 
     if (!tokenRes.ok) {
-      res.redirect(`${APP_BASE_URL}/?whoop=error`);
+      const errTxt = await tokenRes.text().catch(() => '');
+      res.redirect(`${APP_BASE_URL}/?whoop=error&reason=${encodeURIComponent(`Token (${tokenRes.status}) ${errTxt.slice(0, 80)}`)}`);
       return;
     }
 
@@ -277,8 +296,8 @@ export const whoopOAuthCallback = onRequest({ region: REGION }, async (req, res)
 
     await pullAndStoreWhoopData(uid, tokenJson.access_token);
     res.redirect(`${APP_BASE_URL}/?whoop=connected`);
-  } catch {
-    res.redirect(`${APP_BASE_URL}/?whoop=error`);
+  } catch (err: any) {
+    res.redirect(`${APP_BASE_URL}/?whoop=error&reason=${encodeURIComponent(String(err?.message || 'Callback Fehler').slice(0, 100))}`);
   }
 });
 
@@ -307,6 +326,7 @@ export const whoopSync = onRequest({ region: REGION, cors: true }, async (req, r
       connected: true,
       history: result.history,
       body: result.body ?? null,
+      debugErrors: result.debugErrors,
     });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || 'Whoop Sync Fehler' });

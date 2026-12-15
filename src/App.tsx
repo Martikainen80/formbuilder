@@ -133,8 +133,12 @@ export default function App() {
 
   const applyWhoopResult = (
     history: WhoopDayMetric[],
-    body?: { heightCm?: number; weightKg?: number; maxHr?: number } | null
+    body?: { heightCm?: number; weightKg?: number; maxHr?: number } | null,
+    connected = true
   ) => {
+    if (connected) {
+      setWhoopLiveConnected(true);
+    }
     if (history.length > 0) {
       setWhoopHistory(history);
       setWhoopLiveConnected(true);
@@ -146,6 +150,13 @@ export default function App() {
         weightKg: body?.weightKg ?? prev.weightKg,
         maxHr: body?.maxHr ?? prev.maxHr,
       }));
+    } else if (body) {
+      setProfile((prev) => ({
+        ...prev,
+        heightCm: body.heightCm ?? prev.heightCm,
+        weightKg: body.weightKg ?? prev.weightKg,
+        maxHr: body.maxHr ?? prev.maxHr,
+      }));
     }
   };
 
@@ -154,12 +165,18 @@ export default function App() {
     setWhoopStatusMsg(null);
     try {
       const res = await syncWhoopLive();
-      applyWhoopResult(res.history, res.body);
-      setWhoopStatusMsg(
-        `WHOOP synchronisiert (${res.history.length} Tage geladen · heute ${
-          res.history[res.history.length - 1]?.recoveryPct ?? '–'
-        } % Recovery).`
-      );
+      applyWhoopResult(res.history ?? [], res.body, res.connected);
+      if (res.history && res.history.length > 0) {
+        setWhoopStatusMsg(
+          `WHOOP synchronisiert (${res.history.length} Tage geladen · heute ${
+            res.history[res.history.length - 1]?.recoveryPct ?? '–'
+          } % Recovery).`
+        );
+      } else if (res.debugErrors && res.debugErrors.length > 0) {
+        setWhoopStatusMsg(`WHOOP verbunden, aber API-Hinweis: ${res.debugErrors[0]}`);
+      } else {
+        setWhoopStatusMsg('WHOOP verbunden — aktuell noch keine bewerteten Recovery-Tage gefunden.');
+      }
     } catch (err: any) {
       setWhoopStatusMsg(err?.message || 'WHOOP Sync fehlgeschlagen.');
     } finally {
@@ -196,8 +213,8 @@ export default function App() {
           if (remote.activities) setActivities(remote.activities);
           if (remote.coachMessages) setCoachMessages(remote.coachMessages);
         }
-        if (cachedWhoop && cachedWhoop.history.length > 0) {
-          applyWhoopResult(cachedWhoop.history, cachedWhoop.body);
+        if (cachedWhoop && (cachedWhoop.connected || cachedWhoop.history.length > 0)) {
+          applyWhoopResult(cachedWhoop.history, cachedWhoop.body, cachedWhoop.connected);
         }
         setCloudHydrated(true);
         setCloudSyncStatus('synced');
@@ -210,6 +227,7 @@ export default function App() {
       // Always handle WHOOP OAuth callback & trigger automatic live WHOOP refresh on app launch
       const params = new URLSearchParams(window.location.search);
       const whoopParam = params.get('whoop');
+      const whoopReason = params.get('reason');
       if (whoopParam === 'connected') {
         window.history.replaceState({}, '', window.location.pathname);
         setActiveTab('settings');
@@ -217,13 +235,17 @@ export default function App() {
       } else if (whoopParam === 'error') {
         window.history.replaceState({}, '', window.location.pathname);
         setActiveTab('settings');
-        setWhoopStatusMsg('WHOOP-Anmeldung wurde abgebrochen oder ist fehlgeschlagen.');
+        setWhoopStatusMsg(
+          whoopReason
+            ? `WHOOP-Anmeldung fehlgeschlagen: ${whoopReason}`
+            : 'WHOOP-Anmeldung wurde abgebrochen oder ist fehlgeschlagen.'
+        );
       } else {
         // Silent background live sync so today's fresh WHOOP metrics load automatically on startup
         syncWhoopLive()
           .then((res) => {
-            if (res.history && res.history.length > 0) {
-              applyWhoopResult(res.history, res.body);
+            if (res.connected || (res.history && res.history.length > 0)) {
+              applyWhoopResult(res.history ?? [], res.body, res.connected);
             }
           })
           .catch(() => {

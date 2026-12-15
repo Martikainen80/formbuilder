@@ -15,6 +15,7 @@ export interface WhoopSyncResult {
     weightKg?: number;
     maxHr?: number;
   } | null;
+  debugErrors?: string[];
 }
 
 /**
@@ -33,11 +34,14 @@ export async function loadCachedWhoopData(uid: string): Promise<WhoopSyncResult 
   const snap = await getDoc(doc(db, 'users', uid, 'whoop', 'latest'));
   if (!snap.exists()) return null;
   const data = snap.data() as Partial<WhoopSyncResult>;
-  if (!Array.isArray(data.history) || data.history.length === 0) return null;
+  if (!data.connected && (!Array.isArray(data.history) || data.history.length === 0)) {
+    return null;
+  }
   return {
     connected: Boolean(data.connected),
-    history: data.history,
+    history: Array.isArray(data.history) ? data.history : [],
     body: data.body ?? null,
+    debugErrors: Array.isArray(data.debugErrors) ? data.debugErrors : [],
   };
 }
 
