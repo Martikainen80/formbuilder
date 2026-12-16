@@ -116,6 +116,22 @@ function stripDemoMessages(list: CoachMessage[]): CoachMessage[] {
   return cleaned.length > 0 ? cleaned : INITIAL_COACH_MESSAGES;
 }
 
+const FREE_RIDE_WORKOUT: StructuredWorkout = {
+  id: 'wo-free-ride-z2',
+  title: 'Freies Fahren (Locker Z2)',
+  subtitle: 'Spontanes Grundlagenfahren ohne feste Intervalle',
+  category: 'Endurance',
+  durationMin: 60,
+  tss: 46,
+  intensityFactor: 0.65,
+  rationale: 'Spontanes, lockeres Grundlagenfahren ohne feste Intervalle — Watt jederzeit mit ERG +/− anpassbar.',
+  intervals: [
+    { id: 'free-wu', name: 'Einrollen', durationSec: 300, targetFtpPct: 0.55, zone: 1, cadenceTarget: 88, coachCue: 'Locker einrollen.' },
+    { id: 'free-main', name: 'Freies Fahren Z2', durationSec: 3000, targetFtpPct: 0.65, zone: 2, cadenceTarget: 88, coachCue: 'Gleichmässig & entspannt treten — Intensität jederzeit frei wählbar.' },
+    { id: 'free-cd', name: 'Ausrollen', durationSec: 300, targetFtpPct: 0.5, zone: 1, cadenceTarget: 85, coachCue: 'Ruhig ausfahren.' },
+  ],
+};
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [liveRideSummary, setLiveRideSummary] = useState<LiveRideSummary>({
@@ -156,8 +172,11 @@ export default function App() {
   const [rebalanceSuggestion, setRebalanceSuggestion] = useState<RebalanceSuggestion | null>(null);
   const [ftpUpdateNotice, setFtpUpdateNotice] = useState<string | null>(null);
 
-  const [customWorkouts, setCustomWorkouts] = useState<StructuredWorkout[]>(INITIAL_WORKOUTS);
-  const [activeWorkout, setActiveWorkout] = useState<StructuredWorkout>(INITIAL_WORKOUTS[0]);
+  const [customWorkouts, setCustomWorkouts] = useState<StructuredWorkout[]>([]);
+  const [selectedWorkoutId, setSelectedWorkoutId] = useState<string | null>(null);
+  const [todayKey] = useState<WeekdayKey>(
+    () => (['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'] as const)[new Date().getDay()]
+  );
   const [activities, setActivities] = useState<RideActivity[]>(() =>
     stripDemoActivities(loadSaved('fb_activities', INITIAL_ACTIVITIES))
   );
@@ -626,11 +645,14 @@ export default function App() {
     return applied;
   };
 
-  // Combine current week's adaptive workouts with Ramp-Test & any coach-created workouts
+  // Combine current week's adaptive workouts with Free Ride, Ramp-Test & any coach-created workouts
   const allAvailableWorkouts = useMemo(() => {
     const currentWeekWorkouts = plannedWeeks[0]?.workouts ?? [];
     const rampTest = INITIAL_WORKOUTS.find((w) => w.id === 'wo-ftp-ramp-test');
     const merged = [...currentWeekWorkouts];
+    if (!merged.some((w) => w.id === FREE_RIDE_WORKOUT.id)) {
+      merged.push(FREE_RIDE_WORKOUT);
+    }
     if (rampTest && !merged.some((w) => w.id === rampTest.id)) {
       merged.push(rampTest);
     }
@@ -639,8 +661,35 @@ export default function App() {
         merged.unshift(cw);
       }
     });
-    return merged.length > 0 ? merged : INITIAL_WORKOUTS;
+    return merged.length > 0 ? merged : [FREE_RIDE_WORKOUT];
   }, [plannedWeeks, customWorkouts]);
+
+  // Smart default workout: today's planned session -> next upcoming session this week -> Free Ride
+  const { activeWorkout, isTodayRestDay } = useMemo(() => {
+    const currentWeekWorkouts = plannedWeeks[0]?.workouts ?? [];
+    const weekOrder: WeekdayKey[] = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
+    const todayIdx = weekOrder.indexOf(todayKey);
+
+    const scheduledToday = currentWeekWorkouts.find(
+      (w) => w.scheduledDay === todayKey || w.scheduledDay === 'Heute'
+    );
+    const nextUpcoming =
+      currentWeekWorkouts.find((w) => {
+        if (!w.scheduledDay) return false;
+        const idx = weekOrder.indexOf(w.scheduledDay as WeekdayKey);
+        return idx > todayIdx;
+      }) ?? currentWeekWorkouts[0];
+
+    const defaultWo = scheduledToday ?? nextUpcoming ?? allAvailableWorkouts[0] ?? FREE_RIDE_WORKOUT;
+    const resolved =
+      (selectedWorkoutId ? allAvailableWorkouts.find((w) => w.id === selectedWorkoutId) : undefined) ??
+      defaultWo;
+
+    return {
+      activeWorkout: resolved,
+      isTodayRestDay: !scheduledToday,
+    };
+  }, [plannedWeeks, todayKey, allAvailableWorkouts, selectedWorkoutId]);
 
   const handleProfileUpdate = (next: RiderProfile) => {
     if (next.ftp !== profile.ftp) {
@@ -657,13 +706,16 @@ export default function App() {
   };
 
   const handleStartWorkout = (workout: StructuredWorkout) => {
-    setActiveWorkout(workout);
+    if (!allAvailableWorkouts.some((w) => w.id === workout.id)) {
+      setCustomWorkouts((prev) => [workout, ...prev.filter((w) => w.id !== workout.id)]);
+    }
+    setSelectedWorkoutId(workout.id);
     setActiveTab('cockpit');
   };
 
   const handleApplyCoachWorkout = (workout: StructuredWorkout, startImmediately?: boolean) => {
     setCustomWorkouts((prev) => [workout, ...prev.filter((w) => w.id !== workout.id)]);
-    setActiveWorkout(workout);
+    setSelectedWorkoutId(workout.id);
     if (startImmediately) {
       setActiveTab('cockpit');
     }
@@ -933,6 +985,8 @@ export default function App() {
                   profile={profile}
                   activeWorkout={activeWorkout}
                   workouts={allAvailableWorkouts}
+                  isTodayRestDay={isTodayRestDay}
+                  todayKey={todayKey}
                   mapboxToken={integrations.mapboxToken}
                   trainerLabel={trainerLabel}
                   trainerConnected={trainerConnected}
@@ -940,7 +994,7 @@ export default function App() {
                     setTrainerLabel(label);
                     setTrainerConnected(connected);
                   }}
-                  onSelectWorkout={setActiveWorkout}
+                  onSelectWorkout={(w) => setSelectedWorkoutId(w.id)}
                   onSaveActivity={handleSaveActivity}
                   onUpdateFtp={(newFtp) =>
                     handleProfileUpdate({

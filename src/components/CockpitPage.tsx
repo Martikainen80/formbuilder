@@ -119,6 +119,8 @@ interface CockpitPageProps {
   profile: RiderProfile;
   activeWorkout: StructuredWorkout;
   workouts: StructuredWorkout[];
+  isTodayRestDay?: boolean;
+  todayKey?: string;
   mapboxToken: string;
   trainerLabel: string;
   trainerConnected: boolean;
@@ -209,6 +211,8 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   profile,
   activeWorkout,
   workouts,
+  isTodayRestDay = false,
+  todayKey,
   mapboxToken,
   trainerLabel,
   trainerConnected,
@@ -1147,11 +1151,24 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
                   if (found) onSelectWorkout(found);
                 }}
               >
-                {workouts.map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.title} ({w.durationMin}m)
-                  </option>
-                ))}
+                {workouts.map((w) => {
+                  const prefix =
+                    w.id === 'wo-free-ride-z2'
+                      ? 'Frei · '
+                      : w.id === 'wo-ftp-ramp-test'
+                      ? 'Test · '
+                      : w.scheduledDay && todayKey && w.scheduledDay === todayKey
+                      ? `Heute (${w.scheduledDay}) · `
+                      : w.scheduledDay
+                      ? `${w.scheduledDay} · `
+                      : '';
+                  return (
+                    <option key={w.id} value={w.id}>
+                      {prefix}
+                      {w.title} ({w.durationMin}m)
+                    </option>
+                  );
+                })}
               </select>
             ) : (
               <>
@@ -1194,6 +1211,37 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       )}
 
       {statusMessage && <div className="notice-banner">{statusMessage}</div>}
+
+      {!focusMode && isTodayRestDay && mode === 'erg' && telemetry.elapsedSec === 0 && activeWorkout.id !== 'wo-free-ride-z2' && (
+        <div
+          className="notice-banner"
+          style={{
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 8,
+            fontSize: 12.5,
+          }}
+        >
+          <span>
+            <strong>Heute ({todayKey}) ist Ruhetag im Plan</strong> — dein nächstes geplantes Training (
+            {activeWorkout.scheduledDay ? `${activeWorkout.scheduledDay} · ` : ''}
+            {activeWorkout.title}) ist vorausgewählt.
+          </span>
+          {workouts.some((w) => w.id === 'wo-free-ride-z2') && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                const freeRide = workouts.find((w) => w.id === 'wo-free-ride-z2');
+                if (freeRide) onSelectWorkout(freeRide);
+              }}
+            >
+              Stattdessen Freies Fahren wählen
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Primary Live Telemetry (4 Large High-Contrast Tiles) */}
       <section className="telemetry-grid" aria-label="Live-Telemetrie">
@@ -1277,7 +1325,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
             <span>
               {mode === 'erg'
                 ? telemetry.cadenceRpm === 0
-                  ? `${telemetry.speedKmh.toFixed(1)} km/h`
+                  ? 'Bereit zum Antreten'
                   : telemetry.cadenceRpm < (currentInterval?.cadenceTarget ?? 90) - 6
                   ? '↑ Etwas schneller treten'
                   : telemetry.cadenceRpm > (currentInterval?.cadenceTarget ?? 90) + 6
