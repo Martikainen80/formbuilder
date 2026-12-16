@@ -39,6 +39,7 @@ import {
   getKarvonenHrZones,
   getKarvonenZoneForBpm,
 } from '../services/fitness/physiologyEngine';
+import { calculateRealisticSpeedKmh } from '../services/fitness/cyclingPhysics';
 import {
   buildStravaTcx,
   downloadTcxFile,
@@ -342,9 +343,11 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         let hr = prev.heartRateBpm;
         let grade = prev.currentGradePct;
 
+        let currentAltitudeM = 500;
         if (mode === 'sim') {
-          const rp = getRoutePointAtDistance(selectedRoute.points, prev.distanceKm);
-          grade = rp.gradePct;
+          const currentRp = getRoutePointAtDistance(selectedRoute.points, prev.distanceKm);
+          grade = currentRp.gradePct;
+          currentAltitudeM = currentRp.eleM;
         }
 
         if (isSimulator) {
@@ -368,10 +371,14 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
           hr = Math.round(prev.heartRateBpm * 0.92 + targetHr * 0.08);
         }
 
-        // Physics speed estimate from power + actual route grade
-        const slopeFactor = mode === 'sim' ? Math.max(0.28, 1 - grade * 0.062) : 1;
-        const speedKmh =
-          power > 15 ? Number(Math.max(7, Math.min(54, Math.cbrt(power) * 5.2 * slopeFactor)).toFixed(1)) : 0;
+        // Realistic road-cycling physics (Martin et al. / Zwift-equivalent model)
+        const speedKmh = calculateRealisticSpeedKmh({
+          powerWatts: power,
+          gradePct: mode === 'sim' ? grade : 0,
+          riderWeightKg: profile.weightKg,
+          riderHeightCm: profile.heightCm,
+          altitudeM: currentAltitudeM,
+        });
         const deltaKm = speedKmh / 3600;
         const nextDistKm = Number((prev.distanceKm + deltaKm).toFixed(3));
         const deltaEleM = mode === 'sim' && grade > 0 ? deltaKm * 1000 * (grade / 100) : 0;

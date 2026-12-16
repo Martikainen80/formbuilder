@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Activity, ArrowDownRight, ArrowRight, ArrowUpRight, HeartPulse, Share2, Sparkles, Zap } from 'lucide-react';
+import { Activity, ArrowDownRight, ArrowRight, ArrowUpRight, HeartPulse, Mountain, Route, Share2, Sparkles, Zap } from 'lucide-react';
 import { evaluateFitnessProfile, getKarvonenHrZones } from '../services/fitness/physiologyEngine';
 import type { FormSummary, PmcPoint, RideActivity, RiderProfile, WhoopDayMetric } from '../types/cycling';
 import { FitnessProfileCard } from './FitnessProfileCard';
@@ -276,6 +276,58 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
   const totalHours = (activities.reduce((s, a) => s + a.durationMin, 0) / 60).toFixed(1);
   const totalTss = activities.reduce((s, a) => s + a.tss, 0);
 
+  // Kilometer & Höhenmeter tracker (Diese Woche / Dieser Monat / Dieses Jahr)
+  const volumeTotals = useMemo(() => {
+    const now = new Date();
+    const startOfYear = new Date(now.getFullYear(), 0, 1).getTime();
+    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+    const dayOfWeek = now.getDay() === 0 ? 6 : now.getDay() - 1; // Mon = 0
+    const startOfWeekDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - dayOfWeek);
+    const startOfWeek = startOfWeekDate.getTime();
+
+    const makeBucket = () => ({ km: 0, elevM: 0, min: 0, count: 0 });
+    const week = makeBucket();
+    const month = makeBucket();
+    const year = makeBucket();
+
+    const parseMs = (a: RideActivity) => {
+      if (a.isoDate) {
+        const ms = Date.parse(`${a.isoDate}T12:00:00`);
+        if (!Number.isNaN(ms)) return ms;
+      }
+      const p = a.date.split('.');
+      if (p.length === 3) {
+        const ms = Date.parse(`${p[2]}-${p[1]}-${p[0]}T12:00:00`);
+        if (!Number.isNaN(ms)) return ms;
+      }
+      return 0;
+    };
+
+    activities.forEach((a) => {
+      const ms = parseMs(a);
+      if (ms >= startOfYear) {
+        year.km += a.distanceKm;
+        year.elevM += a.elevationM;
+        year.min += a.durationMin;
+        year.count += 1;
+      }
+      if (ms >= startOfMonth) {
+        month.km += a.distanceKm;
+        month.elevM += a.elevationM;
+        month.min += a.durationMin;
+        month.count += 1;
+      }
+      if (ms >= startOfWeek) {
+        week.km += a.distanceKm;
+        week.elevM += a.elevationM;
+        week.min += a.durationMin;
+        week.count += 1;
+      }
+    });
+
+    return { week, month, year };
+  }, [activities]);
+
   return (
     <>
       <header className="page-header">
@@ -412,6 +464,64 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
               {progress.avgRecovery} %
             </div>
           </div>
+        </div>
+      </section>
+
+      {/* 1B. KILOMETER- & HÖHENMETER-BILANZ (WOCHE / MONAT / JAHR) */}
+      <section className="surface-card">
+        <div className="card-header" style={{ flexWrap: 'wrap', gap: 8 }}>
+          <div>
+            <span className="card-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <Route size={15} color="#38bdf8" />
+              Kilometer- & Höhenmeter-Bilanz
+            </span>
+            <div className="card-meta">
+              Realistische Strassenphysik ({profile.weightKg} kg + 8 kg Velo, Grösse {profile.heightCm} cm) · inkl. aller FormBuilder-Fahrten
+            </div>
+          </div>
+        </div>
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(195px, 1fr))',
+            gap: 12,
+          }}
+        >
+          {(
+            [
+              { label: 'Diese Woche', data: volumeTotals.week, accent: '#38bdf8' },
+              { label: 'Dieser Monat', data: volumeTotals.month, accent: '#a78bfa' },
+              { label: `Jahr ${new Date().getFullYear()}`, data: volumeTotals.year, accent: '#4ade80' },
+            ] as const
+          ).map((bucket) => (
+            <div
+              key={bucket.label}
+              style={{
+                padding: '12px 14px',
+                borderRadius: 12,
+                background: 'rgba(255,255,255,0.03)',
+                border: '1px solid var(--border-subtle)',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, color: 'var(--text-tertiary)' }}>
+                <span>{bucket.label}</span>
+                <span className="mono">{bucket.data.count} {bucket.data.count === 1 ? 'Einheit' : 'Einheiten'}</span>
+              </div>
+              <div className="mono" style={{ fontSize: 24, fontWeight: 700, marginTop: 6, color: bucket.accent }}>
+                {bucket.data.km.toFixed(1)}
+                <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-tertiary)', marginLeft: 4 }}>km</span>
+              </div>
+              <div style={{ display: 'flex', gap: 12, marginTop: 6, fontSize: 12, color: 'var(--text-secondary)' }}>
+                <span className="mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <Mountain size={12} color="#fbbf24" />
+                  {Math.round(bucket.data.elevM)} hm
+                </span>
+                <span className="mono">
+                  {(bucket.data.min / 60).toFixed(1)} h
+                </span>
+              </div>
+            </div>
+          ))}
         </div>
       </section>
 
