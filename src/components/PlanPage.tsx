@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Clock,
   Flag,
+  Info,
   Mountain,
   Palmtree,
   Play,
@@ -20,6 +21,9 @@ import { evaluateFitnessProfile } from '../services/fitness/physiologyEngine';
 import {
   AVAILABILITY_PRESETS,
   buildSpontaneousExtendedWorkout,
+  formatMinutesLabel,
+  getWorkoutScienceBrief,
+  MINUTE_OPTIONS_5M,
   WEEKDAYS,
 } from '../services/fitness/planGenerator';
 import type {
@@ -68,8 +72,6 @@ interface PlanPageProps {
   onNavigate: (tab: NavTab) => void;
 }
 
-const MINUTE_OPTIONS = [0, 30, 45, 60, 75, 90, 120, 150, 180];
-
 export const PlanPage: React.FC<PlanPageProps> = ({
   profile,
   seasonPlan,
@@ -107,6 +109,7 @@ export const PlanPage: React.FC<PlanPageProps> = ({
 
   const [editingScope, setEditingScope] = useState<'default' | number>('default');
   const [expandedWeek, setExpandedWeek] = useState<number>(0);
+  const [openScienceId, setOpenScienceId] = useState<string | null>(null);
 
   const activeAvail: WeeklyAvailability =
     editingScope === 'default'
@@ -648,9 +651,9 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                   value={mins}
                   onChange={(e) => handleDayMinutesChange(day, Number(e.target.value))}
                 >
-                  {MINUTE_OPTIONS.map((m) => (
+                  {MINUTE_OPTIONS_5M.map((m) => (
                     <option key={m} value={m}>
-                      {m === 0 ? 'Ruhe' : m >= 120 ? `${m / 60}h` : `${m}m`}
+                      {formatMinutesLabel(m)}
                     </option>
                   ))}
                 </select>
@@ -793,65 +796,107 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                       </div>
                     ) : (
                       <div className="list-stack" style={{ marginTop: 12 }}>
-                        {week.workouts.map((wo) => (
-                          <div
-                            key={wo.id}
-                            style={{
-                              padding: 12,
-                              borderRadius: 10,
-                              background: 'var(--bg-surface)',
-                              border: '1px solid var(--border-subtle)',
-                            }}
-                          >
+                        {week.workouts.map((wo) => {
+                          const sciOpen = openScienceId === wo.id;
+                          const sci = sciOpen ? getWorkoutScienceBrief(wo) : null;
+                          return (
                             <div
+                              key={wo.id}
                               style={{
-                                display: 'flex',
-                                justifyContent: 'space-between',
-                                alignItems: 'center',
-                                gap: 10,
-                                flexWrap: 'wrap',
-                                marginBottom: 6,
+                                padding: 12,
+                                borderRadius: 10,
+                                background: 'var(--bg-surface)',
+                                border: '1px solid var(--border-subtle)',
                               }}
                             >
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                                <span className="tag tag-blue mono" style={{ fontSize: 11 }}>
-                                  {wo.scheduledDay}
-                                </span>
-                                <strong style={{ fontSize: 13.5 }}>{wo.title}</strong>
-                                <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
-                                  {wo.durationMin} min · {wo.tss} TSS
-                                </span>
-                              </div>
+                              <div
+                                style={{
+                                  display: 'flex',
+                                  justifyContent: 'space-between',
+                                  alignItems: 'center',
+                                  gap: 10,
+                                  flexWrap: 'wrap',
+                                  marginBottom: 6,
+                                }}
+                              >
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                  <span className="tag tag-blue mono" style={{ fontSize: 11 }}>
+                                    {wo.scheduledDay}
+                                  </span>
+                                  <strong style={{ fontSize: 13.5 }}>{wo.title}</strong>
+                                  <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
+                                    {wo.durationMin} min · {wo.tss} TSS
+                                  </span>
+                                </div>
 
-                              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                                {wo.durationMin < 110 && !wo.id.includes('-ftp') && (
+                                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                                   <button
                                     type="button"
                                     className="btn btn-ghost btn-sm"
-                                    onClick={() => onStartWorkout(buildSpontaneousExtendedWorkout(wo, 120))}
-                                    title="Spontan auf 2 Stunden Z2 verlängern"
+                                    onClick={() => setOpenScienceId(sciOpen ? null : wo.id)}
+                                    title="Sportwissenschaftlicher Detail-Beschrieb"
                                   >
-                                    +120m
+                                    <Info size={13} color="#38bdf8" />
+                                    {sciOpen ? 'Schliessen' : 'Warum?'}
                                   </button>
-                                )}
-                                <button
-                                  type="button"
-                                  className="btn btn-accent btn-sm"
-                                  onClick={() => onStartWorkout(wo)}
-                                >
-                                  <Play size={12} />
-                                  Starten
-                                </button>
+                                  {wo.durationMin < 110 && !wo.id.includes('-ftp') && (
+                                    <button
+                                      type="button"
+                                      className="btn btn-ghost btn-sm"
+                                      onClick={() => onStartWorkout(buildSpontaneousExtendedWorkout(wo, 120))}
+                                      title="Spontan auf 2 Stunden Z2 verlängern"
+                                    >
+                                      +120m
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="btn btn-accent btn-sm"
+                                    onClick={() => onStartWorkout(wo)}
+                                  >
+                                    <Play size={12} />
+                                    Starten
+                                  </button>
+                                </div>
                               </div>
-                            </div>
 
-                            <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginBottom: 8 }}>
-                              {wo.subtitle}
-                            </div>
+                              <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginBottom: 8 }}>
+                                {wo.subtitle}
+                              </div>
 
-                            <WorkoutBars intervals={wo.intervals} height={46} />
-                          </div>
-                        ))}
+                              <WorkoutBars intervals={wo.intervals} height={46} />
+
+                              {sci && (
+                                <div
+                                  style={{
+                                    marginTop: 10,
+                                    padding: 11,
+                                    borderRadius: 9,
+                                    background: 'rgba(56, 189, 248, 0.07)',
+                                    border: '1px solid rgba(56, 189, 248, 0.22)',
+                                    fontSize: 12,
+                                    lineHeight: 1.5,
+                                    display: 'grid',
+                                    gap: 5,
+                                  }}
+                                >
+                                  <div>
+                                    <strong style={{ color: '#38bdf8' }}>Trainingslehre:</strong> {sci.principle}
+                                  </div>
+                                  <div>
+                                    <strong>Was es bringt:</strong> {sci.physiologicalBenefit}
+                                  </div>
+                                  <div>
+                                    <strong>Warum eingeplant:</strong> {sci.whyScheduled}
+                                  </div>
+                                  <div>
+                                    <strong>Ausführungs-Tipp:</strong> {sci.executionCue}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </div>

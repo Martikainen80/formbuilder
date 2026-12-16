@@ -139,6 +139,7 @@ export default function App() {
     stripDemoActivities(loadSaved('fb_activities', INITIAL_ACTIVITIES))
   );
   const [coachMessages, setCoachMessages] = useState<CoachMessage[]>(INITIAL_COACH_MESSAGES);
+  const [coachDraft, setCoachDraft] = useState<string | null>(null);
   const [coachMemory, setCoachMemory] = useState<CoachMemoryNote[]>(() =>
     loadSaved<CoachMemoryNote[]>('fb_coach_memory', [])
   );
@@ -837,6 +838,10 @@ export default function App() {
               onDismissRebalance={() => setRebalanceSuggestion(null)}
               onStartWorkout={handleStartWorkout}
               onNavigate={setActiveTab}
+              onOpenCoachWithPrompt={(draft) => {
+                setCoachDraft(draft);
+                setActiveTab('coach');
+              }}
             />
           )}
 
@@ -878,6 +883,8 @@ export default function App() {
               whoopHistory={whoopHistory}
               activities={mergedActivities}
               messages={coachMessages}
+              initialDraft={coachDraft}
+              onClearInitialDraft={() => setCoachDraft(null)}
               onAddMessage={(msg) => setCoachMessages((prev) => [...prev, msg])}
               onApplyWorkout={handleApplyCoachWorkout}
               onExecuteCoachActions={handleExecuteCoachActions}

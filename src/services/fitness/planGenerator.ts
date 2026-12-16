@@ -12,6 +12,209 @@ import type {
 
 export const WEEKDAYS: WeekdayKey[] = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
 
+/** 5-minute precision options: 0 (Ruhe), then 25, 30, 35 ... 240 min */
+export const MINUTE_OPTIONS_5M: number[] = [
+  0,
+  ...Array.from({ length: (240 - 25) / 5 + 1 }, (_, i) => 25 + i * 5),
+];
+
+export function formatMinutesLabel(mins: number): string {
+  if (mins <= 0) return 'Ruhe';
+  if (mins < 60) return `${mins}m`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m === 0 ? `${h}h` : `${h}h ${String(m).padStart(2, '0')}m`;
+}
+
+export interface WorkoutScienceBrief {
+  principle: string;
+  physiologicalBenefit: string;
+  whyScheduled: string;
+  executionCue: string;
+}
+
+/**
+ * Returns a concise, modern sports-science explanation (Norwegian / Polarized / Coggan / San Millán)
+ * explaining what a workout does physiologically and why it is placed in the plan.
+ */
+export function getWorkoutScienceBrief(workout: StructuredWorkout): WorkoutScienceBrief {
+  const t = workout.title.toLowerCase();
+
+  if (t.includes('ramp-test') || t.includes('ftp')) {
+    return {
+      principle: 'Leistungsdiagnostik (75 % Peak 1-Min-Protokoll)',
+      physiologicalBenefit:
+        'Ermittelt deine funktionelle Schwellenleistung (FTP) präzise ohne die hohe Ermüdung eines klassischen 20-Min-All-Out-Tests.',
+      whyScheduled:
+        'Direkt nach einer Entlastungswoche eingeplant, wenn deine Beine frisch sind — damit alle Trainingszonen der nächsten 4–5 Wochen exakt stimmen.',
+      executionCue: 'Gleichmässig bei 90–95 rpm treten und bis zur echten Ausbelastung durchziehen.',
+    };
+  }
+
+  if (t.includes('rønnestad') || t.includes('30/15')) {
+    return {
+      principle: 'Norwegische Methode (Bent Rønnestad, Universität Lillehammer)',
+      physiologicalBenefit:
+        'Maximiert die Zeit über 90 % deiner maximalen Sauerstoffaufnahme (VO2max) und steigert Schlagvolumen des Herzens sowie FTP deutlich stärker als klassische Dauerintervalle.',
+      whyScheduled:
+        'Hochwertige Schlüssel-Einheit (Key-Session) im 80/20-Konzept: sehr hoher Anpassungsreiz bei kontrollierter muskulärer Ermüdung dank 15s-Float-Pausen.',
+      executionCue: 'Die 30s kontrolliert hart (95–100 rpm) fahren, in den 15s-Pausen locker weiterkurbeln statt komplett abzubrechen.',
+    };
+  }
+
+  if (t.includes('seiler')) {
+    return {
+      principle: 'Norwegische Polarized-Methode (Prof. Stephen Seiler)',
+      physiologicalBenefit:
+        'Studien zeigen: 4 × 8 min knapp über der Schwelle (~102 % FTP) liefern das beste Verhältnis aus VO2max-/Schwellen-Zuwachs und Erholungsbedarf.',
+      whyScheduled:
+        'Zentrale Qualitäts-Einheit deiner Woche — hebt sowohl deine aerobe Decke (VO2max) als auch deine Dauerleistung am Berg.',
+      executionCue: 'Nicht zu hart starten! Alle 4 Blöcke gleichmässig durchziehen, Puls darf erst im letzten Block ans Maximum gehen.',
+    };
+  }
+
+  if (t.includes('hard-start')) {
+    return {
+      principle: 'Norwegische VO2-Kinetik (Rapid O2 Uptake)',
+      physiologicalBenefit:
+        'Die ersten 30 Sekunden bei 125 % beschleunigen die Sauerstoffaufnahme sofort, sodass du in den restlichen 3:30 Minuten fast doppelt so lange im echten VO2max-Bereich fährst.',
+      whyScheduled:
+        'Gezielter Abwechslungsreiz für deine maximale Sauerstoffaufnahme, der dein Herz-Kreislauf-System auf das nächste Niveau hebt.',
+      executionCue: '30s sauber beschleunigen, danach sofort auf 104 % FTP einpendeln und tief, rhythmisch atmen.',
+    };
+  }
+
+  if (t.includes('pyramide')) {
+    return {
+      principle: 'Variable VO2max-Periodisierung',
+      physiologicalBenefit:
+        'Trainiert sowohl die schnelle Sauerstoff-Aktivierung (2–3 Min) als auch die mentale & kardiovaskuläre Ausdauer am Limit (4 Min).',
+      whyScheduled:
+        'Bringt spielerische Abwechslung in deine harte Wochen-Einheit und hält den Kopf mental frisch.',
+      executionCue: 'Die kurzen Stufen spritzig fahren, beim 4-Minuten-Gipfel sauber pacen.',
+    };
+  }
+
+  if (t.includes('norwegische schwelle') || t.includes('sub-threshold')) {
+    return {
+      principle: 'Norwegische Sub-Threshold-Kontrolle (LT2-Steuerung à la Ingebrigtsen / Bu)',
+      physiologicalBenefit:
+        'Erhöht deine Laktatschwelle (FTP) und Laktat-Clearance maximal — ohne dass du übersäuerst oder 3 Tage Regeneration brauchst.',
+      whyScheduled:
+        'Maximales Qualitätsvolumen knapp unter der Schwelle (95 % FTP) mit kurzen 90s-Pausen: ideal, um konstant Woche für Woche draufzupacken.',
+      executionCue: 'Strikt diszipliniert bei 95 % bleiben — es soll sich kontrolliert anstrengend anfühlen, nie wie ein All-Out-Sprint.',
+    };
+  }
+
+  if (t.includes('over-under')) {
+    return {
+      principle: 'Laktat-Shuttle-Training (Over-Unders)',
+      physiologicalBenefit:
+        'In den Over-Phasen (103 %) entsteht gezielt Laktat, das dein Körper in den Under-Phasen (92 %) unter voller Belastung wieder als Treibstoff abbauen lernt.',
+      whyScheduled:
+        'Perfekte Vorbereitung auf steile Rampen, Tempowechsel am Alpenpass und Gruppenfahrten.',
+      executionCue: 'Bei den Under-Blöcken nicht komplett rausnehmen — genau unter Druck lernt der Muskel den Laktat-Abbau!',
+    };
+  }
+
+  if (t.includes('alpenpass-rampe') || t.includes('pass-rampe')) {
+    return {
+      principle: 'Progressive Belastungs-Steigerung (Negative Split)',
+      physiologicalBenefit:
+        'Trainiert deine Ermüdungsresistenz (Fatigue Resistance): Auch nach 15–20 Minuten Vorbelastung noch sauber an der Schwelle drücken können.',
+      whyScheduled:
+        'Simuliert exakt das Pacing eines langen Schweizer Alpenpasses bis zur Passhöhe.',
+      executionCue: 'Unten geduldig bei 82 % bleiben, damit du oben bei 100 % sauber durchziehen kannst.',
+    };
+  }
+
+  if (t.includes('wiegetritt') || t.includes('kraftausdauer')) {
+    return {
+      principle: 'Spezifische Berg-Kraftausdauer (Low-Cadence Torque)',
+      physiologicalBenefit:
+        'Rekrutiert gezielt mehr Muskelfasern bei höherem Drehmoment und schult den effizienten Wechsel zwischen Sitzen und Wiegetritt am steilen Anstieg.',
+      whyScheduled:
+        'Stärkt deine bergspezifische Muskulatur für lange Pässe mit 7–10 % Steigung.',
+      executionCue: 'Ruhiger Oberkörper, runder Zug über den Totpunkt, Knie gerade führen (70–76 rpm).',
+    };
+  }
+
+  if (t.includes('crisscross') || t.includes('tempo-zu-schwelle') || workout.category === 'Sweet Spot') {
+    return {
+      principle: 'Sweet-Spot- & Schwellen-Ökonomie (88–94 % FTP)',
+      physiologicalBenefit:
+        'Baut in kompakter Zeit enorm viel aerobe Kapazität, Muskel-Ausdauer und Glykogen-Speicher auf — bei moderatem Erschöpfungsgrad.',
+      whyScheduled:
+        'Zeit-effiziente Schlüssel-Einheit für deinen FTP- und Ausdaueraufbau unter der Woche.',
+      executionCue: 'Konstanten Druck bei 88–92 rpm halten, Schultern und Hände locker lassen.',
+    };
+  }
+
+  if (t.includes('15s sprints')) {
+    return {
+      principle: 'Polarized Z2 + Neuromuskuläre Aktivierung',
+      physiologicalBenefit:
+        'Die Z2-Basis vermehrt deine Mitochondrien und den Fettstoffwechsel (San Millán), während die ultrakurzen 15s-Sprints schnelle Muskelfasern wecken — ganz ohne Laktat-Stau.',
+      whyScheduled:
+        'Teil deiner 80-%-Grundlage: hält deine Beine spritzig und macht Indoor-Z2 spürbar abwechslungsreicher.',
+      executionCue: 'Zwischen den Sprints strikt locker im Z2-Puls bleiben; die 15s sauber und rund beschleunigen.',
+    };
+  }
+
+  if (t.includes('kadenz-drills')) {
+    return {
+      principle: 'Aerobe Z2 + Neuromuskuläre Tritt-Ökonomie',
+      physiologicalBenefit:
+        'Verbessert den runden Tritt und senkt den Sauerstoffverbrauch bei gleicher Wattzahl, während dein Herz-Kreislauf-System entspannt im Fettstoffwechsel arbeitet.',
+      whyScheduled:
+        'Lockerer Ausdauertag im 80/20-Verhältnis: baut Fundament auf, ohne dich für die nächste harte Einheit zu ermüden.',
+      executionCue: 'Bei 96 rpm ruhig im Sattel sitzen (kein Hüpfen), bei 80 rpm gleichmässig rund drücken.',
+    };
+  }
+
+  if (t.includes('wellen')) {
+    return {
+      principle: 'Moduliertes Z2-Ausdauertraining (Mitochondrien-Fokus)',
+      physiologicalBenefit:
+        'Sanfte Wellen zwischen 63 % und 73 % FTP halten die Muskelspannung abwechslungsreich und trainieren dein aerobes System sehr effektiv unterhalb von LT1.',
+      whyScheduled:
+        'Baut dein aerobes Fundament aus, ohne Stresshormone hochzutreiben — optimal zwischen zwei harten Tagen.',
+      executionCue: 'Atmung bleibt durchgehend ruhig (Nasenatmung / Gesprächs-Tempo), HF-Guard beachten.',
+    };
+  }
+
+  if (t.includes('opener') || t.includes('taper')) {
+    return {
+      principle: 'Wettkampf-Tapering (Frische-Peak)',
+      physiologicalBenefit:
+        'Baut Rest-Ermüdung ab, füllt Glykogenspeicher voll auf und hält gleichzeitig die neuromuskuläre Spannung über kurze 105-%-Antritte hoch.',
+      whyScheduled:
+        'In deiner Taper-Woche vor dem Highlight: Volumen runter, Spritzigkeit rauf für maximale Leistung am Event-Tag.',
+      executionCue: 'Kurz und knackig antreten, danach wirklich locker rollen — nicht ausbelasten!',
+    };
+  }
+
+  if (workout.category === 'Recovery') {
+    return {
+      principle: 'Aktive Regeneration (Z1 Durchblutung)',
+      physiologicalBenefit:
+        'Fördert die Durchblutung der Muskulatur, beschleunigt den Abbau von Stoffwechselresten und aktiviert den Parasympathikus (HRV steigt).',
+      whyScheduled:
+        'Gezielte Entlastung, damit dein Körper die harten Reize in echte Leistungssteigerung (Superkompensation) umwandelt.',
+      executionCue: 'Wirklich spielend leicht treten (88–94 rpm) — wenn es anstrengend wird, ist es zu hart!',
+    };
+  }
+
+  return {
+    principle: 'Norwegische 80/20 Grundlage (San Millán / Seiler Z2)',
+    physiologicalBenefit:
+      'Steigert Mitochondrien-Dichte, Fettverbrennung und Kapillarisierung — die unverzichtbare Basis für höhere FTP und mehr Watt pro Herzschlag.',
+    whyScheduled:
+      '80 % deiner Trainingszeit gehören in diesen aeroben Bereich, damit du bei den harten Key-Sessions wirklich frisch bist.',
+    executionCue: 'Ruhiges Grundlagentempo halten, Smart Z2 HF-Guard aktiv lassen.',
+  };
+}
+
 export const DEFAULT_WEEKLY_AVAILABILITY: WeeklyAvailability = {
   Mo: 0,
   Di: 60,

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Activity,
   ArrowRight,
@@ -6,6 +6,7 @@ import {
   Flag,
   Flame,
   HeartPulse,
+  Info,
   Play,
   Sparkles,
   TrendingDown,
@@ -22,7 +23,10 @@ import type {
   StructuredWorkout,
   WhoopDayMetric,
 } from '../types/cycling';
-import { buildSpontaneousExtendedWorkout } from '../services/fitness/planGenerator';
+import {
+  buildSpontaneousExtendedWorkout,
+  getWorkoutScienceBrief,
+} from '../services/fitness/planGenerator';
 import { WorkoutBars } from './WorkoutBars';
 
 interface OverviewPageProps {
@@ -37,6 +41,7 @@ interface OverviewPageProps {
   onDismissRebalance?: () => void;
   onStartWorkout: (workout: StructuredWorkout) => void;
   onNavigate: (tab: NavTab) => void;
+  onOpenCoachWithPrompt?: (draft: string) => void;
 }
 
 export const OverviewPage: React.FC<OverviewPageProps> = ({
@@ -51,7 +56,9 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   onDismissRebalance,
   onStartWorkout,
   onNavigate,
+  onOpenCoachWithPrompt,
 }) => {
+  const [showScienceInfo, setShowScienceInfo] = useState(false);
   const hasWhoopData = whoopHistory.length > 0;
   const latestWhoop = whoopHistory[whoopHistory.length - 1] ?? {
     date: '–',
@@ -319,13 +326,27 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
 
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                   <button
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setShowScienceInfo((v) => !v)}
+                  >
+                    <Info size={14} color="#38bdf8" />
+                    {showScienceInfo ? 'Details ausblenden' : 'Warum dieses Training?'}
+                  </button>
+                  <button
                     className="btn btn-secondary btn-sm"
                     onClick={() => onStartWorkout(buildSpontaneousExtendedWorkout(scheduledToday, 120))}
                   >
                     Spontan 120 min
                   </button>
-                  <button className="btn btn-secondary btn-sm" onClick={() => onNavigate('coach')}>
-                    Mit Gemini anpassen
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      const draft = `Heute (${todayKey}) steht «${scheduledToday.title}» (${scheduledToday.durationMin} min) auf dem Plan. Passt das zu meiner heutigen Form oder sollen wir es anpassen?`;
+                      if (onOpenCoachWithPrompt) onOpenCoachWithPrompt(draft);
+                      else onNavigate('coach');
+                    }}
+                  >
+                    Mit Coach besprechen
                   </button>
                   <button className="btn btn-accent btn-sm" onClick={() => onStartWorkout(scheduledToday)}>
                     <Play size={14} />
@@ -333,6 +354,38 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                   </button>
                 </div>
               </div>
+
+              {showScienceInfo && (() => {
+                const sci = getWorkoutScienceBrief(scheduledToday);
+                return (
+                  <div
+                    style={{
+                      marginTop: 12,
+                      padding: 12,
+                      borderRadius: 10,
+                      background: 'rgba(56, 189, 248, 0.07)',
+                      border: '1px solid rgba(56, 189, 248, 0.22)',
+                      fontSize: 12.5,
+                      lineHeight: 1.5,
+                      display: 'grid',
+                      gap: 6,
+                    }}
+                  >
+                    <div>
+                      <strong style={{ color: '#38bdf8' }}>Trainingslehre:</strong> {sci.principle}
+                    </div>
+                    <div>
+                      <strong>Was es bringt:</strong> {sci.physiologicalBenefit}
+                    </div>
+                    <div>
+                      <strong>Warum eingeplant:</strong> {sci.whyScheduled}
+                    </div>
+                    <div>
+                      <strong>Tipp für die Ausführung:</strong> {sci.executionCue}
+                    </div>
+                  </div>
+                );
+              })()}
             </>
           ) : (
             <>
@@ -380,10 +433,59 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                       {nextScheduledWorkout.durationMin} min · {nextScheduledWorkout.tss} TSS
                     </span>
                   </div>
-                  <div style={{ fontWeight: 600, fontSize: 14.5, marginBottom: 8 }}>
-                    {nextScheduledWorkout.title}
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 8,
+                      flexWrap: 'wrap',
+                      marginBottom: 8,
+                    }}
+                  >
+                    <div style={{ fontWeight: 600, fontSize: 14.5 }}>{nextScheduledWorkout.title}</div>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => setShowScienceInfo((v) => !v)}
+                    >
+                      <Info size={13} color="#38bdf8" />
+                      {showScienceInfo ? 'Details schliessen' : 'Was bringt das?'}
+                    </button>
                   </div>
                   <WorkoutBars intervals={nextScheduledWorkout.intervals} height={54} />
+
+                  {showScienceInfo && (() => {
+                    const sci = getWorkoutScienceBrief(nextScheduledWorkout);
+                    return (
+                      <div
+                        style={{
+                          marginTop: 10,
+                          padding: 11,
+                          borderRadius: 9,
+                          background: 'rgba(56, 189, 248, 0.07)',
+                          border: '1px solid rgba(56, 189, 248, 0.22)',
+                          fontSize: 12,
+                          lineHeight: 1.5,
+                          display: 'grid',
+                          gap: 5,
+                        }}
+                      >
+                        <div>
+                          <strong style={{ color: '#38bdf8' }}>Trainingslehre:</strong> {sci.principle}
+                        </div>
+                        <div>
+                          <strong>Was es bringt:</strong> {sci.physiologicalBenefit}
+                        </div>
+                        <div>
+                          <strong>Warum eingeplant:</strong> {sci.whyScheduled}
+                        </div>
+                        <div>
+                          <strong>Tipp:</strong> {sci.executionCue}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
 
@@ -391,8 +493,17 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                 <button className="btn btn-secondary btn-sm" onClick={() => onNavigate('plan')}>
                   Wochenplan öffnen
                 </button>
-                <button className="btn btn-secondary btn-sm" onClick={() => onNavigate('coach')}>
-                  Mit Gemini umplanen
+                <button
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => {
+                    const draft = nextScheduledWorkout
+                      ? `Heute (${todayKey}) ist Ruhetag und als nächstes steht «${nextScheduledWorkout.title}» (${nextScheduledWorkout.scheduledDay}) an. Kannst du mir sagen, was mir das bringt — oder sollen wir die Woche umplanen?`
+                      : `Heute (${todayKey}) ist Ruhetag. Wie sieht dein Plan für meine restliche Woche aus?`;
+                    if (onOpenCoachWithPrompt) onOpenCoachWithPrompt(draft);
+                    else onNavigate('coach');
+                  }}
+                >
+                  Mit Coach besprechen / umplanen
                 </button>
                 {nextScheduledWorkout && (
                   <button

@@ -20,7 +20,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { askGeminiCoach, type CoachActionPayload } from '../services/coach/geminiService';
-import { WEEKDAYS } from '../services/fitness/planGenerator';
+import { formatMinutesLabel, MINUTE_OPTIONS_5M, WEEKDAYS } from '../services/fitness/planGenerator';
 import { PHASE_META, SEASON_FOCUS_META } from '../services/fitness/pmcEngine';
 import {
   isSpeechRecognitionSupported,
@@ -59,6 +59,8 @@ interface CoachPageProps {
   whoopHistory: WhoopDayMetric[];
   activities: RideActivity[];
   messages: CoachMessage[];
+  initialDraft?: string | null;
+  onClearInitialDraft?: () => void;
   onAddMessage: (msg: CoachMessage) => void;
   onApplyWorkout: (workout: StructuredWorkout, startImmediately?: boolean) => void;
   onExecuteCoachActions: (actions: CoachActionPayload[]) => CoachActionSummary[];
@@ -95,6 +97,8 @@ export const CoachPage: React.FC<CoachPageProps> = ({
   whoopHistory,
   activities,
   messages,
+  initialDraft,
+  onClearInitialDraft,
   onAddMessage,
   onApplyWorkout,
   onExecuteCoachActions,
@@ -102,7 +106,7 @@ export const CoachPage: React.FC<CoachPageProps> = ({
   onAddMemoryNote,
   onDeleteMemoryNote,
 }) => {
-  const [input, setInput] = useState('');
+  const [input, setInput] = useState(initialDraft ?? '');
   const [loading, setLoading] = useState(false);
   const [streamingText, setStreamingText] = useState('');
   const [listening, setListening] = useState(false);
@@ -120,6 +124,16 @@ export const CoachPage: React.FC<CoachPageProps> = ({
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
   const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (initialDraft && initialDraft.trim().length > 0) {
+      setInput(initialDraft);
+      onClearInitialDraft?.();
+      window.setTimeout(() => {
+        document.getElementById('input-coach-prompt')?.focus();
+      }, 60);
+    }
+  }, [initialDraft, onClearInitialDraft]);
 
   const latestWhoop = whoopHistory[whoopHistory.length - 1] ?? {
     date: '–',
@@ -418,16 +432,11 @@ export const CoachPage: React.FC<CoachPageProps> = ({
                       value={mins}
                       onChange={(e) => onUpdateCurrentWeekDay(day, Number(e.target.value))}
                     >
-                      <option value={0}>Ruhe</option>
-                      <option value={30}>30m</option>
-                      <option value={45}>45m</option>
-                      <option value={60}>60m</option>
-                      <option value={75}>75m</option>
-                      <option value={90}>90m</option>
-                      <option value={120}>2h</option>
-                      <option value={150}>2.5h</option>
-                      <option value={180}>3h</option>
-                      <option value={240}>4h</option>
+                      {MINUTE_OPTIONS_5M.map((m) => (
+                        <option key={m} value={m}>
+                          {formatMinutesLabel(m)}
+                        </option>
+                      ))}
                     </select>
                   </div>
                 );
