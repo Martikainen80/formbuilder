@@ -168,6 +168,8 @@ export interface RideActivity {
   date: string; // DD.MM.YYYY
   isoDate?: string; // YYYY-MM-DD
   title: string;
+  source?: 'formbuilder' | 'whoop' | 'strava';
+  sportName?: string;
   mode: TrainerControlMode;
   durationMin: number;
   distanceKm: number;
@@ -175,6 +177,8 @@ export interface RideActivity {
   avgPower: number;
   normalizedPower: number;
   avgHr: number;
+  maxHr?: number;
+  whoopStrain?: number;
   tss: number;
   efficiencyFactor?: number; // NP / avgHr
   aerobicDecouplingPct?: number; // Pw:Hr drift %

@@ -7,9 +7,25 @@ const FUNCTIONS_BASE =
   (import.meta.env.VITE_API_BASE_URL as string | undefined) ||
   `https://europe-west6-${PROJECT_ID}.cloudfunctions.net`;
 
+export interface WhoopWorkoutItem {
+  id: string;
+  date: string;
+  isoDate: string;
+  sportName: string;
+  title: string;
+  durationMin: number;
+  distanceKm: number;
+  elevationM: number;
+  avgHr: number;
+  maxHr: number;
+  strain: number;
+  tss: number;
+}
+
 export interface WhoopSyncResult {
   connected: boolean;
   history: WhoopDayMetric[];
+  workouts?: WhoopWorkoutItem[];
   body?: {
     heightCm?: number;
     weightKg?: number;
@@ -40,6 +56,7 @@ export async function loadCachedWhoopData(uid: string): Promise<WhoopSyncResult 
   return {
     connected: Boolean(data.connected),
     history: Array.isArray(data.history) ? data.history : [],
+    workouts: Array.isArray(data.workouts) ? data.workouts : [],
     body: data.body ?? null,
     debugErrors: Array.isArray(data.debugErrors) ? data.debugErrors : [],
   };

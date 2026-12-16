@@ -1,7 +1,6 @@
-import React from 'react';
-import { Share2 } from 'lucide-react';
-import { POWER_CURVE_BESTS } from '../data/mockData';
-import { getKarvonenHrZones } from '../services/fitness/physiologyEngine';
+import React, { useMemo, useState } from 'react';
+import { Activity, ArrowDownRight, ArrowRight, ArrowUpRight, HeartPulse, Share2, Zap } from 'lucide-react';
+import { evaluateFitnessProfile, getKarvonenHrZones } from '../services/fitness/physiologyEngine';
 import type { FormSummary, PmcPoint, RideActivity, RiderProfile, WhoopDayMetric } from '../types/cycling';
 import { FitnessProfileCard } from './FitnessProfileCard';
 import { PmcChart } from './PmcChart';
@@ -19,48 +18,61 @@ interface AnalyticsPageProps {
 
 const TrendChart: React.FC<{
   title: string;
+  subtitle?: string;
   unit: string;
   color: string;
+  invertDeltaGood?: boolean;
   data: Array<{ label: string; value: number }>;
-}> = ({ title, unit, color, data }) => {
+}> = ({ title, subtitle = '14-Tage-Entwicklung (WHOOP)', unit, color, invertDeltaGood = false, data }) => {
+  if (data.length === 0) {
+    return (
+      <div className="surface-card">
+        <div className="card-title">{title}</div>
+        <p style={{ fontSize: 12.5, color: 'var(--text-tertiary)', marginTop: 8 }}>Noch zu wenige Datenpunkte.</p>
+      </div>
+    );
+  }
+
   const values = data.map((d) => d.value);
-  const minVal = Math.min(...values) - 2;
-  const maxVal = Math.max(...values) + 2;
+  const spread = Math.max(0.05, Math.max(...values) - Math.min(...values));
+  const minVal = Math.min(...values) - spread * 0.15;
+  const maxVal = Math.max(...values) + spread * 0.15;
   const W = 440;
-  const H = 120;
+  const H = 128;
 
   const pts = data.map((d, i) => {
-    const x = (i / Math.max(1, data.length - 1)) * (W - 20) + 10;
-    const y = H - ((d.value - minVal) / Math.max(1, maxVal - minVal)) * (H - 24) - 12;
+    const x = (i / Math.max(1, data.length - 1)) * (W - 24) + 12;
+    const y = H - ((d.value - minVal) / Math.max(0.001, maxVal - minVal)) * (H - 28) - 14;
     return { x, y, ...d };
   });
 
   const polyline = pts.map((p) => `${p.x},${p.y}`).join(' ');
   const latest = data[data.length - 1];
   const first = data[0];
-  const delta = latest.value - first.value;
+  const delta = Number((latest.value - first.value).toFixed(2));
+  const isGood = invertDeltaGood ? delta <= 0 : delta >= 0;
 
   return (
     <div className="surface-card">
       <div className="card-header">
         <div>
           <div className="card-title">{title}</div>
-          <div className="card-meta">14-Tage-Entwicklung (Whoop)</div>
+          <div className="card-meta">{subtitle}</div>
         </div>
         <div style={{ textAlign: 'right' }}>
           <div className="mono" style={{ fontSize: 20, fontWeight: 700, color }}>
             {latest.value} {unit}
           </div>
-          <div className="card-meta">
-            {delta >= 0 ? `+${delta}` : delta} {unit} vs. vor 14 Tagen
+          <div className="card-meta" style={{ color: isGood ? '#4ade80' : '#f59e0b' }}>
+            {delta >= 0 ? `+${delta}` : delta} {unit} im Verlauf
           </div>
         </div>
       </div>
 
-      <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: 120, display: 'block' }}>
-        <polyline fill="none" stroke={color} strokeWidth={2.4} strokeLinejoin="round" points={polyline} />
-        {pts.map((p) => (
-          <circle key={p.label} cx={p.x} cy={p.y} r={3.2} fill={color} />
+      <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: 128, display: 'block' }}>
+        <polyline fill="none" stroke={color} strokeWidth={2.5} strokeLinejoin="round" points={polyline} />
+        {pts.map((p, idx) => (
+          <circle key={`${p.label}-${idx}`} cx={p.x} cy={p.y} r={3.4} fill={color} />
         ))}
       </svg>
 
@@ -91,190 +103,494 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
   onAdoptTierGoal,
   onSyncStrava,
 }) => {
-  const totalHours = (activities.reduce((s, a) => s + a.durationMin, 0) / 60).toFixed(1);
-  const totalKm = activities.reduce((s, a) => s + a.distanceKm, 0).toFixed(1);
-  const totalElev = activities.reduce((s, a) => s + a.elevationM, 0);
-  const avgRecovery = Math.round(
-    whoopHistory.reduce((s, d) => s + d.recoveryPct, 0) / Math.max(1, whoopHistory.length)
-  );
+  const [chartTab, setChartTab] = useState<'efficiency' | 'pmc' | 'whoop'>('efficiency');
+  const [historyFilter, setHistoryFilter] = useState<'all' | 'formbuilder' | 'whoop'>('all');
+  const [showProDetails, setShowProDetails] = useState(false);
+
   const latestWhoopRhr = whoopHistory[whoopHistory.length - 1]?.restingHr ?? profile.restingHrBaseline;
   const karvonenZones = getKarvonenHrZones(profile.maxHr, latestWhoopRhr);
+  const fitEval = evaluateFitnessProfile(
+    profile.weightKg,
+    profile.heightCm || 179,
+    profile.sex || 'male',
+    profile.powerBests ?? { s5: 945, m1: 465, m5: 328, ftp: profile.ftp }
+  );
+
+  // Power-based rides (oldest -> newest) for Motor Efficiency (Watt per heartbeat)
+  const efficiencySeries = useMemo(() => {
+    const withPower = activities
+      .filter((a) => a.normalizedPower > 40 && a.avgHr > 60)
+      .map((a) => ({
+        label: a.date.slice(0, 5),
+        title: a.title,
+        value: Number((a.efficiencyFactor ?? a.normalizedPower / a.avgHr).toFixed(2)),
+      }))
+      .reverse();
+    return withPower;
+  }, [activities]);
+
+  // Simple 3-Pillar Progress Assessment
+  const progress = useMemo(() => {
+    // 1. Motor Efficiency (W/bpm)
+    const latestEf = efficiencySeries[efficiencySeries.length - 1]?.value ?? null;
+    const baselineEf =
+      efficiencySeries.length >= 2
+        ? efficiencySeries.slice(0, Math.max(1, Math.floor(efficiencySeries.length / 2))).reduce((s, d) => s + d.value, 0) /
+          Math.max(1, Math.floor(efficiencySeries.length / 2))
+        : latestEf;
+    const efPctChange =
+      latestEf && baselineEf && baselineEf > 0
+        ? Number((((latestEf - baselineEf) / baselineEf) * 100).toFixed(1))
+        : 0;
+
+    // 2. WHOOP Body Trend (7d avg vs prior 7d avg)
+    const recent7 = whoopHistory.slice(-7);
+    const prev7 = whoopHistory.slice(-14, -7);
+    const avg = (arr: WhoopDayMetric[], fn: (d: WhoopDayMetric) => number) =>
+      arr.length > 0 ? arr.reduce((s, d) => s + fn(d), 0) / arr.length : 0;
+
+    const r7Rhr = Math.round(avg(recent7, (d) => d.restingHr));
+    const p7Rhr = prev7.length > 0 ? Math.round(avg(prev7, (d) => d.restingHr)) : r7Rhr;
+    const rhrDiff = r7Rhr - p7Rhr; // negative is fitter
+
+    const r7Hrv = Math.round(avg(recent7, (d) => d.hrvMs));
+    const p7Hrv = prev7.length > 0 ? Math.round(avg(prev7, (d) => d.hrvMs)) : r7Hrv;
+    const hrvDiff = r7Hrv - p7Hrv; // positive is fitter
+
+    const avgRecovery = Math.round(avg(recent7, (d) => d.recoveryPct));
+
+    // Overall simple traffic-light verdict
+    let score = 0;
+    if (efPctChange >= 1.5) score += 2;
+    else if (efPctChange <= -2.5) score -= 2;
+    if (rhrDiff <= -1) score += 1;
+    else if (rhrDiff >= 3) score -= 2;
+    if (hrvDiff >= 3) score += 1;
+    else if (hrvDiff <= -8) score -= 2;
+    if (formSummary.tsb < -25 || avgRecovery < 48) score -= 2;
+    else if (formSummary.formScore >= 72) score += 1;
+
+    if (score >= 2) {
+      return {
+        tier: 'up' as const,
+        headline: 'Aufwärtstrend — du wirst spürbar stärker',
+        summary:
+          efPctChange > 0
+            ? `Dein Motor liefert ${efPctChange >= 0 ? `+${efPctChange}` : efPctChange} % mehr Watt pro Herzschlag und deine WHOOP-Erholung (${avgRecovery} %) trägt den Aufbau sauber mit.`
+            : `Deine Fitness steigt stabil (Form-Score ${formSummary.formScore}/100) und dein Körper erholt sich zuverlässig (Ø ${avgRecovery} % Recovery).`,
+        latestEf,
+        efPctChange,
+        r7Rhr,
+        rhrDiff,
+        r7Hrv,
+        hrvDiff,
+        avgRecovery,
+      };
+    }
+    if (score <= -2) {
+      return {
+        tier: 'recover' as const,
+        headline: 'Erholung priorisieren — Körper zeigt Ermüdung',
+        summary: `Dein WHOOP-Schnitt liegt bei ${avgRecovery} % Recovery (Ruhepuls ${r7Rhr} bpm, HRV ${r7Hrv} ms). 2–3 ruhige Tage machen dich jetzt schneller als noch mehr Härte.`,
+        latestEf,
+        efPctChange,
+        r7Rhr,
+        rhrDiff,
+        r7Hrv,
+        hrvDiff,
+        avgRecovery,
+      };
+    }
+    return {
+      tier: 'steady' as const,
+      headline: 'Stabiler Aufbau — solide auf Kurs',
+      summary: `Deine Motor-Effizienz (${latestEf ? `${latestEf} W/bpm` : 'wird aufgebaut'}) und deine WHOOP-Werte (${avgRecovery} % Ø Recovery) sind im Gleichgewicht — dranbleiben zahlt sich aus.`,
+      latestEf,
+      efPctChange,
+      r7Rhr,
+      rhrDiff,
+      r7Hrv,
+      hrvDiff,
+      avgRecovery,
+    };
+  }, [efficiencySeries, whoopHistory, formSummary]);
+
+  const fbCount = activities.filter((a) => (a.source ?? 'formbuilder') === 'formbuilder').length;
+  const whoopCount = activities.filter((a) => a.source === 'whoop').length;
+
+  const filteredActivities = useMemo(() => {
+    if (historyFilter === 'all') return activities;
+    if (historyFilter === 'whoop') return activities.filter((a) => a.source === 'whoop');
+    return activities.filter((a) => (a.source ?? 'formbuilder') === 'formbuilder');
+  }, [activities, historyFilter]);
+
+  const totalHours = (activities.reduce((s, a) => s + a.durationMin, 0) / 60).toFixed(1);
+  const totalTss = activities.reduce((s, a) => s + a.tss, 0);
 
   return (
     <>
       <header className="page-header">
         <div>
-          <h1 className="page-title">Statistiken & Fitnessvergleich</h1>
+          <h1 className="page-title">Dein Fortschritt & Historie</h1>
           <p className="page-subtitle">
-            Coggan W/kg-Einstufung, PMC-Formkurve (CTL/ATL/TSB), Karvonen-HF-Zonen, Whoop-Trends & Strava-Sync.
+            Auf einen Blick: Wirst du stärker? Kombiniert aus Watt pro Herzschlag, WHOOP-Körperwerten & allen Trainings.
           </p>
         </div>
       </header>
 
-      {/* Interactive Coggan Fitness Profiling & Rider Type */}
-      <FitnessProfileCard
-        profile={profile}
-        onUpdateProfile={onUpdateProfile}
-        onAdoptTierGoal={onAdoptTierGoal}
-      />
+      {/* 1. SUPER SIMPLE PROGRESS HERO */}
+      <section
+        className="surface-card"
+        style={{
+          borderColor:
+            progress.tier === 'up'
+              ? 'rgba(34, 197, 94, 0.35)'
+              : progress.tier === 'recover'
+              ? 'rgba(245, 158, 11, 0.4)'
+              : 'rgba(56, 189, 248, 0.32)',
+          background:
+            progress.tier === 'up'
+              ? 'linear-gradient(135deg, rgba(34, 197, 94, 0.09), rgba(15, 23, 42, 0.65))'
+              : progress.tier === 'recover'
+              ? 'linear-gradient(135deg, rgba(245, 158, 11, 0.09), rgba(15, 23, 42, 0.65))'
+              : 'linear-gradient(135deg, rgba(56, 189, 248, 0.08), rgba(15, 23, 42, 0.65))',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 8 }}>
+          <span
+            className={`tag ${
+              progress.tier === 'up' ? 'tag-green' : progress.tier === 'recover' ? 'tag-amber' : 'tag-blue'
+            }`}
+            style={{ fontSize: 12, padding: '4px 10px' }}
+          >
+            {progress.tier === 'up' ? (
+              <ArrowUpRight size={14} />
+            ) : progress.tier === 'recover' ? (
+              <ArrowDownRight size={14} />
+            ) : (
+              <ArrowRight size={14} />
+            )}
+            {progress.tier === 'up'
+              ? 'Aufwärtstrend'
+              : progress.tier === 'recover'
+              ? 'Erholung empfohlen'
+              : 'Stabiler Aufbau'}
+          </span>
+          <span className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+            Form-Score {formSummary.formScore}/100 · {activities.length} Einheiten ({totalHours} h · {totalTss} TSS)
+          </span>
+        </div>
 
-      <section className="grid-4">
-        <div className="surface-card surface-card-tight">
-          <div className="kpi-label">Aktuelle Form (Score)</div>
-          <div className="kpi-value" style={{ color: '#38bdf8' }}>
-            {formSummary.formScore}
-            <span className="kpi-unit">/ 100</span>
+        <h2 style={{ fontSize: 21, fontWeight: 700, margin: '2px 0 6px' }}>{progress.headline}</h2>
+        <p style={{ fontSize: 13.5, color: 'var(--text-secondary)', margin: '0 0 18px', lineHeight: 1.5 }}>
+          {progress.summary}
+        </p>
+
+        {/* 3 Crystal-Clear Progress Pillars */}
+        <div className="grid-3">
+          {/* Pillar 1: Motor Efficiency */}
+          <div
+            style={{
+              padding: 14,
+              borderRadius: 12,
+              background: 'var(--bg-canvas)',
+              border: '1px solid var(--border-subtle)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-tertiary)' }}>
+              <Zap size={14} color="#38bdf8" />
+              Motor-Effizienz (Watt / Puls)
+            </div>
+            <div className="mono" style={{ fontSize: 24, fontWeight: 700, marginTop: 6, color: '#38bdf8' }}>
+              {progress.latestEf ? `${progress.latestEf}` : '–'}
+              <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-tertiary)', marginLeft: 4 }}>
+                W/bpm
+              </span>
+            </div>
+            <div style={{ fontSize: 12, marginTop: 4, color: progress.efPctChange >= 0 ? '#4ade80' : '#f59e0b' }}>
+              {progress.latestEf
+                ? `${progress.efPctChange >= 0 ? `+${progress.efPctChange}` : progress.efPctChange} % vs. Start · mehr Watt bei gleichem Puls`
+                : 'Nach 2 Fahrten mit Watt & Puls sichtbar'}
+            </div>
           </div>
-          <div className="kpi-delta">
-            CTL {formSummary.ctl} · ATL {formSummary.atl} · TSB{' '}
-            {formSummary.tsb >= 0 ? `+${formSummary.tsb}` : formSummary.tsb}
+
+          {/* Pillar 2: Power & Coggan Level */}
+          <div
+            style={{
+              padding: 14,
+              borderRadius: 12,
+              background: 'var(--bg-canvas)',
+              border: '1px solid var(--border-subtle)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-tertiary)' }}>
+              <Activity size={14} color="#a78bfa" />
+              Leistung & Stufe
+            </div>
+            <div className="mono" style={{ fontSize: 24, fontWeight: 700, marginTop: 6, color: '#a78bfa' }}>
+              {fitEval.ftpWkg}
+              <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-tertiary)', marginLeft: 4 }}>
+                W/kg
+              </span>
+            </div>
+            <div style={{ fontSize: 12, marginTop: 4, color: 'var(--text-secondary)' }}>
+              {fitEval.currentTier.name} ({profile.ftp} W)
+              {fitEval.nextTier ? ` · +${fitEval.wattsNeededForNext} W bis ${fitEval.nextTier.name}` : ''}
+            </div>
           </div>
-        </div>
-        <div className="surface-card surface-card-tight">
-          <div className="kpi-label">Trainingszeit ({activities.length} Rides)</div>
-          <div className="kpi-value">
-            {totalHours}
-            <span className="kpi-unit">h</span>
-          </div>
-          <div className="kpi-delta">
-            {totalKm} km · {totalElev} hm
-          </div>
-        </div>
-        <div className="surface-card surface-card-tight">
-          <div className="kpi-label">Ø Whoop Recovery</div>
-          <div className="kpi-value" style={{ color: '#4ade80' }}>
-            {avgRecovery}
-            <span className="kpi-unit">%</span>
-          </div>
-          <div className="kpi-delta">Letzte 14 Tage</div>
-        </div>
-        <div className="surface-card surface-card-tight">
-          <div className="kpi-label">Leistungsgewicht</div>
-          <div className="kpi-value">
-            {(profile.ftp / profile.weightKg).toFixed(2)}
-            <span className="kpi-unit">W/kg</span>
-          </div>
-          <div className="kpi-delta">
-            FTP {profile.ftp} W @ {profile.weightKg} kg
+
+          {/* Pillar 3: WHOOP Body Trend */}
+          <div
+            style={{
+              padding: 14,
+              borderRadius: 12,
+              background: 'var(--bg-canvas)',
+              border: '1px solid var(--border-subtle)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-tertiary)' }}>
+              <HeartPulse size={14} color="#4ade80" />
+              Körper-Trend (WHOOP 7T)
+            </div>
+            <div className="mono" style={{ fontSize: 24, fontWeight: 700, marginTop: 6, color: '#4ade80' }}>
+              {progress.r7Rhr}
+              <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-tertiary)', marginLeft: 4 }}>
+                bpm RHR · {progress.r7Hrv} ms HRV
+              </span>
+            </div>
+            <div style={{ fontSize: 12, marginTop: 4, color: 'var(--text-secondary)' }}>
+              Ruhepuls {progress.rhrDiff <= 0 ? `${progress.rhrDiff}` : `+${progress.rhrDiff}`} bpm · Ø Recovery{' '}
+              {progress.avgRecovery} %
+            </div>
           </div>
         </div>
       </section>
 
-      <PmcChart series={pmcSeries} summary={formSummary} />
-
-      <section className="grid-2">
-        <TrendChart
-          title="Ruhepuls (RHR)"
-          unit="bpm"
-          color="#22c55e"
-          data={whoopHistory.map((d) => ({ label: d.date, value: d.restingHr }))}
-        />
-        <TrendChart
-          title="Herzfrequenzvariabilität (HRV)"
-          unit="ms"
-          color="#38bdf8"
-          data={whoopHistory.map((d) => ({ label: d.date, value: d.hrvMs }))}
-        />
-      </section>
-
-      {/* Karvonen Heart Rate Zones (Whoop RHR + Max HR) */}
+      {/* 2. ONE CLEAN SWITCHABLE TREND CHART */}
       <section className="surface-card">
-        <div className="card-header">
+        <div className="card-header" style={{ flexWrap: 'wrap', gap: 10 }}>
           <div>
-            <span className="card-title">Karvonen-Herzfrequenz-Zonen (Basis für Z2 HF-Guard)</span>
-            <div className="card-meta">
-              Berechnet aus Whoop-Ruhepuls ({latestWhoopRhr} bpm) & Max-HF ({profile.maxHr} bpm)
-            </div>
+            <span className="card-title">Entwicklung im Zeitverlauf</span>
+            <div className="card-meta">Wähle genau eine Ansicht — ohne Kurven-Salat</div>
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className={`btn btn-sm ${chartTab === 'efficiency' ? 'btn-accent' : 'btn-secondary'}`}
+              onClick={() => setChartTab('efficiency')}
+            >
+              Motor-Effizienz (Watt/Puls)
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${chartTab === 'pmc' ? 'btn-accent' : 'btn-secondary'}`}
+              onClick={() => setChartTab('pmc')}
+            >
+              Fitness & Form (PMC)
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${chartTab === 'whoop' ? 'btn-accent' : 'btn-secondary'}`}
+              onClick={() => setChartTab('whoop')}
+            >
+              WHOOP (Ruhepuls & HRV)
+            </button>
           </div>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 10 }}>
-          {karvonenZones.map((z) => (
-            <div
-              key={z.zone}
-              style={{
-                padding: 12,
-                borderRadius: 10,
-                background: 'var(--bg-surface-elevated)',
-                border: `1px solid ${z.color}44`,
-              }}
-            >
-              <div style={{ fontSize: 12, fontWeight: 700, color: z.color }}>{z.label}</div>
-              <div className="mono" style={{ fontSize: 16, fontWeight: 700, marginTop: 4 }}>
-                {z.minBpm}–{z.maxBpm} <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>bpm</span>
-              </div>
-            </div>
-          ))}
-        </div>
+        {chartTab === 'efficiency' && (
+          <TrendChart
+            title="Motor-Effizienz (Watt pro Herzschlag)"
+            subtitle="Je höher der Wert, desto stärker & sparsamer arbeitet dein Herz bei gleicher Wattzahl"
+            unit="W/bpm"
+            color="#38bdf8"
+            data={efficiencySeries}
+          />
+        )}
+
+        {chartTab === 'pmc' && <PmcChart series={pmcSeries} summary={formSummary} />}
+
+        {chartTab === 'whoop' && (
+          <div className="grid-2">
+            <TrendChart
+              title="Ruhepuls (RHR)"
+              unit="bpm"
+              color="#22c55e"
+              invertDeltaGood
+              data={whoopHistory.map((d) => ({ label: d.date, value: d.restingHr }))}
+            />
+            <TrendChart
+              title="Herzfrequenzvariabilität (HRV)"
+              unit="ms"
+              color="#38bdf8"
+              data={whoopHistory.map((d) => ({ label: d.date, value: d.hrvMs }))}
+            />
+          </div>
+        )}
       </section>
 
-      {/* Power Duration Curve */}
+      {/* 3. UNIFIED TRAINING HISTORY (FormBuilder + WHOOP Workouts) */}
       <section className="surface-card">
-        <div className="card-header">
-          <span className="card-title">Power-Duration-Curve (Bestwerte)</span>
-          <span className="card-meta">Peak Power nach Zeitintervall</span>
-        </div>
-
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 10 }}>
-          {POWER_CURVE_BESTS.map((b) => (
-            <div
-              key={b.label}
-              style={{
-                padding: 14,
-                borderRadius: 12,
-                background: 'var(--bg-surface-elevated)',
-                border: '1px solid var(--border-subtle)',
-              }}
-            >
-              <div style={{ fontSize: 12, color: 'var(--text-tertiary)', fontWeight: 600 }}>{b.label}</div>
-              <div className="mono" style={{ fontSize: 22, fontWeight: 700, marginTop: 6 }}>
-                {b.watts} <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>W</span>
-              </div>
-              <div className="mono" style={{ fontSize: 12, color: 'var(--accent-brand)', marginTop: 2 }}>
-                {b.wkg} W/kg
-              </div>
+        <div className="card-header" style={{ flexWrap: 'wrap', gap: 10 }}>
+          <div>
+            <span className="card-title">Trainings-Historie (FormBuilder & WHOOP)</span>
+            <div className="card-meta">
+              Alle absolvierten Einheiten — inklusive deiner WHOOP-Workouts draussen oder im Gym (ohne Duplikate)
             </div>
-          ))}
-        </div>
-      </section>
-
-      {/* Full Activity Log with EF, Decoupling & Strava Sync */}
-      <section className="surface-card">
-        <div className="card-header">
-          <span className="card-title">Aktivitäts-Historie & Strava Sync</span>
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className={`btn btn-sm ${historyFilter === 'all' ? 'btn-accent' : 'btn-secondary'}`}
+              onClick={() => setHistoryFilter('all')}
+            >
+              Alle ({activities.length})
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${historyFilter === 'formbuilder' ? 'btn-accent' : 'btn-secondary'}`}
+              onClick={() => setHistoryFilter('formbuilder')}
+            >
+              FormBuilder ({fbCount})
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${historyFilter === 'whoop' ? 'btn-accent' : 'btn-secondary'}`}
+              onClick={() => setHistoryFilter('whoop')}
+            >
+              WHOOP ({whoopCount})
+            </button>
+          </div>
         </div>
 
         <div className="list-stack">
-          {activities.map((act) => {
-            const ef = act.efficiencyFactor ?? Number((act.normalizedPower / Math.max(1, act.avgHr)).toFixed(2));
-            return (
-              <div key={act.id} className="list-row">
-                <div>
-                  <div style={{ fontWeight: 600 }}>{act.title}</div>
-                  <div style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
-                    {act.date} · {act.durationMin} min · {act.distanceKm} km · {act.elevationM} hm · Ø HF {act.avgHr}{' '}
-                    bpm · EF {ef}
-                    {act.aerobicDecouplingPct !== undefined ? ` · Drift ${act.aerobicDecouplingPct} %` : ''}
+          {filteredActivities.length === 0 ? (
+            <div style={{ fontSize: 13, color: 'var(--text-tertiary)', padding: '12px 4px' }}>
+              Noch keine Einträge in dieser Ansicht.
+            </div>
+          ) : (
+            filteredActivities.map((act) => {
+              const isWhoopOnly = act.source === 'whoop';
+              const hasPower = act.normalizedPower > 40 && act.avgHr > 60;
+              const ef = hasPower
+                ? Number((act.efficiencyFactor ?? act.normalizedPower / act.avgHr).toFixed(2))
+                : null;
+              return (
+                <div key={act.id} className="list-row" style={{ flexWrap: 'wrap', gap: 10 }}>
+                  <div style={{ minWidth: 210, flex: 1 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <span style={{ fontWeight: 600, fontSize: 13.5 }}>{act.title}</span>
+                      <span className={`tag ${isWhoopOnly ? 'tag-green' : 'tag-blue'}`} style={{ fontSize: 10.5 }}>
+                        {isWhoopOnly ? 'WHOOP' : 'FormBuilder'}
+                      </span>
+                      {act.whoopStrain !== undefined && act.whoopStrain > 0 && (
+                        <span className="tag tag-amber" style={{ fontSize: 10.5 }}>
+                          Strain {act.whoopStrain}
+                        </span>
+                      )}
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 3 }}>
+                      {act.date} · {act.durationMin} min
+                      {act.distanceKm > 0 ? ` · ${act.distanceKm} km` : ''}
+                      {act.elevationM > 0 ? ` · ${act.elevationM} hm` : ''}
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                    {hasPower ? (
+                      <div style={{ textAlign: 'right' }}>
+                        <div className="mono" style={{ fontSize: 13, fontWeight: 600 }}>
+                          Ø {act.avgPower} W · {act.avgHr} bpm · {act.tss} TSS
+                        </div>
+                        <div className="mono" style={{ fontSize: 11.5, color: '#38bdf8' }}>
+                          Motor-Effizienz: {ef} W/bpm
+                          {act.aerobicDecouplingPct !== undefined ? ` · Drift ${act.aerobicDecouplingPct}%` : ''}
+                        </div>
+                      </div>
+                    ) : (
+                      <div style={{ textAlign: 'right' }}>
+                        <div className="mono" style={{ fontSize: 13, fontWeight: 600 }}>
+                          {act.avgHr > 0 ? `Ø ${act.avgHr} bpm` : 'WHOOP Aktivität'}
+                          {act.maxHr && act.maxHr > 0 ? ` (Max ${act.maxHr})` : ''}
+                        </div>
+                        <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
+                          Geschätzte Last: ~{act.tss} TSS
+                        </div>
+                      </div>
+                    )}
+
+                    {!isWhoopOnly &&
+                      (act.stravaSynced ? (
+                        <span className="tag tag-green">Strava ✓</span>
+                      ) : (
+                        <button
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => onSyncStrava(act.id)}
+                          title="Als Strava-TCX exportieren"
+                        >
+                          <Share2 size={13} />
+                          Strava TCX
+                        </button>
+                      ))}
                   </div>
                 </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                  <span className="mono" style={{ fontWeight: 600 }}>
-                    {act.avgPower} W / {act.tss} TSS
-                  </span>
-                  {act.stravaSynced ? (
-                    <span className="tag tag-green">Auf Strava ✓</span>
-                  ) : (
-                    <button className="btn btn-strava btn-sm" onClick={() => onSyncStrava(act.id)}>
-                      <Share2 size={13} />
-                      An Strava senden
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
+              );
+            })
+          )}
         </div>
+      </section>
+
+      {/* 4. COLLAPSIBLE PRO DETAILS (Fitnessvergleich & Karvonen-HF-Zonen) */}
+      <section className="surface-card">
+        <div className="card-header" style={{ marginBottom: showProDetails ? 16 : 0 }}>
+          <div>
+            <span className="card-title">Fitnessvergleich (Coggan W/kg) & Karvonen-HF-Zonen</span>
+            <div className="card-meta">
+              Stufe {fitEval.currentTier.level}/7 ({fitEval.currentTier.name}) · Fahrertyp {fitEval.riderType}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => setShowProDetails((v) => !v)}
+          >
+            {showProDetails ? 'Details ausblenden' : 'Details öffnen'}
+          </button>
+        </div>
+
+        {showProDetails && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <FitnessProfileCard
+              profile={profile}
+              onUpdateProfile={onUpdateProfile}
+              onAdoptTierGoal={onAdoptTierGoal}
+            />
+
+            <div>
+              <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 8 }}>
+                Karvonen-Herzfrequenz-Zonen (Basis: WHOOP Ruhepuls {latestWhoopRhr} bpm · Max-HF {profile.maxHr} bpm)
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 10 }}>
+                {karvonenZones.map((z) => (
+                  <div
+                    key={z.zone}
+                    style={{
+                      padding: 12,
+                      borderRadius: 10,
+                      background: 'var(--bg-surface-elevated)',
+                      border: `1px solid ${z.color}44`,
+                    }}
+                  >
+                    <div style={{ fontSize: 12, fontWeight: 700, color: z.color }}>{z.label}</div>
+                    <div className="mono" style={{ fontSize: 16, fontWeight: 700, marginTop: 4 }}>
+                      {z.minBpm}–{z.maxBpm} <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>bpm</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
       </section>
     </>
   );

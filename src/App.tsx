@@ -47,6 +47,7 @@ import {
   loadCachedWhoopData,
   startWhoopOAuth,
   syncWhoopLive,
+  type WhoopWorkoutItem,
 } from './services/whoop/whoopService';
 import type { User } from 'firebase/auth';
 import type {
@@ -142,6 +143,7 @@ export default function App() {
   const [cloudHydrated, setCloudHydrated] = useState(false);
 
   const [whoopHistory, setWhoopHistory] = useState<WhoopDayMetric[]>(INITIAL_WHOOP_HISTORY);
+  const [whoopWorkouts, setWhoopWorkouts] = useState<WhoopWorkoutItem[]>([]);
   const [whoopLiveConnected, setWhoopLiveConnected] = useState(false);
   const [whoopSyncing, setWhoopSyncing] = useState(false);
   const [whoopStatusMsg, setWhoopStatusMsg] = useState<string | null>(null);
@@ -149,10 +151,14 @@ export default function App() {
   const applyWhoopResult = (
     history: WhoopDayMetric[],
     body?: { heightCm?: number; weightKg?: number; maxHr?: number } | null,
-    connected = true
+    connected = true,
+    workouts?: WhoopWorkoutItem[]
   ) => {
     if (connected) {
       setWhoopLiveConnected(true);
+    }
+    if (Array.isArray(workouts)) {
+      setWhoopWorkouts(workouts);
     }
     if (history.length > 0) {
       setWhoopHistory(history);
@@ -180,10 +186,11 @@ export default function App() {
     setWhoopStatusMsg(null);
     try {
       const res = await syncWhoopLive();
-      applyWhoopResult(res.history ?? [], res.body, res.connected);
+      applyWhoopResult(res.history ?? [], res.body, res.connected, res.workouts);
+      const wCount = res.workouts?.length ?? 0;
       if (res.history && res.history.length > 0) {
         setWhoopStatusMsg(
-          `WHOOP synchronisiert (${res.history.length} Tage geladen · heute ${
+          `WHOOP synchronisiert (${res.history.length} Tage & ${wCount} Workouts geladen · heute ${
             res.history[res.history.length - 1]?.recoveryPct ?? '–'
           } % Recovery).`
         );
@@ -231,7 +238,7 @@ export default function App() {
           if (remote.weeklyFocus) setSavedWeeklyFocus(remote.weeklyFocus);
         }
         if (cachedWhoop && (cachedWhoop.connected || cachedWhoop.history.length > 0)) {
-          applyWhoopResult(cachedWhoop.history, cachedWhoop.body, cachedWhoop.connected);
+          applyWhoopResult(cachedWhoop.history, cachedWhoop.body, cachedWhoop.connected, cachedWhoop.workouts);
         }
         setCloudHydrated(true);
         setCloudSyncStatus('synced');
@@ -258,11 +265,11 @@ export default function App() {
             : 'WHOOP-Anmeldung wurde abgebrochen oder ist fehlgeschlagen.'
         );
       } else {
-        // Silent background live sync so today's fresh WHOOP metrics load automatically on startup
+        // Silent background live sync so today's fresh WHOOP metrics & workouts load automatically on startup
         syncWhoopLive()
           .then((res) => {
             if (res.connected || (res.history && res.history.length > 0)) {
-              applyWhoopResult(res.history ?? [], res.body, res.connected);
+              applyWhoopResult(res.history ?? [], res.body, res.connected, res.workouts);
             }
           })
           .catch(() => {
@@ -329,11 +336,68 @@ export default function App() {
     }
   }, [profile, seasonPlan, seasonEvents, defaultAvailability, weekOverrides, activities, coachMemory, savedWeeklyFocus]);
 
+  // Merge FormBuilder activities + WHOOP workouts with automatic duplicate detection
+  const mergedActivities = useMemo<RideActivity[]>(() => {
+    const parseDateMs = (a: { isoDate?: string; date: string }) => {
+      if (a.isoDate) {
+        const ms = Date.parse(a.isoDate);
+        if (!Number.isNaN(ms)) return ms;
+      }
+      const p = a.date.split('.');
+      if (p.length === 3) {
+        const ms = Date.parse(`${p[2]}-${p[1]}-${p[0]}`);
+        if (!Number.isNaN(ms)) return ms;
+      }
+      return 0;
+    };
+
+    const fbRides: RideActivity[] = activities.map((a) => ({
+      ...a,
+      source: a.source ?? 'formbuilder',
+    }));
+
+    const extraWhoopRides: RideActivity[] = [];
+    whoopWorkouts.forEach((w) => {
+      // Check if an existing FormBuilder ride occurred on the same date with similar duration (±20 min)
+      const matchingFb = fbRides.find(
+        (fb) =>
+          (fb.isoDate === w.isoDate || fb.date === w.date) &&
+          Math.abs(fb.durationMin - w.durationMin) <= 20
+      );
+      if (matchingFb) {
+        // Enrich the FormBuilder ride with WHOOP Strain instead of duplicating!
+        matchingFb.whoopStrain = w.strain;
+      } else {
+        extraWhoopRides.push({
+          id: w.id,
+          date: w.date,
+          isoDate: w.isoDate,
+          title: w.title,
+          source: 'whoop',
+          sportName: w.sportName,
+          mode: 'sim',
+          durationMin: w.durationMin,
+          distanceKm: w.distanceKm,
+          elevationM: w.elevationM,
+          avgPower: 0,
+          normalizedPower: 0,
+          avgHr: w.avgHr,
+          maxHr: w.maxHr,
+          whoopStrain: w.strain,
+          tss: w.tss,
+          stravaSynced: false,
+        });
+      }
+    });
+
+    return [...fbRides, ...extraWhoopRides].sort((a, b) => parseDateMs(b) - parseDateMs(a));
+  }, [activities, whoopWorkouts]);
+
   // Live PMC Form & Reverse Periodization computation
   const latestWhoop = whoopHistory[whoopHistory.length - 1] ?? INITIAL_WHOOP_HISTORY[INITIAL_WHOOP_HISTORY.length - 1];
   const { series: pmcSeries, summary: formSummary, timeline } = useMemo(
-    () => calculatePmcAndForm(seasonPlan, seasonEvents, activities, latestWhoop),
-    [seasonPlan, seasonEvents, activities, latestWhoop]
+    () => calculatePmcAndForm(seasonPlan, seasonEvents, mergedActivities, latestWhoop),
+    [seasonPlan, seasonEvents, mergedActivities, latestWhoop]
   );
 
   // Live Multi-Week Adaptive Schedule up to Next A-Highlight
@@ -698,7 +762,7 @@ export default function App() {
               formSummary={formSummary}
               whoopHistory={whoopHistory}
               workouts={allAvailableWorkouts}
-              activities={activities}
+              activities={mergedActivities}
               rebalanceSuggestion={rebalanceSuggestion}
               onAcceptRebalance={() => {
                 setRebalanceCurrentWeekEasy(true);
@@ -746,7 +810,7 @@ export default function App() {
               weeklyFocus={activeWeeklyFocus}
               coachMemory={coachMemory}
               whoopHistory={whoopHistory}
-              activities={activities}
+              activities={mergedActivities}
               messages={coachMessages}
               onAddMessage={(msg) => setCoachMessages((prev) => [...prev, msg])}
               onApplyWorkout={handleApplyCoachWorkout}
@@ -800,7 +864,7 @@ export default function App() {
               pmcSeries={pmcSeries}
               formSummary={formSummary}
               whoopHistory={whoopHistory}
-              activities={activities}
+              activities={mergedActivities}
               onUpdateProfile={handleProfileUpdate}
               onAdoptTierGoal={(goalStatement, targetFtp) =>
                 setSeasonPlan((prev) => ({

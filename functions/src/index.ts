@@ -113,18 +113,60 @@ async function getValidWhoopAccessToken(uid: string): Promise<string> {
   return tokenJson.access_token;
 }
 
+function formatFullDateDe(iso?: string): string {
+  if (!iso) return '01.01.2026';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '01.01.2026';
+  return `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.${d.getFullYear()}`;
+}
+
+function formatIsoDate(iso?: string): string {
+  if (!iso) return new Date().toISOString().slice(0, 10);
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return new Date().toISOString().slice(0, 10);
+  return d.toISOString().slice(0, 10);
+}
+
+function localizeWhoopSport(raw?: string): string {
+  const key = String(raw || '').toLowerCase().trim();
+  const map: Record<string, string> = {
+    cycling: 'Radsport',
+    'indoor cycling': 'Indoor Cycling',
+    spin: 'Spinning',
+    'mountain biking': 'Mountainbike',
+    running: 'Laufen',
+    'trail running': 'Trailrunning',
+    walking: 'Gehen',
+    hiking: 'Wandern',
+    weightlifting: 'Krafttraining',
+    'functional fitness': 'Functional Training',
+    swimming: 'Schwimmen',
+    skiing: 'Skifahren',
+    'cross-country skiing': 'Langlauf',
+    rowing: 'Rudern',
+    yoga: 'Yoga / Mobility',
+    tennis: 'Tennis',
+    soccer: 'Fussball',
+  };
+  if (map[key]) return map[key];
+  if (!key) return 'Training';
+  return key.charAt(0).toUpperCase() + key.slice(1);
+}
+
 async function pullAndStoreWhoopData(uid: string, accessToken: string) {
-  const [recRes, sleepRes, cycleRes, bodyRes] = await Promise.allSettled([
+  const [recRes, sleepRes, cycleRes, bodyRes, workoutRes] = await Promise.allSettled([
     fetchWhoopJson('/recovery?limit=14', accessToken),
     fetchWhoopJson('/activity/sleep?limit=14', accessToken),
     fetchWhoopJson('/cycle?limit=14', accessToken),
     fetchWhoopJson('/user/measurement/body', accessToken),
+    fetchWhoopJson('/activity/workout?limit=25', accessToken),
   ]);
 
   const debugErrors: string[] = [];
   if (recRes.status === 'rejected') debugErrors.push(String(recRes.reason?.message || recRes.reason));
   if (sleepRes.status === 'rejected') debugErrors.push(String(sleepRes.reason?.message || sleepRes.reason));
   if (cycleRes.status === 'rejected') debugErrors.push(String(cycleRes.reason?.message || cycleRes.reason));
+  if (workoutRes.status === 'rejected') debugErrors.push(String(workoutRes.reason?.message || workoutRes.reason));
 
   const recoveries: any[] =
     recRes.status === 'fulfilled' && Array.isArray(recRes.value?.records)
@@ -137,6 +179,10 @@ async function pullAndStoreWhoopData(uid: string, accessToken: string) {
   const cycles: any[] =
     cycleRes.status === 'fulfilled' && Array.isArray(cycleRes.value?.records)
       ? cycleRes.value.records
+      : [];
+  const rawWorkouts: any[] =
+    workoutRes.status === 'fulfilled' && Array.isArray(workoutRes.value?.records)
+      ? workoutRes.value.records
       : [];
 
   // WHOOP API v2 uses UUID strings for sleep.id and recovery.sleep_id
@@ -179,6 +225,43 @@ async function pullAndStoreWhoopData(uid: string, accessToken: string) {
     })
     .reverse();
 
+  const workouts = rawWorkouts
+    .filter((w) => w?.start)
+    .map((w) => {
+      const startMs = Date.parse(w.start);
+      const endMs = w.end ? Date.parse(w.end) : startMs + 30 * 60_000;
+      const durationMin = Math.max(1, Math.round((endMs - startMs) / 60_000));
+      const score = w.score || {};
+      const strain = typeof score.strain === 'number' ? Number(score.strain.toFixed(1)) : 0;
+      const avgHr = typeof score.average_heart_rate === 'number' ? Math.round(score.average_heart_rate) : 0;
+      const maxHr = typeof score.max_heart_rate === 'number' ? Math.round(score.max_heart_rate) : 0;
+      const distanceKm =
+        typeof score.distance_meter === 'number' && score.distance_meter > 0
+          ? Number((score.distance_meter / 1000).toFixed(1))
+          : 0;
+      const elevationM =
+        typeof score.altitude_gain_meter === 'number' && score.altitude_gain_meter > 0
+          ? Math.round(score.altitude_gain_meter)
+          : 0;
+      const sportLabel = localizeWhoopSport(w.sport_name);
+      const estimatedTss = Math.round(Math.min(280, Math.max(8, strain * 6.2 + durationMin * 0.28)));
+
+      return {
+        id: `whoop-${String(w.id)}`,
+        date: formatFullDateDe(w.start),
+        isoDate: formatIsoDate(w.start),
+        sportName: sportLabel,
+        title: `${sportLabel} (WHOOP)`,
+        durationMin,
+        distanceKm,
+        elevationM,
+        avgHr,
+        maxHr,
+        strain,
+        tss: estimatedTss,
+      };
+    });
+
   let body: { heightCm?: number; weightKg?: number; maxHr?: number } | undefined;
   if (bodyRes.status === 'fulfilled' && bodyRes.value) {
     const b = bodyRes.value;
@@ -193,6 +276,7 @@ async function pullAndStoreWhoopData(uid: string, accessToken: string) {
     {
       connected: true,
       history,
+      workouts,
       body: body ?? null,
       debugErrors,
       syncedAt: FieldValue.serverTimestamp(),
@@ -200,7 +284,7 @@ async function pullAndStoreWhoopData(uid: string, accessToken: string) {
     { merge: true }
   );
 
-  return { history, body, debugErrors };
+  return { history, workouts, body, debugErrors };
 }
 
 /**
@@ -325,6 +409,7 @@ export const whoopSync = onRequest({ region: REGION, cors: true }, async (req, r
     res.status(200).json({
       connected: true,
       history: result.history,
+      workouts: result.workouts,
       body: result.body ?? null,
       debugErrors: result.debugErrors,
     });
