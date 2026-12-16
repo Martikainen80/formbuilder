@@ -131,6 +131,8 @@ export interface WorkoutOptionPreview {
   durationMin: number;
   tss: number;
   selected: boolean;
+  isCoachFavorite?: boolean;
+  favoriteReason?: string;
 }
 
 export interface StructuredWorkout {

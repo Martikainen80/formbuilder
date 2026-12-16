@@ -1103,6 +1103,47 @@ export function generateMultiWeekPlan(
     let lastDayWasHard = false;
     let ftpTestAssigned = false;
 
+    const getCoachFavoriteReason = (
+      slotType: 'key_vo2' | 'key_sweetspot' | 'key_climb' | 'endurance' | 'recovery' | 'taper_opener',
+      workoutTitle: string
+    ): string => {
+      const t = workoutTitle.toLowerCase();
+      if (slotType === 'key_vo2') {
+        if (t.includes('rønnestad')) {
+          return 'Coach-Wahl #1: Rønnestad 30/15s bringt wissenschaftlich die meiste Zeit im VO2max-Bereich bei kontrollierbarer Ermüdung.';
+        }
+        if (t.includes('seiler')) {
+          return 'Coach-Wahl #1: Seilers 4×8-Protokoll bietet das beste Verhältnis aus Leistungszuwachs und Erholungszeit.';
+        }
+        return 'Coach-Wahl #1: Optimaler VO2max-Impuls passend zu deiner aktuellen Trainingsphase.';
+      }
+      if (slotType === 'key_climb') {
+        if (t.includes('over-under')) {
+          return 'Coach-Wahl #1: Trainiert den Laktat-Abbau unter Last — genau das macht dich am langen Pass entscheidend stärker.';
+        }
+        if (t.includes('rampe')) {
+          return 'Coach-Wahl #1: Perfektes Pacing-Training für lange Anstiege mit starker Ermüdungsresistenz am Gipfel.';
+        }
+        return 'Coach-Wahl #1: Beste bergspezifische Kraftausdauer für dein aktuelles Wochenziel.';
+      }
+      if (slotType === 'key_sweetspot') {
+        if (t.includes('norwegische')) {
+          return 'Coach-Wahl #1: Norwegische Sub-Threshold-Steuerung maximiert dein Schwellenvolumen ohne Risiko für Übertraining.';
+        }
+        return 'Coach-Wahl #1: Höchste aerobe & Schwellen-Effizienz pro investierter Trainingsminute.';
+      }
+      if (slotType === 'recovery') {
+        return 'Coach-Wahl #1: Aktiviert die Durchblutung sanft, damit deine Beine morgen wieder voll leistungsfähig sind.';
+      }
+      if (t.includes('kadenz')) {
+        return 'Coach-Wahl #1: Baut deine aerobe Z2-Basis auf und verbessert gleichzeitig deine Tritt-Ökonomie (Watt pro Puls).';
+      }
+      if (t.includes('15s sprints')) {
+        return 'Coach-Wahl #1: Verbindet saubere Z2-Grundlage mit kurzen neuromuskulären Reizen — hält die Beine spritzig ohne Laktat.';
+      }
+      return 'Coach-Wahl #1: Ideal für dein 80/20-Fundament — stärkt Mitochondrien & Fettstoffwechsel für die nächsten Wochen.';
+    };
+
     const buildSlotWithOptions = (
       slotId: string,
       day: WeekdayKey,
@@ -1122,6 +1163,7 @@ export function generateMultiWeekPlan(
             ? active
             : buildAdaptiveWorkout(`${slotId}-opt-${optIdx}`, day, slotType, mins, phase, baseVariant + optIdx);
         const sci = getWorkoutScienceBrief(preview);
+        const isFav = optIdx === 0;
         return {
           optionIndex: optIdx,
           title: preview.title,
@@ -1129,6 +1171,8 @@ export function generateMultiWeekPlan(
           durationMin: preview.durationMin,
           tss: preview.tss,
           selected: optIdx === safeSelected,
+          isCoachFavorite: isFav,
+          favoriteReason: isFav ? getCoachFavoriteReason(slotType, preview.title) : undefined,
         };
       });
 

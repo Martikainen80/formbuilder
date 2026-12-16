@@ -13,6 +13,7 @@ import {
   RotateCcw,
   Shuffle,
   Sparkles,
+  Star,
   Target,
   Trash2,
   Zap,
@@ -860,7 +861,17 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                                   <span className="tag tag-blue mono" style={{ fontSize: 11 }}>
                                     {wo.scheduledDay}
                                   </span>
-                                  <strong style={{ fontSize: 13.5 }}>{wo.title}</strong>
+                                  <strong style={{ fontSize: 13.5, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                                    {wo.options?.find((o) => o.selected)?.isCoachFavorite && (
+                                      <Star
+                                        size={14}
+                                        color="#fbbf24"
+                                        fill="#fbbf24"
+                                        aria-label="Coach-Favorit"
+                                      />
+                                    )}
+                                    {wo.title}
+                                  </strong>
                                   <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
                                     {wo.durationMin} min · {wo.tss} TSS
                                   </span>
@@ -937,7 +948,7 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                                   <div
                                     style={{
                                       display: 'grid',
-                                      gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))',
+                                      gridTemplateColumns: 'repeat(auto-fit, minmax(195px, 1fr))',
                                       gap: 8,
                                     }}
                                   >
@@ -951,10 +962,16 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                                           padding: '10px 11px',
                                           borderRadius: 9,
                                           background: opt.selected
-                                            ? 'rgba(56, 189, 248, 0.12)'
+                                            ? opt.isCoachFavorite
+                                              ? 'rgba(251, 191, 36, 0.10)'
+                                              : 'rgba(56, 189, 248, 0.12)'
                                             : 'var(--bg-surface)',
                                           border: opt.selected
-                                            ? '1px solid #38bdf8'
+                                            ? opt.isCoachFavorite
+                                              ? '1px solid rgba(251, 191, 36, 0.65)'
+                                              : '1px solid #38bdf8'
+                                            : opt.isCoachFavorite
+                                            ? '1px solid rgba(251, 191, 36, 0.32)'
                                             : '1px solid var(--border-subtle)',
                                           cursor: 'pointer',
                                         }}
@@ -966,16 +983,33 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                                             alignItems: 'center',
                                             gap: 6,
                                             marginBottom: 4,
+                                            flexWrap: 'wrap',
                                           }}
                                         >
                                           <span
                                             style={{
                                               fontSize: 10.5,
                                               fontWeight: 700,
-                                              color: opt.selected ? '#4ade80' : 'var(--text-tertiary)',
+                                              display: 'inline-flex',
+                                              alignItems: 'center',
+                                              gap: 4,
+                                              color: opt.isCoachFavorite
+                                                ? '#fbbf24'
+                                                : opt.selected
+                                                ? '#4ade80'
+                                                : 'var(--text-tertiary)',
                                             }}
                                           >
-                                            {opt.selected ? '✓ Gewählt' : `Option ${opt.optionIndex + 1}`}
+                                            {opt.isCoachFavorite ? (
+                                              <>
+                                                <Star size={12} color="#fbbf24" fill="#fbbf24" />
+                                                Coach-Favorit{opt.selected ? ' · ✓ Aktiv' : ''}
+                                              </>
+                                            ) : opt.selected ? (
+                                              '✓ Gewählt'
+                                            ) : (
+                                              `Option ${opt.optionIndex + 1}`
+                                            )}
                                           </span>
                                           <span className="mono" style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
                                             {opt.durationMin}m · {opt.tss} TSS
@@ -994,6 +1028,20 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                                         <div style={{ fontSize: 11, color: 'var(--text-tertiary)', lineHeight: 1.35 }}>
                                           {opt.focusTag}
                                         </div>
+                                        {opt.favoriteReason && (
+                                          <div
+                                            style={{
+                                              marginTop: 6,
+                                              paddingTop: 6,
+                                              borderTop: '1px solid rgba(251, 191, 36, 0.2)',
+                                              fontSize: 11,
+                                              color: '#fde68a',
+                                              lineHeight: 1.4,
+                                            }}
+                                          >
+                                            {opt.favoriteReason}
+                                          </div>
+                                        )}
                                       </button>
                                     ))}
                                   </div>
