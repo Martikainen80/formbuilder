@@ -364,7 +364,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     setSearching(true);
     setBuilderError(null);
     try {
-      const results = await searchGooglePlaces(searchQuery);
+      const results = await searchGooglePlaces(searchQuery, apiKey);
       setSuggestions(results);
       if (results.length === 0) {
         setBuilderError('Kein Ort gefunden — versuche z. B. "Airolo", "Gotthardpass" oder "Zürich".');
@@ -393,7 +393,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     setBuildingRoute(true);
     setBuilderError(null);
     try {
-      const created = await buildGoogleCyclingRoute(waypoints, customRouteName);
+      const created = await buildGoogleCyclingRoute(waypoints, customRouteName, apiKey);
       onRouteCreated(created);
       setWaypoints([]);
       setCustomRouteName('');
@@ -401,7 +401,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     } catch (err: any) {
       setBuilderError(
         err?.message ||
-          'Route konnte nicht berechnet werden — prüfe, ob Directions & Elevation API im Google Cloud Projekt aktiv sind.'
+          'Route konnte nicht berechnet werden — prüfe, ob Routes API & Elevation API im Google Cloud Projekt aktiv sind.'
       );
     } finally {
       setBuildingRoute(false);

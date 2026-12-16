@@ -93,15 +93,58 @@ export function computeBearingDeg(lat1: number, lng1: number, lat2: number, lng2
 }
 
 /**
- * Searches Swiss & global places/passes via Google Geocoder (works cleanly with Maps JS API).
+ * Searches Swiss & global places/passes via modern Places API (New),
+ * falling back to legacy AutocompleteService and Geocoder.
  */
-export async function searchGooglePlaces(query: string): Promise<GooglePlaceSuggestion[]> {
+export async function searchGooglePlaces(
+  query: string,
+  apiKey?: string
+): Promise<GooglePlaceSuggestion[]> {
   const q = query.trim();
   if (q.length < 2) return [];
+  const key = (apiKey || loadedApiKey || '').trim();
+
+  // 1. Modern Places API (New) — works on all new Google Cloud projects
+  if (key) {
+    try {
+      const res = await fetch('https://places.googleapis.com/v1/places:searchText', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Goog-Api-Key': key,
+          'X-Goog-FieldMask': 'places.id,places.displayName,places.formattedAddress,places.location',
+        },
+        body: JSON.stringify({
+          textQuery: q,
+          languageCode: 'de',
+          regionCode: 'CH',
+          maxResultCount: 5,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.places) && data.places.length > 0) {
+          return data.places
+            .filter((p: any) => p.location?.latitude != null && p.location?.longitude != null)
+            .map((p: any) => ({
+              label: p.displayName?.text
+                ? `${p.displayName.text} — ${p.formattedAddress || ''}`
+                : p.formattedAddress || q,
+              placeId: p.id || String(Math.random()),
+              lat: Number(p.location.latitude),
+              lng: Number(p.location.longitude),
+            }));
+        }
+      }
+    } catch {
+      // Fall through to JS SDK fallbacks
+    }
+  }
+
   const gmaps = (window as any).google?.maps;
   if (!gmaps) return [];
 
-  // Prefer Places AutocompleteService when enabled, fall back to Geocoder
+  // 2. Legacy Places AutocompleteService
   try {
     if (gmaps.places?.AutocompleteService) {
       const ac = new gmaps.places.AutocompleteService();
@@ -148,6 +191,7 @@ export async function searchGooglePlaces(query: string): Promise<GooglePlaceSugg
     // Fall back to Geocoder below
   }
 
+  // 3. Geocoder fallback
   return new Promise((resolve) => {
     const geocoder = new gmaps.Geocoder();
     geocoder.geocode({ address: q, region: 'CH' }, (results: any[], status: string) => {
@@ -167,14 +211,83 @@ export async function searchGooglePlaces(query: string): Promise<GooglePlaceSugg
   });
 }
 
+async function computeViaModernRoutesApi(
+  waypoints: MapWaypoint[],
+  apiKey: string,
+  gmaps: any
+): Promise<{ path: Array<{ lat: number; lng: number }>; summary?: string }> {
+  const origin = {
+    location: { latLng: { latitude: waypoints[0].lat, longitude: waypoints[0].lng } },
+  };
+  const destination = {
+    location: {
+      latLng: {
+        latitude: waypoints[waypoints.length - 1].lat,
+        longitude: waypoints[waypoints.length - 1].lng,
+      },
+    },
+  };
+  const intermediates = waypoints.slice(1, -1).map((wp) => ({
+    location: { latLng: { latitude: wp.lat, longitude: wp.lng } },
+  }));
+
+  const callRoutes = async (travelMode: 'BICYCLE' | 'DRIVE') => {
+    const body: Record<string, any> = {
+      origin,
+      destination,
+      travelMode,
+      polylineQuality: 'OVERVIEW',
+    };
+    if (intermediates.length > 0) body.intermediates = intermediates;
+    if (travelMode === 'DRIVE') {
+      body.routeModifiers = { avoidHighways: true };
+    }
+
+    const res = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Goog-Api-Key': apiKey,
+        'X-Goog-FieldMask': 'routes.polyline.encodedPolyline,routes.description,routes.distanceMeters',
+      },
+      body: JSON.stringify(body),
+    });
+
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => null);
+      const msg = errJson?.error?.message || `HTTP ${res.status}`;
+      throw new Error(`Routes API (${travelMode}): ${msg}`);
+    }
+
+    const data = await res.json();
+    const route = data?.routes?.[0];
+    const encoded = route?.polyline?.encodedPolyline;
+    if (!encoded) {
+      throw new Error(`Routes API (${travelMode}): Keine Route gefunden`);
+    }
+
+    const decoded: any[] = gmaps.geometry.encoding.decodePath(encoded);
+    return {
+      path: decoded.map((pt: any) => ({ lat: pt.lat(), lng: pt.lng() })),
+      summary: route.description || undefined,
+    };
+  };
+
+  try {
+    return await callRoutes('BICYCLE');
+  } catch {
+    return await callRoutes('DRIVE');
+  }
+}
+
 /**
- * Computes a real road/cycling route via Google DirectionsService + ElevationService.
- * Uses BICYCLING mode first and gracefully falls back to DRIVING for Alpine passes where
- * Google Maps lacks explicit bicycle routing data.
+ * Computes a real road/cycling route via modern Google Routes API v2 (BICYCLE -> DRIVE),
+ * with legacy DirectionsService fallback + Google ElevationService (and Open-Meteo fallback).
  */
 export async function buildGoogleCyclingRoute(
   waypoints: MapWaypoint[],
-  customName?: string
+  customName?: string,
+  apiKey?: string
 ): Promise<VirtualRoute> {
   if (waypoints.length < 2) {
     throw new Error('Bitte mindestens Start und Ziel auf der Karte wählen.');
@@ -185,58 +298,86 @@ export async function buildGoogleCyclingRoute(
     throw new Error('Google Maps ist noch nicht geladen.');
   }
 
-  const directionsService = new gmaps.DirectionsService();
-  const origin = { lat: waypoints[0].lat, lng: waypoints[0].lng };
-  const destination = {
-    lat: waypoints[waypoints.length - 1].lat,
-    lng: waypoints[waypoints.length - 1].lng,
-  };
-  const intermediates = waypoints.slice(1, -1).map((wp) => ({
-    location: { lat: wp.lat, lng: wp.lng },
-    stopover: true,
-  }));
+  const key = (apiKey || loadedApiKey || '').trim();
+  let rawPath: Array<{ lat: number; lng: number }> = [];
+  let routeSummary: string | undefined;
+  let lastErrorMsg = '';
 
-  const requestRoute = (travelMode: string) =>
-    new Promise<any>((resolve, reject) => {
-      directionsService.route(
-        {
-          origin,
-          destination,
-          waypoints: intermediates,
-          travelMode,
-          avoidHighways: true,
-        },
-        (result: any, status: string) => {
-          if (status === 'OK' && result?.routes?.[0]) {
-            resolve(result);
-          } else {
-            reject(new Error(`DirectionsService ${travelMode}: ${status}`));
-          }
-        }
-      );
-    });
-
-  let directionsResult: any;
-  try {
-    directionsResult = await requestRoute(gmaps.TravelMode.BICYCLING);
-  } catch {
-    directionsResult = await requestRoute(gmaps.TravelMode.DRIVING);
+  // 1. Try modern Google Routes API v2 first (recommended for all current Google Cloud projects)
+  if (key && gmaps.geometry?.encoding?.decodePath) {
+    try {
+      const res = await computeViaModernRoutesApi(waypoints, key, gmaps);
+      rawPath = res.path;
+      routeSummary = res.summary;
+    } catch (err: any) {
+      lastErrorMsg = err?.message || '';
+    }
   }
 
-  const routeObj = directionsResult.routes[0];
-  const overviewPath: any[] = routeObj.overview_path || [];
-  if (overviewPath.length < 2) {
+  // 2. Fall back to legacy DirectionsService if Routes API was not enabled
+  if (rawPath.length < 2) {
+    try {
+      const directionsService = new gmaps.DirectionsService();
+      const origin = { lat: waypoints[0].lat, lng: waypoints[0].lng };
+      const destination = {
+        lat: waypoints[waypoints.length - 1].lat,
+        lng: waypoints[waypoints.length - 1].lng,
+      };
+      const intermediates = waypoints.slice(1, -1).map((wp) => ({
+        location: { lat: wp.lat, lng: wp.lng },
+        stopover: true,
+      }));
+
+      const requestLegacy = (travelMode: string) =>
+        new Promise<any>((resolve, reject) => {
+          directionsService.route(
+            {
+              origin,
+              destination,
+              waypoints: intermediates,
+              travelMode,
+              avoidHighways: true,
+            },
+            (result: any, status: string) => {
+              if (status === 'OK' && result?.routes?.[0]) resolve(result);
+              else reject(new Error(`DirectionsService ${travelMode}: ${status}`));
+            }
+          );
+        });
+
+      let directionsResult: any;
+      try {
+        directionsResult = await requestLegacy(gmaps.TravelMode.BICYCLING);
+      } catch {
+        directionsResult = await requestLegacy(gmaps.TravelMode.DRIVING);
+      }
+      const routeObj = directionsResult.routes[0];
+      rawPath = (routeObj.overview_path || []).map((pt: any) => ({
+        lat: pt.lat(),
+        lng: pt.lng(),
+      }));
+      routeSummary = routeObj.summary;
+    } catch (legacyErr: any) {
+      const combined = lastErrorMsg || legacyErr?.message || 'REQUEST_DENIED';
+      throw new Error(
+        `Routing abgelehnt (${combined}). Bitte aktiviere in der Google Cloud Console die "Routes API" (und ggf. bei API-Schlüssel-Einschränkungen freigeben).`
+      );
+    }
+  }
+
+  if (rawPath.length < 2) {
     throw new Error('Keine gültige Strassenverbindung zwischen den gewählten Punkten gefunden.');
   }
 
-  // Downsample path to <= 120 vertices for ElevationService
-  const step = Math.max(1, Math.floor(overviewPath.length / 110));
-  const pathForElevation = overviewPath.filter(
-    (_, idx) => idx % step === 0 || idx === overviewPath.length - 1
+  // Downsample path to <= 96 vertices for elevation lookup
+  const step = Math.max(1, Math.floor(rawPath.length / 92));
+  const pathForElevation = rawPath.filter(
+    (_, idx) => idx % step === 0 || idx === rawPath.length - 1
   );
 
   let sampledCoords: Array<{ lat: number; lng: number; eleM: number }> = [];
 
+  // 1. Try Google ElevationService
   try {
     const elevator = new gmaps.ElevationService();
     const elevResults: any[] = await new Promise((resolve, reject) => {
@@ -260,12 +401,31 @@ export async function buildGoogleCyclingRoute(
       eleM: Math.round(r.elevation),
     }));
   } catch {
-    // Fallback without elevation if Elevation API wasn't enabled yet
-    sampledCoords = pathForElevation.map((pt: any) => ({
-      lat: pt.lat(),
-      lng: pt.lng(),
-      eleM: 500,
-    }));
+    // 2. Seamless Open-Meteo Elevation fallback so elevation profile always works
+    try {
+      const lats = pathForElevation.map((p) => p.lat.toFixed(5)).join(',');
+      const lngs = pathForElevation.map((p) => p.lng.toFixed(5)).join(',');
+      const eleRes = await fetch(
+        `https://api.open-meteo.com/v1/elevation?latitude=${lats}&longitude=${lngs}`
+      );
+      const eleJson = await eleRes.json();
+      if (Array.isArray(eleJson?.elevation) && eleJson.elevation.length === pathForElevation.length) {
+        sampledCoords = pathForElevation.map((pt, i) => ({
+          lat: pt.lat,
+          lng: pt.lng,
+          eleM: Math.round(Number(eleJson.elevation[i]) || 500),
+        }));
+      }
+    } catch {
+      // ignore
+    }
+    if (sampledCoords.length === 0) {
+      sampledCoords = pathForElevation.map((pt) => ({
+        lat: pt.lat,
+        lng: pt.lng,
+        eleM: 500,
+      }));
+    }
   }
 
   // Compute cumulative distance & smoothed grade %
@@ -316,7 +476,7 @@ export async function buildGoogleCyclingRoute(
   const avgGradePct = Number(((elevGain / Math.max(100, totalKm * 1000)) * 100).toFixed(1));
   const summaryName =
     customName?.trim() ||
-    routeObj.summary ||
+    routeSummary ||
     `Google Route (${totalKm.toFixed(1)} km)`;
 
   return {
