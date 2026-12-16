@@ -448,15 +448,27 @@ export async function askGeminiCoach(
       });
 
       const priorMessages = history.slice(0, -1).slice(-16);
-      const chatHistory = priorMessages
-        .filter((m) => m.text && m.text.trim().length > 0)
-        .map((m) => ({
-          role: m.role === 'assistant' ? ('model' as const) : ('user' as const),
-          parts: [{ type: 'text' as const, text: m.text }],
-        }));
+      const chatHistory: Array<{ role: 'user' | 'model'; parts: Array<{ type: 'text'; text: string }> }> = [];
 
+      for (const m of priorMessages) {
+        const text = m.text?.trim();
+        if (!text) continue;
+        const role: 'user' | 'model' = m.role === 'assistant' ? 'model' : 'user';
+        const prev = chatHistory[chatHistory.length - 1];
+        if (prev && prev.role === role) {
+          // Merge consecutive same-role messages so Gemini never sees user->user or model->model
+          prev.parts[0].text = `${prev.parts[0].text}\n\n${text}`;
+        } else {
+          chatHistory.push({ role, parts: [{ type: 'text' as const, text }] });
+        }
+      }
+
+      // Gemini requires history to start with 'user' and end with 'model' before sendMessage(userPrompt)
       while (chatHistory.length > 0 && chatHistory[0].role !== 'user') {
         chatHistory.shift();
+      }
+      while (chatHistory.length > 0 && chatHistory[chatHistory.length - 1].role !== 'model') {
+        chatHistory.pop();
       }
 
       const chat = model.startChat({ history: chatHistory });
