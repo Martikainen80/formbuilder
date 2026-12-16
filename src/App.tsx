@@ -40,6 +40,7 @@ import {
 } from './services/firebase/syncService';
 import {
   deriveDefaultWeeklyFocus,
+  generateActivityCoachFeedback,
   getCurrentIsoWeekKey,
   type CoachActionPayload,
 } from './services/coach/geminiService';
@@ -123,6 +124,9 @@ export default function App() {
   );
   const [savedWeeklyFocus, setSavedWeeklyFocus] = useState<WeeklyFocusGoal | null>(() =>
     loadSaved<WeeklyFocusGoal | null>('fb_weekly_focus', null)
+  );
+  const [activityFeedback, setActivityFeedback] = useState<Record<string, string>>(() =>
+    loadSaved<Record<string, string>>('fb_activity_feedback', {})
   );
   const [trainerLabel, setTrainerLabel] = useState<string>('Simulator aktiv');
   const [trainerConnected, setTrainerConnected] = useState<boolean>(false);
@@ -236,6 +240,7 @@ export default function App() {
           if (remote.coachMessages) setCoachMessages(remote.coachMessages);
           if (Array.isArray(remote.coachMemory)) setCoachMemory(remote.coachMemory);
           if (remote.weeklyFocus) setSavedWeeklyFocus(remote.weeklyFocus);
+          if (remote.activityFeedback) setActivityFeedback((prev) => ({ ...prev, ...remote.activityFeedback }));
         }
         if (cachedWhoop && (cachedWhoop.connected || cachedWhoop.history.length > 0)) {
           applyWhoopResult(cachedWhoop.history, cachedWhoop.body, cachedWhoop.connected, cachedWhoop.workouts);
@@ -296,6 +301,7 @@ export default function App() {
           coachMessages,
           coachMemory,
           weeklyFocus: savedWeeklyFocus,
+          activityFeedback,
         });
         setCloudSyncStatus('synced');
         setLastSyncedAt(new Date().toLocaleTimeString('de-CH', { hour: '2-digit', minute: '2-digit' }));
@@ -316,6 +322,7 @@ export default function App() {
     coachMessages,
     coachMemory,
     savedWeeklyFocus,
+    activityFeedback,
   ]);
 
   // Persist user customizations locally across sessions
@@ -328,13 +335,24 @@ export default function App() {
       localStorage.setItem('fb_week_overrides', JSON.stringify(weekOverrides));
       localStorage.setItem('fb_activities', JSON.stringify(activities));
       localStorage.setItem('fb_coach_memory', JSON.stringify(coachMemory));
+      localStorage.setItem('fb_activity_feedback', JSON.stringify(activityFeedback));
       if (savedWeeklyFocus) {
         localStorage.setItem('fb_weekly_focus', JSON.stringify(savedWeeklyFocus));
       }
     } catch {
       // Ignore storage quota errors
     }
-  }, [profile, seasonPlan, seasonEvents, defaultAvailability, weekOverrides, activities, coachMemory, savedWeeklyFocus]);
+  }, [
+    profile,
+    seasonPlan,
+    seasonEvents,
+    defaultAvailability,
+    weekOverrides,
+    activities,
+    coachMemory,
+    savedWeeklyFocus,
+    activityFeedback,
+  ]);
 
   // Merge FormBuilder activities + WHOOP workouts with automatic duplicate detection
   const mergedActivities = useMemo<RideActivity[]>(() => {
@@ -576,6 +594,16 @@ export default function App() {
     }
   };
 
+  const handleGenerateActivityFeedback = async (activity: RideActivity) => {
+    const feedback = await generateActivityCoachFeedback(activity, {
+      profile,
+      formSummary,
+      latestWhoop,
+      weeklyFocus: activeWeeklyFocus,
+    });
+    setActivityFeedback((prev) => ({ ...prev, [activity.id]: feedback }));
+  };
+
   const handleSaveActivity = (activity: RideActivity) => {
     const enriched: RideActivity = {
       ...activity,
@@ -590,6 +618,11 @@ export default function App() {
       }
       return [enriched, ...prev];
     });
+
+    // Automatically generate & store a concise Coach assessment for newly saved rides
+    if (isNew) {
+      void handleGenerateActivityFeedback(enriched);
+    }
 
     // Detect spontaneous long/heavy ride -> offer 1-click weekly rebalance
     if (isNew && (enriched.tss >= 85 || enriched.durationMin >= 90)) {
@@ -865,6 +898,8 @@ export default function App() {
               formSummary={formSummary}
               whoopHistory={whoopHistory}
               activities={mergedActivities}
+              activityFeedback={activityFeedback}
+              onGenerateActivityFeedback={handleGenerateActivityFeedback}
               onUpdateProfile={handleProfileUpdate}
               onAdoptTierGoal={(goalStatement, targetFtp) =>
                 setSeasonPlan((prev) => ({

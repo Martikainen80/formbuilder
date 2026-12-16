@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Activity, ArrowDownRight, ArrowRight, ArrowUpRight, HeartPulse, Share2, Zap } from 'lucide-react';
+import { Activity, ArrowDownRight, ArrowRight, ArrowUpRight, HeartPulse, Share2, Sparkles, Zap } from 'lucide-react';
 import { evaluateFitnessProfile, getKarvonenHrZones } from '../services/fitness/physiologyEngine';
 import type { FormSummary, PmcPoint, RideActivity, RiderProfile, WhoopDayMetric } from '../types/cycling';
 import { FitnessProfileCard } from './FitnessProfileCard';
@@ -11,6 +11,8 @@ interface AnalyticsPageProps {
   formSummary: FormSummary;
   whoopHistory: WhoopDayMetric[];
   activities: RideActivity[];
+  activityFeedback: Record<string, string>;
+  onGenerateActivityFeedback: (activity: RideActivity) => Promise<void>;
   onUpdateProfile: (next: RiderProfile) => void;
   onAdoptTierGoal: (goalStatement: string, targetFtp: number) => void;
   onSyncStrava: (activityId: string) => void;
@@ -99,6 +101,8 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
   formSummary,
   whoopHistory,
   activities,
+  activityFeedback,
+  onGenerateActivityFeedback,
   onUpdateProfile,
   onAdoptTierGoal,
   onSyncStrava,
@@ -106,6 +110,17 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
   const [chartTab, setChartTab] = useState<'efficiency' | 'pmc' | 'whoop'>('efficiency');
   const [historyFilter, setHistoryFilter] = useState<'all' | 'formbuilder' | 'whoop'>('all');
   const [showProDetails, setShowProDetails] = useState(false);
+  const [loadingFeedbackId, setLoadingFeedbackId] = useState<string | null>(null);
+
+  const handleRequestFeedback = async (act: RideActivity) => {
+    if (loadingFeedbackId) return;
+    setLoadingFeedbackId(act.id);
+    try {
+      await onGenerateActivityFeedback(act);
+    } finally {
+      setLoadingFeedbackId(null);
+    }
+  };
 
   const latestWhoopRhr = whoopHistory[whoopHistory.length - 1]?.restingHr ?? profile.restingHrBaseline;
   const karvonenZones = getKarvonenHrZones(profile.maxHr, latestWhoopRhr);
@@ -553,6 +568,19 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
                       </div>
                     )}
 
+                    {!activityFeedback[act.id] && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={loadingFeedbackId === act.id}
+                        onClick={() => handleRequestFeedback(act)}
+                        title="Einschätzung vom Gemini Coach für diese Einheit speichern"
+                      >
+                        <Sparkles size={13} color="#38bdf8" />
+                        {loadingFeedbackId === act.id ? 'Analysiert...' : 'Coach-Fazit'}
+                      </button>
+                    )}
+
                     {!isWhoopOnly &&
                       (act.stravaSynced ? (
                         <span className="tag tag-green">Strava ✓</span>
@@ -567,6 +595,31 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
                         </button>
                       ))}
                   </div>
+
+                  {activityFeedback[act.id] && (
+                    <div
+                      style={{
+                        flexBasis: '100%',
+                        marginTop: 4,
+                        padding: '9px 12px',
+                        borderRadius: 10,
+                        background: 'rgba(56, 189, 248, 0.07)',
+                        border: '1px solid rgba(56, 189, 248, 0.2)',
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        gap: 8,
+                        fontSize: 12.5,
+                        lineHeight: 1.45,
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      <Sparkles size={14} color="#38bdf8" style={{ flexShrink: 0, marginTop: 2 }} />
+                      <div>
+                        <strong style={{ color: 'var(--text-primary)', fontWeight: 600 }}>Coach-Fazit: </strong>
+                        {activityFeedback[act.id]}
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })

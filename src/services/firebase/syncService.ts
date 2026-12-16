@@ -28,6 +28,7 @@ export interface CloudUserState {
   coachMessages: CoachMessage[];
   coachMemory?: CoachMemoryNote[];
   weeklyFocus?: WeeklyFocusGoal | null;
+  activityFeedback?: Record<string, string>;
 }
 
 export function subscribeToAuth(callback: (user: User | null) => void): () => void {
