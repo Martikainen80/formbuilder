@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Award, Check, Mountain, Target } from 'lucide-react';
 import { COGGAN_TIERS, evaluateFitnessProfile } from '../services/fitness/physiologyEngine';
 import type { RiderProfile } from '../types/cycling';
+import { NumberField } from './NumberField';
 
 interface FitnessProfileCardProps {
   profile: RiderProfile;
@@ -97,28 +98,24 @@ export const FitnessProfileCard: React.FC<FitnessProfileCardProps> = ({
       >
         <div className="field">
           <label htmlFor="fp-height">Grösse (cm)</label>
-          <input
+          <NumberField
             id="fp-height"
-            type="number"
-            className="text-input mono"
             value={profile.heightCm || 179}
-            onChange={(e) =>
-              onUpdateProfile({ ...profile, heightCm: Math.max(140, Math.min(220, Number(e.target.value) || 179)) })
-            }
+            min={140}
+            max={220}
+            onCommit={(heightCm) => onUpdateProfile({ ...profile, heightCm })}
           />
         </div>
 
         <div className="field">
           <label htmlFor="fp-weight">Gewicht (kg)</label>
-          <input
+          <NumberField
             id="fp-weight"
-            type="number"
-            step="0.5"
-            className="text-input mono"
             value={profile.weightKg}
-            onChange={(e) =>
-              onUpdateProfile({ ...profile, weightKg: Math.max(40, Math.min(150, Number(e.target.value) || 74)) })
-            }
+            min={40}
+            max={160}
+            allowDecimal
+            onCommit={(weightKg) => onUpdateProfile({ ...profile, weightKg })}
           />
         </div>
 
@@ -139,45 +136,45 @@ export const FitnessProfileCard: React.FC<FitnessProfileCardProps> = ({
 
         <div className="field">
           <label htmlFor="fp-ftp">FTP (W)</label>
-          <input
+          <NumberField
             id="fp-ftp"
-            type="number"
-            className="text-input mono"
             value={profile.ftp}
-            onChange={(e) => updateBest('ftp', Number(e.target.value))}
+            min={80}
+            max={600}
+            onCommit={(v) => updateBest('ftp', v)}
           />
         </div>
 
         <div className="field">
           <label htmlFor="fp-5m">5 Min (W)</label>
-          <input
+          <NumberField
             id="fp-5m"
-            type="number"
-            className="text-input mono"
             value={bests.m5}
-            onChange={(e) => updateBest('m5', Number(e.target.value))}
+            min={100}
+            max={750}
+            onCommit={(v) => updateBest('m5', v)}
           />
         </div>
 
         <div className="field">
           <label htmlFor="fp-1m">1 Min (W)</label>
-          <input
+          <NumberField
             id="fp-1m"
-            type="number"
-            className="text-input mono"
             value={bests.m1}
-            onChange={(e) => updateBest('m1', Number(e.target.value))}
+            min={120}
+            max={1200}
+            onCommit={(v) => updateBest('m1', v)}
           />
         </div>
 
         <div className="field">
           <label htmlFor="fp-5s">5 Sek (W)</label>
-          <input
+          <NumberField
             id="fp-5s"
-            type="number"
-            className="text-input mono"
             value={bests.s5}
-            onChange={(e) => updateBest('s5', Number(e.target.value))}
+            min={200}
+            max={2200}
+            onCommit={(v) => updateBest('s5', v)}
           />
         </div>
       </div>

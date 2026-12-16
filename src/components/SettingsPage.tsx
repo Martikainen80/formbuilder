@@ -2,6 +2,7 @@ import React from 'react';
 import { CheckCircle2, Cloud, KeyRound, Link2, LogIn, LogOut, RefreshCw } from 'lucide-react';
 import { isFirebaseConfigured } from '../services/firebase/client';
 import type { IntegrationState, RiderProfile, TrainerModel } from '../types/cycling';
+import { NumberField } from './NumberField';
 
 interface SettingsPageProps {
   profile: RiderProfile;
@@ -45,13 +46,29 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const apiBaseConfigured =
     isFirebaseConfigured || Boolean(import.meta.env.VITE_API_BASE_URL) || isFirebaseHost;
 
+  const sourceBadge = (src: 'whoop' | 'formbuilder') => (
+    <span
+      style={{
+        fontSize: 10,
+        fontWeight: 600,
+        padding: '1px 6px',
+        borderRadius: 999,
+        marginLeft: 6,
+        background: src === 'whoop' ? 'rgba(34, 197, 94, 0.14)' : 'rgba(56, 189, 248, 0.14)',
+        color: src === 'whoop' ? '#4ade80' : '#38bdf8',
+      }}
+    >
+      {src === 'whoop' ? 'WHOOP Auto' : 'FormBuilder'}
+    </span>
+  );
+
   return (
     <>
       <header className="page-header">
         <div>
           <h1 className="page-title">Einstellungen & Verbindungen</h1>
           <p className="page-subtitle">
-            Athletenprofil, Smart-Trainer-Präferenz sowie Firebase Cloud-Sync, Vertex AI / Gemini, Whoop, Strava und Mapbox.
+            Athletenprofil, Smart-Trainer-Präferenz sowie Firebase Cloud-Sync, Gemini Coach, WHOOP & Strava.
           </p>
         </div>
       </header>
@@ -60,74 +77,87 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         {/* Rider Profile */}
         <div className="surface-card">
           <div className="card-header">
-            <span className="card-title">Athletenprofil & Trainingszonen</span>
+            <div>
+              <span className="card-title">Athletenprofil & Trainingszonen</span>
+              <div className="card-meta">
+                Einfach antippen & direkt Zahl eintippen — grüne Werte kommen automatisch von WHOOP
+              </div>
+            </div>
           </div>
 
           <div className="form-grid">
             <div className="field">
-              <label htmlFor="field-ftp">FTP (Watt)</label>
-              <input
+              <label htmlFor="field-ftp">
+                FTP (Watt) {sourceBadge('formbuilder')}
+              </label>
+              <NumberField
                 id="field-ftp"
-                type="number"
-                className="text-input mono"
                 value={profile.ftp}
-                onChange={(e) => onUpdateProfile({ ...profile, ftp: Math.max(80, Number(e.target.value) || 200) })}
+                min={80}
+                max={600}
+                onCommit={(ftp) =>
+                  onUpdateProfile({ ...profile, ftp, powerBests: { ...profile.powerBests, ftp } })
+                }
               />
             </div>
 
             <div className="field">
-              <label htmlFor="field-weight">Gewicht (kg)</label>
-              <input
+              <label htmlFor="field-weight">
+                Gewicht (kg) {sourceBadge('whoop')}
+              </label>
+              <NumberField
                 id="field-weight"
-                type="number"
-                step="0.5"
-                className="text-input mono"
                 value={profile.weightKg}
-                onChange={(e) =>
-                  onUpdateProfile({ ...profile, weightKg: Math.max(40, Number(e.target.value) || 70) })
-                }
+                min={40}
+                max={160}
+                allowDecimal
+                onCommit={(weightKg) => onUpdateProfile({ ...profile, weightKg })}
               />
             </div>
 
             <div className="field">
-              <label htmlFor="field-height">Grösse (cm)</label>
-              <input
+              <label htmlFor="field-height">
+                Grösse (cm) {sourceBadge('whoop')}
+              </label>
+              <NumberField
                 id="field-height"
-                type="number"
-                className="text-input mono"
                 value={profile.heightCm || 179}
-                onChange={(e) =>
-                  onUpdateProfile({ ...profile, heightCm: Math.max(140, Number(e.target.value) || 179) })
-                }
+                min={140}
+                max={220}
+                onCommit={(heightCm) => onUpdateProfile({ ...profile, heightCm })}
               />
             </div>
 
             <div className="field">
-              <label htmlFor="field-maxhr">Max. Herzfrequenz (bpm)</label>
-              <input
+              <label htmlFor="field-maxhr">
+                Max. Herzfrequenz (bpm) {sourceBadge('whoop')}
+              </label>
+              <NumberField
                 id="field-maxhr"
-                type="number"
-                className="text-input mono"
                 value={profile.maxHr}
-                onChange={(e) => onUpdateProfile({ ...profile, maxHr: Number(e.target.value) || 185 })}
+                min={120}
+                max={230}
+                onCommit={(maxHr) => onUpdateProfile({ ...profile, maxHr })}
               />
             </div>
 
             <div className="field">
-              <label htmlFor="field-rhr">Ruhepuls Baseline (bpm)</label>
-              <input
+              <label htmlFor="field-rhr">
+                Ruhepuls Baseline (bpm) {sourceBadge('whoop')}
+              </label>
+              <NumberField
                 id="field-rhr"
-                type="number"
-                className="text-input mono"
                 value={profile.restingHrBaseline}
-                onChange={(e) =>
-                  onUpdateProfile({ ...profile, restingHrBaseline: Number(e.target.value) || 48 })
-                }
+                min={30}
+                max={100}
+                onCommit={(restingHrBaseline) => onUpdateProfile({ ...profile, restingHrBaseline })}
               />
             </div>
 
             <div className="field">
-              <label htmlFor="field-trainer">Bevorzugte Rolle</label>
+              <label htmlFor="field-trainer">
+                Bevorzugte Rolle {sourceBadge('formbuilder')}
+              </label>
               <select
                 id="field-trainer"
                 className="text-input"
