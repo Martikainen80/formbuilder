@@ -5,6 +5,8 @@ import {
   CalendarClock,
   CalendarPlus,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Lock,
   Mic,
   MicOff,
@@ -84,6 +86,38 @@ const MEMORY_CATEGORY_LABEL: Record<CoachMemoryNote['category'], string> = {
   schedule: 'Zeitplan',
 };
 
+function renderInlineBold(text: string): React.ReactNode {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return <strong key={idx}>{part.slice(2, -2)}</strong>;
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
+const FormattedChatText: React.FC<{ text: string; muted?: boolean }> = ({ text, muted }) => {
+  const lines = text.split('\n');
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 5, color: muted ? 'var(--text-secondary)' : undefined }}>
+      {lines.map((line, i) => {
+        const trimmed = line.trim();
+        if (!trimmed) return <div key={i} style={{ height: 4 }} />;
+        const bulletMatch = trimmed.match(/^([-*•])\s+(.*)$/);
+        if (bulletMatch) {
+          return (
+            <div key={i} style={{ display: 'flex', gap: 7, paddingLeft: 2 }}>
+              <span style={{ color: '#38bdf8', fontWeight: 700 }}>•</span>
+              <span>{renderInlineBold(bulletMatch[2])}</span>
+            </div>
+          );
+        }
+        return <div key={i}>{renderInlineBold(line)}</div>;
+      })}
+    </div>
+  );
+};
+
 export const CoachPage: React.FC<CoachPageProps> = ({
   profile,
   seasonPlan,
@@ -116,17 +150,49 @@ export const CoachPage: React.FC<CoachPageProps> = ({
   const [aiStatus, setAiStatus] = useState<'ready' | 'live' | 'fallback'>('ready');
   const [aiErrorDetail, setAiErrorDetail] = useState<string | null>(null);
   const [showWeekEditor, setShowWeekEditor] = useState(false);
+  const [focusExpanded, setFocusExpanded] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth > 820 : true
+  );
   const [newMemoryText, setNewMemoryText] = useState('');
 
   const stopListenRef = useRef<(() => void) | null>(null);
   const conversationModeRef = useRef(false);
   const messagesRef = useRef(messages);
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const messagesBoxRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const scrollChatToBottom = (smooth = true) => {
+    const box = messagesBoxRef.current;
+    if (!box) return;
+    box.scrollTo({
+      top: box.scrollHeight,
+      behavior: smooth ? 'smooth' : 'auto',
+    });
+  };
 
   useEffect(() => {
     conversationModeRef.current = conversationMode;
     messagesRef.current = messages;
   }, [conversationMode, messages]);
+
+  // Keep inner chat scrolled smoothly without jumping the outer page on mobile
+  useEffect(() => {
+    scrollChatToBottom(true);
+  }, [messages.length, loading]);
+
+  useEffect(() => {
+    if (streamingText) {
+      scrollChatToBottom(false);
+    }
+  }, [streamingText]);
+
+  // Auto-grow textarea smoothly (1 to 5 lines)
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(132, el.scrollHeight)}px`;
+  }, [input]);
 
   useEffect(() => {
     if (initialDraft && initialDraft.trim().length > 0) {
@@ -134,7 +200,7 @@ export const CoachPage: React.FC<CoachPageProps> = ({
       onClearInitialDraft?.();
       const timer = window.setTimeout(() => {
         setInput(draftText);
-        document.getElementById('input-coach-prompt')?.focus();
+        textareaRef.current?.focus();
       }, 40);
       return () => window.clearTimeout(timer);
     }
@@ -216,7 +282,7 @@ export const CoachPage: React.FC<CoachPageProps> = ({
         },
         (partialText) => {
           setStreamingText(partialText);
-          bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+          scrollChatToBottom(false);
         }
       );
 
@@ -252,7 +318,7 @@ export const CoachPage: React.FC<CoachPageProps> = ({
     } finally {
       setLoading(false);
       setStreamingText('');
-      setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
+      setTimeout(() => scrollChatToBottom(true), 60);
     }
   };
 
@@ -331,11 +397,12 @@ export const CoachPage: React.FC<CoachPageProps> = ({
         </div>
       </header>
 
-      {/* Locked Weekly Focus Card */}
+      {/* Locked Weekly Focus Card (compact on mobile, expandable anytime) */}
       <section
         className="surface-card"
         style={{
-          marginBottom: 16,
+          marginBottom: 12,
+          padding: focusExpanded ? undefined : '10px 14px',
           borderColor: 'rgba(56, 189, 248, 0.32)',
           background: 'linear-gradient(135deg, rgba(14, 165, 233, 0.08), rgba(15, 23, 42, 0.6))',
         }}
@@ -344,57 +411,82 @@ export const CoachPage: React.FC<CoachPageProps> = ({
           style={{
             display: 'flex',
             justifyContent: 'space-between',
-            alignItems: 'flex-start',
-            gap: 12,
+            alignItems: focusExpanded ? 'flex-start' : 'center',
+            gap: 10,
             flexWrap: 'wrap',
           }}
         >
-          <div style={{ flex: '1 1 360px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 6 }}>
-              <span className="tag tag-blue">
-                <Target size={12} /> Wochenfokus · {weeklyFocus.weekKey}
+          <div style={{ flex: '1 1 260px', minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: focusExpanded ? 6 : 0 }}>
+              <span className="tag tag-blue" style={{ fontSize: 11 }}>
+                <Target size={11} /> {weeklyFocus.weekKey}
               </span>
-              <span className="tag tag-green">
-                <Lock size={11} /> Fokus stabil
-              </span>
-              <span className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                Ziel: {currentWeek?.totalTss ?? weeklyFocus.targetTss} TSS ·{' '}
+              {!focusExpanded && (
+                <strong style={{ fontSize: 13.5, color: 'var(--text-primary)' }}>{weeklyFocus.title}</strong>
+              )}
+              {focusExpanded && (
+                <span className="tag tag-green">
+                  <Lock size={11} /> Fokus stabil
+                </span>
+              )}
+              <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                {currentWeek?.totalTss ?? weeklyFocus.targetTss} TSS ·{' '}
                 {currentWeek ? `${(currentWeek.totalMin / 60).toFixed(1)} h` : `${seasonPlan.baselineWeeklyHours} h`}
               </span>
             </div>
-            <h2 style={{ fontSize: 17, fontWeight: 700, margin: '2px 0 4px' }}>{weeklyFocus.title}</h2>
-            <p style={{ fontSize: 13, color: 'var(--text-secondary)', margin: 0, lineHeight: 1.5 }}>
-              {weeklyFocus.objective}
-            </p>
-            {weeklyFocus.keySessions.length > 0 && (
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 10 }}>
-                {weeklyFocus.keySessions.map((ks) => (
-                  <span
-                    key={ks}
-                    style={{
-                      fontSize: 11.5,
-                      padding: '3px 9px',
-                      borderRadius: 999,
-                      background: 'rgba(255,255,255,0.06)',
-                      border: '1px solid var(--border-subtle)',
-                      color: 'var(--text-primary)',
-                    }}
-                  >
-                    ★ {ks}
-                  </span>
-                ))}
-              </div>
+
+            {focusExpanded && (
+              <>
+                <h2 style={{ fontSize: 16.5, fontWeight: 700, margin: '2px 0 4px' }}>{weeklyFocus.title}</h2>
+                <p style={{ fontSize: 13, color: 'var(--text-secondary)', margin: 0, lineHeight: 1.5 }}>
+                  {weeklyFocus.objective}
+                </p>
+                {weeklyFocus.keySessions.length > 0 && (
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 10 }}>
+                    {weeklyFocus.keySessions.map((ks) => (
+                      <span
+                        key={ks}
+                        style={{
+                          fontSize: 11.5,
+                          padding: '3px 9px',
+                          borderRadius: 999,
+                          background: 'rgba(255,255,255,0.06)',
+                          border: '1px solid var(--border-subtle)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        ★ {ks}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </>
             )}
           </div>
 
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => setShowWeekEditor((v) => !v)}
-          >
-            <CalendarClock size={14} />
-            {showWeekEditor ? 'Tage ausblenden' : 'Tage diese Woche anpassen'}
-          </button>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              style={{ padding: '4px 8px', fontSize: 11.5 }}
+              onClick={() => setFocusExpanded((v) => !v)}
+            >
+              {focusExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+              {focusExpanded ? 'Kompakt' : 'Details'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              style={{ padding: '4px 9px', fontSize: 11.5 }}
+              onClick={() => {
+                setShowWeekEditor((v) => !v);
+                if (!showWeekEditor) setFocusExpanded(true);
+              }}
+            >
+              <CalendarClock size={13} />
+              {showWeekEditor ? 'Tage ausblenden' : 'Tage anpassen'}
+            </button>
+          </div>
         </div>
 
         {showWeekEditor && (
@@ -465,7 +557,7 @@ export const CoachPage: React.FC<CoachPageProps> = ({
       <div className="coach-layout">
         {/* Chat Panel */}
         <section className="chat-container" aria-label="Coach Chat">
-          <div className="chat-messages">
+          <div className="chat-messages" ref={messagesBoxRef}>
             {messages.map((msg) => (
               <div key={msg.id} className={`chat-bubble ${msg.role}`}>
                 <div className="chat-role" style={{ justifyContent: 'space-between' }}>
@@ -505,7 +597,7 @@ export const CoachPage: React.FC<CoachPageProps> = ({
                   )}
                 </div>
 
-                <div style={{ whiteSpace: 'pre-line' }}>{msg.text}</div>
+                <FormattedChatText text={msg.text} />
 
                 {msg.appliedActions && msg.appliedActions.length > 0 && (
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 10 }}>
@@ -578,17 +670,17 @@ export const CoachPage: React.FC<CoachPageProps> = ({
                   <span>·</span>
                   <span>schreibt live...</span>
                 </div>
-                <div style={{ whiteSpace: 'pre-line', color: streamingText ? 'var(--text-primary)' : 'var(--text-secondary)' }}>
-                  {streamingText || 'Analysiere WHOOP-Trend, Wochenfokus & Trainingsbilanz...'}
-                </div>
+                <FormattedChatText
+                  text={streamingText || 'Analysiere WHOOP-Trend, Wochenfokus & Trainingsbilanz...'}
+                  muted={!streamingText}
+                />
               </div>
             )}
-            <div ref={bottomRef} />
           </div>
 
           <div className="chat-prompts">
             {QUICK_PROMPTS.map((qp) => (
-              <button key={qp} className="prompt-chip" onClick={() => handleSend(qp)}>
+              <button key={qp} type="button" className="prompt-chip" onClick={() => handleSend(qp)}>
                 {qp}
               </button>
             ))}
@@ -601,35 +693,50 @@ export const CoachPage: React.FC<CoachPageProps> = ({
               handleSend();
             }}
           >
-            {speechSupported && (
+            <div className="chat-composer-pill">
+              <textarea
+                id="input-coach-prompt"
+                ref={textareaRef}
+                rows={1}
+                className="chat-textarea"
+                placeholder={
+                  listening
+                    ? 'Höre zu — sprich einfach los...'
+                    : 'Frag deinen Coach...'
+                }
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey && window.innerWidth > 820) {
+                    e.preventDefault();
+                    handleSend();
+                  }
+                }}
+              />
+              {speechSupported && (
+                <button
+                  id="btn-coach-mic"
+                  type="button"
+                  className={`chat-icon-btn mic ${listening ? 'active' : ''}`}
+                  onClick={handleToggleVoiceInput}
+                  disabled={loading}
+                  title={listening ? 'Aufnahme stoppen' : 'Per Sprache eingeben'}
+                  aria-label={listening ? 'Aufnahme stoppen' : 'Per Sprache eingeben'}
+                >
+                  {listening ? <MicOff size={17} /> : <Mic size={17} />}
+                </button>
+              )}
               <button
-                id="btn-coach-mic"
-                type="button"
-                className={`btn ${listening ? 'btn-danger' : 'btn-secondary'}`}
-                onClick={handleToggleVoiceInput}
-                disabled={loading}
-                title={listening ? 'Aufnahme stoppen' : 'Einmal sprechen'}
+                id="btn-coach-send"
+                type="submit"
+                className="chat-icon-btn send"
+                disabled={loading || !input.trim()}
+                title="Nachricht senden"
+                aria-label="Nachricht senden"
               >
-                {listening ? <MicOff size={15} /> : <Mic size={15} />}
-                {listening ? 'Höre zu...' : 'Sprechen'}
+                <Send size={16} />
               </button>
-            )}
-            <input
-              id="input-coach-prompt"
-              type="text"
-              className="text-input"
-              placeholder={
-                listening
-                  ? 'Sprich jetzt ganz normal mit deinem Coach...'
-                  : 'Frag deinen Coach oder verschiebe direkt Trainingstage (z. B. «Mittwoch fällt aus»)...'
-              }
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-            />
-            <button id="btn-coach-send" type="submit" className="btn btn-primary" disabled={loading || !input.trim()}>
-              <Send size={15} />
-              Senden
-            </button>
+            </div>
           </form>
         </section>
 
