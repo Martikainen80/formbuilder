@@ -205,6 +205,33 @@ function findWaypointInsertIndex(
   return waypoints.length - 1;
 }
 
+/**
+ * Komoot-style minimum-detour insertion: finds the leg (i -> i+1) where inserting a new
+ * intermediate waypoint adds the smallest geographic detour between Start and Ziel.
+ */
+function findBestGeographicInsertionIndex(
+  waypoints: MapWaypoint[],
+  lat: number,
+  lng: number
+): number {
+  if (waypoints.length < 2) return waypoints.length;
+  const dist = (aLat: number, aLng: number, bLat: number, bLng: number) =>
+    Math.hypot(aLat - bLat, (aLng - bLng) * Math.cos(((aLat + bLat) * Math.PI) / 360));
+
+  let bestIdx = waypoints.length - 1;
+  let bestDetour = Infinity;
+  for (let i = 0; i < waypoints.length - 1; i++) {
+    const a = waypoints[i];
+    const b = waypoints[i + 1];
+    const detour = dist(a.lat, a.lng, lat, lng) + dist(lat, lng, b.lat, b.lng) - dist(a.lat, a.lng, b.lat, b.lng);
+    if (detour < bestDetour) {
+      bestDetour = detour;
+      bestIdx = i + 1;
+    }
+  }
+  return bestIdx;
+}
+
 const PlannerElevationChart: React.FC<{
   points: RoutePoint[];
   hoverPoint: RoutePoint | null;
@@ -338,6 +365,7 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
   const previewCasingRef = useRef<any>(null);
   const previewPolyRef = useRef<any>(null);
   const hoverMarkerRef = useRef<any>(null);
+  const pendingMarkerRef = useRef<any>(null);
   const routeReqIdRef = useRef<number>(0);
   const waypointsRef = useRef<MapWaypoint[]>([]);
   const livePreviewRef = useRef<VirtualRoute | null>(null);
@@ -346,6 +374,7 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
   const [suggestions, setSuggestions] = useState<GooglePlaceSuggestion[]>([]);
   const [searching, setSearching] = useState(false);
   const [waypoints, setWaypoints] = useState<MapWaypoint[]>([]);
+  const [pendingPoint, setPendingPoint] = useState<MapWaypoint | null>(null);
   const [routingProfile, setRoutingProfile] = useState<RoutingProfile>('road_bike');
   const [plannerMapStyle, setPlannerMapStyle] = useState<'terrain' | 'roadmap' | 'hybrid'>('terrain');
   const [livePreviewRoute, setLivePreviewRoute] = useState<VirtualRoute | null>(null);
@@ -496,8 +525,15 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
 
       map.addListener('click', (e: any) => {
         if (!e?.latLng) return;
-        setWaypoints((prev) => [...prev, { lat: e.latLng.lat(), lng: e.latLng.lng() }]);
+        const pt: MapWaypoint = { lat: e.latLng.lat(), lng: e.latLng.lng() };
         setBuilderError(null);
+        if (waypointsRef.current.length < 2) {
+          setWaypoints((prev) => [...prev, pt]);
+          setPendingPoint(null);
+        } else {
+          // Komoot-style choice once Start & Ziel are set!
+          setPendingPoint(pt);
+        }
       });
 
       mapInstanceRef.current = map;
@@ -512,6 +548,8 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
       previewPolyRef.current = null;
       hoverMarkerRef.current?.setMap(null);
       hoverMarkerRef.current = null;
+      pendingMarkerRef.current?.setMap(null);
+      pendingMarkerRef.current = null;
       mapInstanceRef.current = null;
     };
   }, [plannerOpen, mapsReady]);
@@ -702,6 +740,72 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
     }
   }, [hoverElevPoint]);
 
+  // Show glowing amber pin at the clicked spot while Komoot-style choice menu is open
+  useEffect(() => {
+    const gmaps = (window as any).google?.maps;
+    const map = mapInstanceRef.current;
+    if (!gmaps || !map) return;
+
+    if (!pendingPoint) {
+      if (pendingMarkerRef.current) {
+        pendingMarkerRef.current.setMap(null);
+        pendingMarkerRef.current = null;
+      }
+      return;
+    }
+
+    const pos = { lat: pendingPoint.lat, lng: pendingPoint.lng };
+    if (!pendingMarkerRef.current) {
+      pendingMarkerRef.current = new gmaps.Marker({
+        position: pos,
+        map,
+        zIndex: 70,
+        clickable: false,
+        label: {
+          text: '+',
+          color: '#0b0d10',
+          fontWeight: '800',
+          fontSize: '14px',
+        },
+        icon: {
+          path: gmaps.SymbolPath.CIRCLE,
+          scale: 13,
+          fillColor: '#fbbf24',
+          fillOpacity: 1,
+          strokeColor: '#ffffff',
+          strokeWeight: 3,
+        },
+      });
+    } else {
+      pendingMarkerRef.current.setPosition(pos);
+      pendingMarkerRef.current.setMap(map);
+    }
+  }, [pendingPoint]);
+
+  // Dismiss Komoot choice menu on Escape key
+  useEffect(() => {
+    if (!pendingPoint) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPendingPoint(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [pendingPoint]);
+
+  const handleApplyPendingPoint = (mode: 'via' | 'end' | 'start') => {
+    if (!pendingPoint) return;
+    const pt = pendingPoint;
+    setWaypoints((prev) => {
+      if (mode === 'start') return [pt, ...prev];
+      if (mode === 'end') return [...prev, pt];
+      const idx = findBestGeographicInsertionIndex(prev, pt.lat, pt.lng);
+      const next = [...prev];
+      next.splice(idx, 0, pt);
+      return next;
+    });
+    setPendingPoint(null);
+  };
+
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!searchQuery.trim()) return;
@@ -723,23 +827,32 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
       mapInstanceRef.current.panTo({ lat: s.lat, lng: s.lng });
       mapInstanceRef.current.setZoom(13);
     }
-    setWaypoints((prev) => [...prev, { lat: s.lat, lng: s.lng, label: s.label }]);
+    const pt: MapWaypoint = { lat: s.lat, lng: s.lng, label: s.label };
+    if (waypoints.length < 2) {
+      setWaypoints((prev) => [...prev, pt]);
+      setPendingPoint(null);
+    } else {
+      setPendingPoint(pt);
+    }
     setSuggestions([]);
     setSearchQuery('');
   };
 
   const handleCloseLoop = () => {
     if (waypoints.length < 2) return;
+    setPendingPoint(null);
     setWaypoints((prev) => [...prev, { lat: prev[0].lat, lng: prev[0].lng, label: prev[0].label }]);
   };
 
   const handleReverseRoute = () => {
     if (waypoints.length < 2) return;
+    setPendingPoint(null);
     setWaypoints((prev) => [...prev].reverse());
   };
 
   const handleClearPlanner = () => {
     setWaypoints([]);
+    setPendingPoint(null);
     setLivePreviewRoute(null);
     setHoverElevPoint(null);
     setBuilderError(null);
@@ -1245,6 +1358,78 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
                 </div>
               )}
 
+              {/* Komoot-Style Choice Popup when clicking map after Start & Ziel are set */}
+              {pendingPoint && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: building ? 52 : 14,
+                    left: '50%',
+                    transform: 'translateX(-50%)',
+                    zIndex: 25,
+                    maxWidth: '94%',
+                    padding: '10px 14px',
+                    borderRadius: 12,
+                    background: 'rgba(11, 13, 16, 0.94)',
+                    border: '1px solid rgba(251, 191, 36, 0.55)',
+                    boxShadow: '0 12px 32px rgba(0,0,0,0.55)',
+                    backdropFilter: 'blur(10px)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 12,
+                      fontSize: 12.5,
+                    }}
+                  >
+                    <strong style={{ color: '#fbbf24' }}>
+                      {pendingPoint.label
+                        ? `Punkt «${pendingPoint.label}»:`
+                        : 'Was soll mit diesem Punkt passieren?'}
+                    </strong>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      style={{ padding: '2px 6px', fontSize: 12 }}
+                      onClick={() => setPendingPoint(null)}
+                      title="Abbrechen (Esc)"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="btn btn-accent btn-sm"
+                      onClick={() => handleApplyPendingPoint('via')}
+                    >
+                      <Plus size={13} />
+                      Zur Route hinzufügen (Zwischenziel)
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => handleApplyPendingPoint('end')}
+                    >
+                      Als neues Ziel setzen
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => handleApplyPendingPoint('start')}
+                    >
+                      Als neuen Start
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Compact Bottom-Left Mouse Controls Hint */}
               <div
                 style={{
@@ -1263,10 +1448,10 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
                 }}
               >
                 {waypoints.length === 0
-                  ? 'Klicke auf die Karte für den Startpunkt (S)'
+                  ? '1. Klicke auf die Karte für den Startpunkt (S)'
                   : waypoints.length === 1
-                  ? 'Klicke deinen nächsten Punkt — Route erscheint sofort live'
-                  : 'Punkt ziehen = Verschieben · Klick auf blaue Linie = Zwischenpunkt · Rechtsklick auf Marker = Löschen'}
+                  ? '2. Klicke auf die Karte für das Ziel (Z) — Route erscheint sofort live'
+                  : 'Klick = Punkt einfügen oder neues Ziel · Marker ziehen = Verschieben · Rechtsklick = Löschen'}
               </div>
             </div>
           )}
