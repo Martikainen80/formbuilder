@@ -439,7 +439,7 @@ export async function askGeminiCoach(
   if (isFirebaseConfigured && ai) {
     try {
       const model = getGenerativeModel(ai, {
-        model: 'gemini-2.5-flash',
+        model: 'gemini-3.5-flash-lite',
         systemInstruction: buildHumanCoachSystemPrompt(context),
       });
 

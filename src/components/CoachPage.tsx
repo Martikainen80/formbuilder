@@ -297,10 +297,10 @@ export const CoachPage: React.FC<CoachPageProps> = ({
           <span className={`tag ${aiStatus === 'live' ? 'tag-green' : aiStatus === 'fallback' ? 'tag-amber' : 'tag-blue'}`}>
             <Sparkles size={13} />
             {aiStatus === 'live'
-              ? 'Gemini 2.5 Live ✓'
+              ? 'Gemini 3.5 Live ✓'
               : aiStatus === 'fallback'
               ? 'Offline-Fallback'
-              : 'Gemini 2.5 Flash'}
+              : 'Gemini 3.5'}
           </span>
         </div>
       </header>
