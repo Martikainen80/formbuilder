@@ -123,11 +123,11 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
   const [snappedRoute, setSnappedRoute] = useState<VirtualRoute>(route);
   const [weather, setWeather] = useState<LiveLocationWeather | null>(null);
 
-  // Snap coarse classic Swiss routes onto exact real Google Maps roads once
+  // Snap classic Swiss routes (route-*) onto exact real curvy roads once
   useEffect(() => {
     let cancelled = false;
     setSnappedRoute(route);
-    if (!apiKey || route.points.length >= 25) {
+    if (!apiKey || !route.id.startsWith('route-')) {
       return;
     }
     snapClassicRouteToRoads(route, apiKey).then((resolved) => {

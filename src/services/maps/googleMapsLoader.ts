@@ -517,27 +517,37 @@ export async function buildGoogleCyclingRoute(
   };
 }
 
-const SNAPPED_CACHE_KEY = 'fb_snapped_classics_v3';
+const SNAPPED_CACHE_KEY = 'fb_snapped_classics_v4';
 
 /**
- * Snaps a coarse classic Swiss pass (e.g. Gotthard, Susten, Furka, Zürichsee) onto the exact
- * real road geometry via Google Routes API once and caches it locally so every hairpin matches.
+ * Snaps a classic Swiss pass (id starting with 'route-') onto the exact real road geometry
+ * (Google Routes API HIGH_QUALITY or OSRM fallback for winter-closed Alpine passes) and caches locally.
  */
 export async function snapClassicRouteToRoads(
   route: VirtualRoute,
   apiKey: string
 ): Promise<VirtualRoute> {
-  if (!apiKey || route.points.length >= 25) return route;
+  if (!route.id.startsWith('route-') || route.points.length < 2) return route;
 
   try {
     const raw = localStorage.getItem(SNAPPED_CACHE_KEY);
     const cache = raw ? (JSON.parse(raw) as Record<string, VirtualRoute>) : {};
-    if (cache[route.id]?.points?.length >= 20) {
+    if (cache[route.id]?.points?.length >= 40) {
       return cache[route.id];
     }
 
-    await loadGoogleMapsApi(apiKey);
-    const waypoints: MapWaypoint[] = route.points.map((p) => ({ lat: p.lat, lng: p.lng }));
+    if (apiKey) {
+      await loadGoogleMapsApi(apiKey);
+    }
+
+    // Sample up to 7 evenly spaced anchor waypoints (start -> midpoints -> summit)
+    const maxAnchors = 7;
+    const step = Math.max(1, Math.floor((route.points.length - 1) / (maxAnchors - 1)));
+    const anchorPts = route.points.filter(
+      (_, idx) => idx % step === 0 || idx === route.points.length - 1
+    );
+    const waypoints: MapWaypoint[] = anchorPts.map((p) => ({ lat: p.lat, lng: p.lng }));
+
     const snapped = await buildGoogleCyclingRoute(waypoints, route.name, apiKey);
     const merged: VirtualRoute = {
       ...snapped,

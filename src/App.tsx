@@ -125,17 +125,15 @@ function stripDemoMessages(list: CoachMessage[]): CoachMessage[] {
 
 const FREE_RIDE_WORKOUT: StructuredWorkout = {
   id: 'wo-free-ride-z2',
-  title: 'Freies Fahren (Locker Z2)',
-  subtitle: 'Spontanes Grundlagenfahren ohne feste Intervalle',
+  title: 'Freies Fahren',
+  subtitle: 'Offenes Fahren ohne Zeit- und Wattbegrenzung',
   category: 'Endurance',
-  durationMin: 60,
-  tss: 46,
-  intensityFactor: 0.65,
-  rationale: 'Spontanes, lockeres Grundlagenfahren ohne feste Intervalle — Watt jederzeit mit ERG +/− anpassbar.',
+  durationMin: 0,
+  tss: 0,
+  intensityFactor: 0,
+  rationale: 'Komplett freies Fahren entlang deiner gewählten Strecke — ohne Zeitlimit, ohne Wattvorgabe.',
   intervals: [
-    { id: 'free-wu', name: 'Einrollen', durationSec: 300, targetFtpPct: 0.55, zone: 1, cadenceTarget: 88, coachCue: 'Locker einrollen.' },
-    { id: 'free-main', name: 'Freies Fahren Z2', durationSec: 3000, targetFtpPct: 0.65, zone: 2, cadenceTarget: 88, coachCue: 'Gleichmässig & entspannt treten — Intensität jederzeit frei wählbar.' },
-    { id: 'free-cd', name: 'Ausrollen', durationSec: 300, targetFtpPct: 0.5, zone: 1, cadenceTarget: 85, coachCue: 'Ruhig ausfahren.' },
+    { id: 'free-main', name: 'Freies Fahren', durationSec: 36000, targetFtpPct: 0, zone: 2, cadenceTarget: 88, coachCue: 'Fahr komplett nach Gefühl — ohne Zeit- oder Wattlimit.' },
   ],
 };
 

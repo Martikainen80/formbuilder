@@ -1359,8 +1359,9 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
                       : '';
                   return (
                     <option key={w.id} value={w.id}>
-                      {prefix}
-                      {w.title} ({w.durationMin}m)
+                      {w.id === 'wo-free-ride-z2'
+                        ? 'Freies Fahren (ohne Zeit- & Wattlimit)'
+                        : `${prefix}${w.title} (${w.durationMin}m)`}
                     </option>
                   );
                 })}
