@@ -52,10 +52,24 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   onStartWorkout,
   onNavigate,
 }) => {
-  const latestWhoop = whoopHistory[whoopHistory.length - 1];
-  const prevWhoop = whoopHistory[Math.max(0, whoopHistory.length - 2)];
-  const tier = getRecoveryTier(latestWhoop.recoveryPct);
-  const ringColor = tier === 'green' ? '#22c55e' : tier === 'amber' ? '#f59e0b' : '#ef4444';
+  const hasWhoopData = whoopHistory.length > 0;
+  const latestWhoop = whoopHistory[whoopHistory.length - 1] ?? {
+    date: '–',
+    recoveryPct: 0,
+    hrvMs: 0,
+    restingHr: profile.restingHrBaseline,
+    sleepPerfPct: 0,
+    strain: 0,
+  };
+  const prevWhoop = whoopHistory[Math.max(0, whoopHistory.length - 2)] ?? latestWhoop;
+  const tier = hasWhoopData ? getRecoveryTier(latestWhoop.recoveryPct) : 'amber';
+  const ringColor = !hasWhoopData
+    ? '#64748b'
+    : tier === 'green'
+    ? '#22c55e'
+    : tier === 'amber'
+    ? '#f59e0b'
+    : '#ef4444';
 
   const dayKeys = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'] as const;
   const weekOrder = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'] as const;

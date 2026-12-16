@@ -30,33 +30,14 @@ export const DEFAULT_RIDER_PROFILE: RiderProfile = {
 };
 
 export const INITIAL_SEASON_PLAN: SeasonPlan = {
-  year: 2027,
+  year: new Date().getFullYear(),
   focus: 'climbing',
-  goalStatement: '2027 deutlich stärker am Berg werden (Ziel: 4.0 W/kg)',
-  targetFtp: 295,
-  baselineWeeklyHours: 7.5,
+  goalMode: 'tier_upgrade',
+  goalStatement: 'Konstant stärker werden & Form systematisch aufbauen',
+  baselineWeeklyHours: 6.5,
 };
 
-export const INITIAL_SEASON_EVENTS: SeasonEvent[] = [
-  {
-    id: 'evt-alpenbrevet',
-    name: 'Alpenbrevet Gold-Tour',
-    date: '2027-08-28',
-    priority: 'A',
-    discipline: 'Bergpass / Gran Fondo',
-    distanceKm: 172,
-    elevationM: 5290,
-  },
-  {
-    id: 'evt-susten-test',
-    name: 'Sustenpass Frühjahrs-Test',
-    date: '2027-06-12',
-    priority: 'B',
-    discipline: 'Alpen-Tour',
-    distanceKm: 86,
-    elevationM: 2150,
-  },
-];
+export const INITIAL_SEASON_EVENTS: SeasonEvent[] = [];
 
 export const ZONE_META: Record<
   1 | 2 | 3 | 4 | 5 | 6,
@@ -86,22 +67,7 @@ export function getRecoveryTier(pct: number): 'green' | 'amber' | 'red' {
   return 'red';
 }
 
-export const INITIAL_WHOOP_HISTORY: WhoopDayMetric[] = [
-  { date: '01.12', recoveryPct: 68, hrvMs: 69, restingHr: 50, sleepPerfPct: 81, strain: 14.2 },
-  { date: '02.12', recoveryPct: 54, hrvMs: 62, restingHr: 51, sleepPerfPct: 74, strain: 16.5 },
-  { date: '03.12', recoveryPct: 49, hrvMs: 58, restingHr: 52, sleepPerfPct: 72, strain: 8.1 },
-  { date: '04.12', recoveryPct: 77, hrvMs: 74, restingHr: 49, sleepPerfPct: 88, strain: 13.8 },
-  { date: '05.12', recoveryPct: 82, hrvMs: 79, restingHr: 48, sleepPerfPct: 90, strain: 15.4 },
-  { date: '06.12', recoveryPct: 61, hrvMs: 66, restingHr: 50, sleepPerfPct: 79, strain: 17.1 },
-  { date: '07.12', recoveryPct: 44, hrvMs: 55, restingHr: 52, sleepPerfPct: 70, strain: 6.8 },
-  { date: '08.12', recoveryPct: 74, hrvMs: 73, restingHr: 49, sleepPerfPct: 86, strain: 12.9 },
-  { date: '09.12', recoveryPct: 80, hrvMs: 77, restingHr: 48, sleepPerfPct: 89, strain: 15.2 },
-  { date: '10.12', recoveryPct: 72, hrvMs: 72, restingHr: 48, sleepPerfPct: 84, strain: 14.6 },
-  { date: '11.12', recoveryPct: 65, hrvMs: 68, restingHr: 49, sleepPerfPct: 80, strain: 16.0 },
-  { date: '12.12', recoveryPct: 78, hrvMs: 76, restingHr: 47, sleepPerfPct: 91, strain: 9.4 },
-  { date: '13.12', recoveryPct: 85, hrvMs: 82, restingHr: 46, sleepPerfPct: 93, strain: 12.1 },
-  { date: '14.12', recoveryPct: 88, hrvMs: 85, restingHr: 46, sleepPerfPct: 94, strain: 5.2 },
-];
+export const INITIAL_WHOOP_HISTORY: WhoopDayMetric[] = [];
 
 export const INITIAL_WORKOUTS: StructuredWorkout[] = [
   {
@@ -427,83 +393,13 @@ export const VIRTUAL_ROUTES: VirtualRoute[] = [
   },
 ];
 
-export const INITIAL_ACTIVITIES: RideActivity[] = [
-  {
-    id: 'act-1',
-    date: '13.12.2026',
-    title: 'Aerobe Grundlage Z2',
-    mode: 'erg',
-    durationMin: 60,
-    distanceKm: 31.4,
-    elevationM: 210,
-    avgPower: 184,
-    normalizedPower: 187,
-    avgHr: 136,
-    tss: 49,
-    stravaSynced: true,
-    stravaActivityId: 'strava-994210',
-  },
-  {
-    id: 'act-2',
-    date: '11.12.2026',
-    title: 'Gotthardpass — Alte Tremola',
-    mode: 'sim',
-    durationMin: 54,
-    distanceKm: 12.8,
-    elevationM: 928,
-    avgPower: 238,
-    normalizedPower: 247,
-    avgHr: 162,
-    tss: 78,
-    stravaSynced: true,
-    stravaActivityId: 'strava-991042',
-  },
-  {
-    id: 'act-3',
-    date: '09.12.2026',
-    title: 'Sweet Spot 3 × 12 min',
-    mode: 'erg',
-    durationMin: 56,
-    distanceKm: 33.2,
-    elevationM: 280,
-    avgPower: 218,
-    normalizedPower: 231,
-    avgHr: 154,
-    tss: 69,
-    stravaSynced: true,
-    stravaActivityId: 'strava-988310',
-  },
-  {
-    id: 'act-4',
-    date: '07.12.2026',
-    title: 'Active Recovery Spin',
-    mode: 'erg',
-    durationMin: 35,
-    distanceKm: 17.5,
-    elevationM: 85,
-    avgPower: 134,
-    normalizedPower: 136,
-    avgHr: 118,
-    tss: 19,
-    stravaSynced: false,
-  },
-];
-
-export const POWER_CURVE_BESTS = [
-  { label: '5s', watts: 945, wkg: 12.8 },
-  { label: '1m', watts: 465, wkg: 6.3 },
-  { label: '5m', watts: 328, wkg: 4.4 },
-  { label: '20m', watts: 279, wkg: 3.8 },
-  { label: '60m', watts: 256, wkg: 3.5 },
-];
+export const INITIAL_ACTIVITIES: RideActivity[] = [];
 
 export const INITIAL_COACH_MESSAGES: CoachMessage[] = [
   {
-    id: 'msg-welcome',
+    id: 'msg-welcome-live',
     role: 'assistant',
-    timestamp: 'Heute, 08:15',
-    readinessVerdict: 'push',
-    text: 'Guten Morgen! Deine Whoop-Daten zeigen heute 88 % Recovery, eine starke HRV von 85 ms (+11 ms über 14-Tage-Schnitt) und einen Ruhepuls von 46 bpm. Deine Form (TSB +4) ist ideal für einen hochwertigen Qualitätsreiz. Ich empfehle heute den Polarized VO2-Max-Block (4 × 4 min bei 108 % FTP). Willst du ihn direkt starten oder lieber auf eine 3D-Passfahrt anpassen?',
-    suggestedWorkout: INITIAL_WORKOUTS[0],
+    timestamp: 'Bereit',
+    text: 'Willkommen in FormBuilder! Ich bin dein Radsport-Coach. Sobald deine WHOOP-Daten synchronisiert sind und deine ersten Trainings laufen, steuere ich deinen Wochenfokus, deine Einheiten und deinen Formaufbau. Frag mich jederzeit — oder sag mir, wann du diese Woche trainieren kannst.',
   },
 ];

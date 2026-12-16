@@ -87,6 +87,23 @@ function loadSaved<T>(key: string, fallback: T): T {
   }
 }
 
+const DEMO_ACTIVITY_IDS = new Set(['act-1', 'act-2', 'act-3', 'act-4']);
+const DEMO_EVENT_IDS = new Set(['evt-alpenbrevet', 'evt-susten-test']);
+const DEMO_MESSAGE_IDS = new Set(['msg-welcome']);
+
+function stripDemoActivities(list: RideActivity[]): RideActivity[] {
+  return list.filter((a) => !DEMO_ACTIVITY_IDS.has(a.id));
+}
+
+function stripDemoEvents(list: SeasonEvent[]): SeasonEvent[] {
+  return list.filter((e) => !DEMO_EVENT_IDS.has(e.id));
+}
+
+function stripDemoMessages(list: CoachMessage[]): CoachMessage[] {
+  const cleaned = list.filter((m) => !DEMO_MESSAGE_IDS.has(m.id));
+  return cleaned.length > 0 ? cleaned : INITIAL_COACH_MESSAGES;
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [profile, setProfile] = useState<RiderProfile>(() => ({
@@ -101,7 +118,7 @@ export default function App() {
     loadSaved('fb_season_plan', INITIAL_SEASON_PLAN)
   );
   const [seasonEvents, setSeasonEvents] = useState<SeasonEvent[]>(() =>
-    loadSaved('fb_season_events', INITIAL_SEASON_EVENTS)
+    stripDemoEvents(loadSaved('fb_season_events', INITIAL_SEASON_EVENTS))
   );
   const [defaultAvailability, setDefaultAvailability] = useState<WeeklyAvailability>(() =>
     loadSaved('fb_default_avail', DEFAULT_WEEKLY_AVAILABILITY)
@@ -119,7 +136,7 @@ export default function App() {
   const [customWorkouts, setCustomWorkouts] = useState<StructuredWorkout[]>(INITIAL_WORKOUTS);
   const [activeWorkout, setActiveWorkout] = useState<StructuredWorkout>(INITIAL_WORKOUTS[0]);
   const [activities, setActivities] = useState<RideActivity[]>(() =>
-    loadSaved('fb_activities', INITIAL_ACTIVITIES)
+    stripDemoActivities(loadSaved('fb_activities', INITIAL_ACTIVITIES))
   );
   const [coachMessages, setCoachMessages] = useState<CoachMessage[]>(INITIAL_COACH_MESSAGES);
   const [coachMemory, setCoachMemory] = useState<CoachMemoryNote[]>(() =>
@@ -131,7 +148,7 @@ export default function App() {
   const [activityFeedback, setActivityFeedback] = useState<Record<string, string>>(() =>
     loadSaved<Record<string, string>>('fb_activity_feedback', {})
   );
-  const [trainerLabel, setTrainerLabel] = useState<string>('Simulator aktiv');
+  const [trainerLabel, setTrainerLabel] = useState<string>('Nicht verbunden');
   const [trainerConnected, setTrainerConnected] = useState<boolean>(false);
   const [integrations, setIntegrations] = useState<IntegrationState>({
     firebaseConnected: false,
@@ -236,12 +253,12 @@ export default function App() {
         if (remote) {
           if (remote.profile) setProfile((prev) => ({ ...prev, ...remote.profile }));
           if (remote.seasonPlan) setSeasonPlan(remote.seasonPlan);
-          if (remote.seasonEvents) setSeasonEvents(remote.seasonEvents);
+          if (remote.seasonEvents) setSeasonEvents(stripDemoEvents(remote.seasonEvents));
           if (remote.defaultAvailability) setDefaultAvailability(remote.defaultAvailability);
           if (remote.weekOverrides) setWeekOverrides(remote.weekOverrides);
           if (Array.isArray(remote.pauseWeeks)) setPauseWeeks(remote.pauseWeeks);
-          if (remote.activities) setActivities(remote.activities);
-          if (remote.coachMessages) setCoachMessages(remote.coachMessages);
+          if (remote.activities) setActivities(stripDemoActivities(remote.activities));
+          if (remote.coachMessages) setCoachMessages(stripDemoMessages(remote.coachMessages));
           if (Array.isArray(remote.coachMemory)) setCoachMemory(remote.coachMemory);
           if (remote.weeklyFocus) setSavedWeeklyFocus(remote.weeklyFocus);
           if (remote.activityFeedback) setActivityFeedback((prev) => ({ ...prev, ...remote.activityFeedback }));
@@ -420,7 +437,14 @@ export default function App() {
   }, [activities, whoopWorkouts]);
 
   // Live PMC Form & Reverse Periodization computation
-  const latestWhoop = whoopHistory[whoopHistory.length - 1] ?? INITIAL_WHOOP_HISTORY[INITIAL_WHOOP_HISTORY.length - 1];
+  const latestWhoop: WhoopDayMetric = whoopHistory[whoopHistory.length - 1] ?? {
+    date: '–',
+    recoveryPct: 0,
+    hrvMs: 0,
+    restingHr: profile.restingHrBaseline,
+    sleepPerfPct: 0,
+    strain: 0,
+  };
   const { series: pmcSeries, summary: formSummary, timeline } = useMemo(
     () => calculatePmcAndForm(seasonPlan, seasonEvents, mergedActivities, latestWhoop),
     [seasonPlan, seasonEvents, mergedActivities, latestWhoop]

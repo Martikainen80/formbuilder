@@ -121,7 +121,14 @@ export const CoachPage: React.FC<CoachPageProps> = ({
   messagesRef.current = messages;
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
-  const latestWhoop = whoopHistory[whoopHistory.length - 1];
+  const latestWhoop = whoopHistory[whoopHistory.length - 1] ?? {
+    date: '–',
+    recoveryPct: 0,
+    hrvMs: 0,
+    restingHr: profile.restingHrBaseline,
+    sleepPerfPct: 0,
+    strain: 0,
+  };
   const speechSupported = isSpeechRecognitionSupported();
   const currentWeek = plannedWeeks[0];
 

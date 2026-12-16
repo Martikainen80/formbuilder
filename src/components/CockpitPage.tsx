@@ -184,7 +184,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   const speechSupported = isSpeechRecognitionSupported();
   const [builderMode, setBuilderMode] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
-  const [isSimulator, setIsSimulator] = useState(true);
+  const [isSimulator, setIsSimulator] = useState(false);
   const [hrSensorName, setHrSensorName] = useState<string | null>(null);
   const [zwiftCtrlName, setZwiftCtrlName] = useState<string | null>(null);
   const [ergBiasPct, setErgBiasPct] = useState(100);
@@ -849,9 +849,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         <div className="notice-banner warn">
           <AlertTriangle size={18} color="#f59e0b" style={{ flexShrink: 0, marginTop: 2 }} />
           <div>
-            <strong>Hinweis für iPhone / iPad & Browser:</strong> {btSupport.reason} Der eingebaute{' '}
-            <strong>Trainer-Simulator</strong> ist aktiv, damit du ERG, 3D-Steigung, Virtuelles Schalten und
-            Strava-Export sofort testen kannst.
+            <strong>Hinweis für iPhone / iPad & Browser:</strong> {btSupport.reason}
           </div>
         </div>
       )}
@@ -889,17 +887,6 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
             >
               <Heart size={14} color={hrSensorName ? '#ef4444' : undefined} />
               {hrSensorName ? hrSensorName : 'Whoop / HF-Gurt'}
-            </button>
-
-            <button
-              id="btn-toggle-sim"
-              className={`btn btn-sm ${isSimulator ? 'btn-accent' : 'btn-ghost'}`}
-              onClick={() => {
-                setIsSimulator((v) => !v);
-                onTrainerStateChange(!isSimulator ? 'Simulator aktiv' : 'Getrennt', false);
-              }}
-            >
-              {isSimulator ? 'Simulator: AN' : 'Simulator: AUS'}
             </button>
           </div>
 

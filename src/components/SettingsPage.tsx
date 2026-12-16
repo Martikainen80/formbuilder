@@ -168,7 +168,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               >
                 <option value="Wahoo KICKR CORE">Wahoo KICKR CORE</option>
                 <option value="Tacx NEO">Tacx NEO</option>
-                <option value="Virtueller Simulator">Virtueller Simulator</option>
               </select>
             </div>
 
