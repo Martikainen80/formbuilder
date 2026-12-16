@@ -315,18 +315,25 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </div>
 
             <div className="field" style={{ marginTop: 6 }}>
-              <label htmlFor="field-mapbox" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <label htmlFor="field-gmaps" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <KeyRound size={13} />
-                Mapbox Public Token (optional für 3D-Satellitenbilder)
+                Google Maps Platform API-Key (3D-Satellit, Street View & Routenplaner)
+                {integrations.googleMapsApiKey && (
+                  <span style={{ fontSize: 11, color: '#4ade80', fontWeight: 600 }}>Aktiv ✓</span>
+                )}
               </label>
               <input
-                id="field-mapbox"
-                type="text"
+                id="field-gmaps"
+                type="password"
                 className="text-input mono"
-                placeholder="pk.eyJ1..."
-                value={integrations.mapboxToken}
-                onChange={(e) => onUpdateIntegrations({ ...integrations, mapboxToken: e.target.value })}
+                placeholder="AIzaSy..."
+                value={integrations.googleMapsApiKey}
+                onChange={(e) => onUpdateIntegrations({ ...integrations, googleMapsApiKey: e.target.value })}
               />
+              <span style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
+                Wird automatisch aus GitHub Variable <code>VITE_GOOGLE_MAPS_API_KEY</code> geladen oder kann hier
+                direkt getestet werden.
+              </span>
             </div>
           </div>
         </div>

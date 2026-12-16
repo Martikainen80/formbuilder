@@ -75,6 +75,7 @@ import type {
   SeasonEvent,
   SeasonPlan,
   StructuredWorkout,
+  VirtualRoute,
   WeekdayKey,
   WeeklyAvailability,
   WeeklyFocusGoal,
@@ -191,6 +192,9 @@ export default function App() {
   const [activityFeedback, setActivityFeedback] = useState<Record<string, string>>(() =>
     loadSaved<Record<string, string>>('fb_activity_feedback', {})
   );
+  const [customRoutes, setCustomRoutes] = useState<VirtualRoute[]>(() =>
+    loadSaved<VirtualRoute[]>('fb_custom_routes', [])
+  );
   const [trainerLabel, setTrainerLabel] = useState<string>('Nicht verbunden');
   const [trainerConnected, setTrainerConnected] = useState<boolean>(false);
   const [integrations, setIntegrations] = useState<IntegrationState>({
@@ -198,6 +202,9 @@ export default function App() {
     vertexAiConnected: false,
     whoopConnected: true,
     stravaConnected: true,
+    googleMapsApiKey:
+      (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string) ||
+      loadSaved<string>('fb_google_maps_key', ''),
     mapboxToken: (import.meta.env.VITE_MAPBOX_TOKEN as string) || '',
   });
 
@@ -301,6 +308,7 @@ export default function App() {
           if (remote.weekOverrides) setWeekOverrides(remote.weekOverrides);
           if (Array.isArray(remote.pauseWeeks)) setPauseWeeks(remote.pauseWeeks);
           if (remote.workoutVariantOverrides) setWorkoutVariantOverrides(remote.workoutVariantOverrides);
+          if (Array.isArray(remote.customRoutes)) setCustomRoutes(remote.customRoutes);
           if (remote.activities) setActivities(stripDemoActivities(remote.activities));
           if (remote.coachMessages) setCoachMessages(stripDemoMessages(remote.coachMessages));
           if (Array.isArray(remote.coachMemory)) setCoachMemory(remote.coachMemory);
@@ -350,6 +358,25 @@ export default function App() {
     return unsub;
   }, []);
 
+  // Persist custom routes & optional manual Google Maps API key locally
+  useEffect(() => {
+    try {
+      localStorage.setItem('fb_custom_routes', JSON.stringify(customRoutes));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [customRoutes]);
+
+  useEffect(() => {
+    try {
+      if (integrations.googleMapsApiKey) {
+        localStorage.setItem('fb_google_maps_key', JSON.stringify(integrations.googleMapsApiKey));
+      }
+    } catch {
+      // ignore
+    }
+  }, [integrations.googleMapsApiKey]);
+
   // Debounced auto-save to Firestore when signed in
   useEffect(() => {
     if (!authUser || !cloudHydrated) return;
@@ -364,6 +391,7 @@ export default function App() {
           weekOverrides,
           pauseWeeks,
           workoutVariantOverrides,
+          customRoutes,
           activities,
           coachMessages,
           coachMemory,
@@ -387,6 +415,7 @@ export default function App() {
     weekOverrides,
     pauseWeeks,
     workoutVariantOverrides,
+    customRoutes,
     activities,
     coachMessages,
     coachMemory,
@@ -987,7 +1016,9 @@ export default function App() {
                   workouts={allAvailableWorkouts}
                   isTodayRestDay={isTodayRestDay}
                   todayKey={todayKey}
-                  mapboxToken={integrations.mapboxToken}
+                  googleMapsApiKey={integrations.googleMapsApiKey}
+                  customRoutes={customRoutes}
+                  onUpdateCustomRoutes={setCustomRoutes}
                   trainerLabel={trainerLabel}
                   trainerConnected={trainerConnected}
                   onTrainerStateChange={(label, connected) => {

@@ -253,5 +253,6 @@ export interface IntegrationState {
   vertexAiConnected: boolean;
   whoopConnected: boolean;
   stravaConnected: boolean;
+  googleMapsApiKey: string;
   mapboxToken: string;
 }

@@ -231,6 +231,27 @@ function buildRoutePoints(
 
 export const VIRTUAL_ROUTES: VirtualRoute[] = [
   {
+    id: 'route-zuerichsee',
+    name: 'Zürichsee — Seestrasse Flachrunde',
+    region: 'Zürich, Schweiz',
+    distanceKm: 31.2,
+    elevationGainM: 145,
+    avgGradePct: 0.5,
+    maxGradePct: 2.8,
+    difficulty: 'Moderat',
+    points: buildRoutePoints([
+      [47.3663, 8.5453, 408],
+      [47.3458, 8.5671, 412],
+      [47.3194, 8.5834, 410],
+      [47.2912, 8.6105, 415],
+      [47.2698, 8.6422, 412],
+      [47.2535, 8.6789, 418],
+      [47.2412, 8.7195, 414],
+      [47.2314, 8.7658, 416],
+      [47.2265, 8.8178, 412],
+    ]),
+  },
+  {
     id: 'route-susten',
     name: 'Sustenpass — Ostseite (Wassen)',
     region: 'Uri, Schweiz',

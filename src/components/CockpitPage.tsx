@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bluetooth,
@@ -65,11 +65,8 @@ import type {
   VirtualRoute,
 } from '../types/cycling';
 import { getRoutePointAtDistance } from '../services/routes/routeMath';
+import { GoogleRouteStage, type MapVisualMode } from './GoogleRouteStage';
 import { WorkoutBars } from './WorkoutBars';
-
-const Route3DMap = lazy(() =>
-  import('./Route3DMap').then((mod) => ({ default: mod.Route3DMap }))
-);
 
 export interface LiveRideSummary {
   active: boolean;
@@ -121,7 +118,9 @@ interface CockpitPageProps {
   workouts: StructuredWorkout[];
   isTodayRestDay?: boolean;
   todayKey?: string;
-  mapboxToken: string;
+  googleMapsApiKey: string;
+  customRoutes: VirtualRoute[];
+  onUpdateCustomRoutes: (updater: (prev: VirtualRoute[]) => VirtualRoute[]) => void;
   trainerLabel: string;
   trainerConnected: boolean;
   onTrainerStateChange: (label: string, connected: boolean) => void;
@@ -135,15 +134,6 @@ function formatDuration(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = sec % 60;
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-}
-
-function loadCustomRoutes(): VirtualRoute[] {
-  try {
-    const raw = localStorage.getItem('fb_custom_routes');
-    return raw ? (JSON.parse(raw) as VirtualRoute[]) : [];
-  } catch {
-    return [];
-  }
 }
 
 function parseSimpleGpx(xmlText: string, fileName: string): VirtualRoute | null {
@@ -213,7 +203,9 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   workouts,
   isTodayRestDay = false,
   todayKey,
-  mapboxToken,
+  googleMapsApiKey,
+  customRoutes,
+  onUpdateCustomRoutes,
   trainerLabel,
   trainerConnected,
   onTrainerStateChange,
@@ -224,13 +216,24 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
 }) => {
   const btSupport = useMemo(() => getBluetoothSupport(), []);
   const [mode, setMode] = useState<TrainerControlMode>('erg');
-  const [customRoutes, setCustomRoutes] = useState<VirtualRoute[]>(() => loadCustomRoutes());
+  const [mapViewMode, setMapViewMode] = useState<MapVisualMode>('satellite');
   const routes = useMemo(() => [...customRoutes, ...VIRTUAL_ROUTES], [customRoutes]);
-  const [selectedRouteId, setSelectedRouteId] = useState<string>(VIRTUAL_ROUTES[0].id);
-  const selectedRoute = useMemo(
-    () => routes.find((r) => r.id === selectedRouteId) ?? routes[0],
-    [routes, selectedRouteId]
-  );
+  const [userSelectedRouteId, setUserSelectedRouteId] = useState<string | null>(null);
+
+  const autoRouteId = useMemo(() => {
+    if (activeWorkout.category === 'Recovery' || activeWorkout.category === 'Endurance') {
+      return 'route-zuerichsee';
+    }
+    if (activeWorkout.category === 'VO2 Max') {
+      return 'route-furka';
+    }
+    return 'route-gotthard';
+  }, [activeWorkout.category]);
+
+  const selectedRoute = useMemo(() => {
+    const targetId = userSelectedRouteId ?? autoRouteId;
+    return routes.find((r) => r.id === targetId) ?? routes[0];
+  }, [routes, userSelectedRouteId, autoRouteId]);
 
   const [focusMode, setFocusMode] = useState(false);
   const [audioCoachEnabled, setAudioCoachEnabled] = useState(true);
@@ -306,14 +309,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   const rolling30CountRef = useRef(0);
   const sampleCountRef = useRef(0);
 
-  // Persist custom routes
-  useEffect(() => {
-    try {
-      localStorage.setItem('fb_custom_routes', JSON.stringify(customRoutes));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [customRoutes]);
+  // Custom routes are persisted & synced via App.tsx (localStorage + Firestore)
 
   const handleShiftGear = useCallback((delta: 1 | -1) => {
     setVirtualGear((g) => Math.max(1, Math.min(VIRTUAL_GEARS.length, g + delta)));
@@ -653,7 +649,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     const matchingWo = workouts.find((w) => w.id === recoverableRide.workoutId);
     if (matchingWo) onSelectWorkout(matchingWo);
     if (routes.some((r) => r.id === recoverableRide.routeId)) {
-      setSelectedRouteId(recoverableRide.routeId);
+      setUserSelectedRouteId(recoverableRide.routeId);
     }
     powerSumRef.current = recoverableRide.powerSum;
     hrSumRef.current = recoverableRide.hrSum;
@@ -993,19 +989,19 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     const text = await file.text();
     const parsed = parseSimpleGpx(text, file.name);
     if (parsed) {
-      setCustomRoutes((prev) => [parsed, ...prev]);
-      setSelectedRouteId(parsed.id);
-      setMode('sim');
+      onUpdateCustomRoutes((prev) => [parsed, ...prev]);
+      setUserSelectedRouteId(parsed.id);
       setBuilderMode(false);
-      setStatusMessage(`GPX-Route "${parsed.name}" (${parsed.distanceKm} km, ${parsed.elevationGainM} hm) geladen.`);
+      setStatusMessage(`GPX-Route "${parsed.name}" (${parsed.distanceKm} km, ${parsed.elevationGainM} hm) geladen & in der Cloud gespeichert.`);
     } else {
       setStatusMessage('Konnte GPX-Datei nicht lesen. Bitte gültige GPX-Track-Datei wählen.');
     }
+    e.target.value = '';
   };
 
   const handleRouteCreated = (newRoute: VirtualRoute) => {
-    setCustomRoutes((prev) => [newRoute, ...prev]);
-    setSelectedRouteId(newRoute.id);
+    onUpdateCustomRoutes((prev) => [newRoute, ...prev]);
+    setUserSelectedRouteId(newRoute.id);
     setTelemetry((p) => ({
       ...p,
       distanceKm: 0,
@@ -1013,7 +1009,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       currentGradePct: newRoute.points[0]?.gradePct ?? 0,
     }));
     setStatusMessage(
-      `Eigene Route "${newRoute.name}" berechnet (${newRoute.distanceKm} km · ${newRoute.elevationGainM} hm · Ø ${newRoute.avgGradePct} %) und gespeichert!`
+      `Eigene Google-Route "${newRoute.name}" berechnet (${newRoute.distanceKm} km · ${newRoute.elevationGainM} hm · Ø ${newRoute.avgGradePct} %) und in der Cloud gespeichert!`
     );
   };
 
@@ -1140,11 +1136,11 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            {mode === 'erg' ? (
+            {mode === 'erg' && (
               <select
                 aria-label="Workout wählen"
                 className="text-input"
-                style={{ width: 'auto', padding: '7px 10px', fontSize: 12.5 }}
+                style={{ width: 'auto', maxWidth: 260, padding: '7px 10px', fontSize: 12.5 }}
                 value={activeWorkout.id}
                 onChange={(e) => {
                   const found = workouts.find((w) => w.id === e.target.value);
@@ -1170,42 +1166,45 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
                   );
                 })}
               </select>
-            ) : (
-              <>
-                <select
-                  aria-label="3D-Strecke wählen"
-                  className="text-input"
-                  style={{ width: 'auto', maxWidth: 260, padding: '7px 10px', fontSize: 12.5 }}
-                  value={selectedRoute.id}
-                  onChange={(e) => {
-                    setSelectedRouteId(e.target.value);
-                    setBuilderMode(false);
-                    setTelemetry((p) => ({ ...p, distanceKm: 0, elevationGainM: 0 }));
-                  }}
-                >
-                  {routes.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.name} ({r.distanceKm} km · {r.avgGradePct} %)
-                    </option>
-                  ))}
-                </select>
-
-                <button
-                  id="btn-toggle-route-builder"
-                  className={`btn btn-sm ${builderMode ? 'btn-accent' : 'btn-secondary'}`}
-                  onClick={() => setBuilderMode((b) => !b)}
-                >
-                  <MapPin size={14} />
-                  {builderMode ? 'Builder schliessen' : 'Eigene Route klicken'}
-                </button>
-
-                <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer' }}>
-                  <Upload size={14} />
-                  GPX
-                  <input type="file" accept=".gpx" onChange={handleGpxUpload} style={{ display: 'none' }} />
-                </label>
-              </>
             )}
+
+            <select
+              aria-label="Google Maps Strecke wählen"
+              className="text-input"
+              style={{ width: 'auto', maxWidth: 250, padding: '7px 10px', fontSize: 12.5 }}
+              value={selectedRoute.id}
+              onChange={(e) => {
+                setUserSelectedRouteId(e.target.value);
+                setBuilderMode(false);
+                if (mode === 'sim') {
+                  setTelemetry((p) => ({ ...p, distanceKm: 0, elevationGainM: 0 }));
+                }
+              }}
+            >
+              {routes.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name} ({r.distanceKm} km · {r.avgGradePct} %)
+                </option>
+              ))}
+            </select>
+
+            <button
+              id="btn-toggle-route-builder"
+              className={`btn btn-sm ${builderMode ? 'btn-accent' : 'btn-secondary'}`}
+              onClick={() => {
+                setBuilderMode((b) => !b);
+                if (mapViewMode === 'off') setMapViewMode('satellite');
+              }}
+            >
+              <MapPin size={14} />
+              {builderMode ? 'Planer schliessen' : 'Route planen'}
+            </button>
+
+            <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer' }}>
+              <Upload size={14} />
+              GPX
+              <input type="file" accept=".gpx" onChange={handleGpxUpload} style={{ display: 'none' }} />
+            </label>
           </div>
         </section>
       )}
@@ -1522,8 +1521,24 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         </div>
       )}
 
-      {/* Mode Stage: ERG Interval Graph OR 3D Route Map / Route Builder */}
-      {mode === 'erg' ? (
+      {/* Google Maps 3D-Satellit / Street View / Route Planner (active in BOTH ERG & SIM) */}
+      <GoogleRouteStage
+        route={selectedRoute}
+        currentDistanceKm={telemetry.distanceKm}
+        currentGradePct={telemetry.currentGradePct}
+        effectiveGradePct={effectiveGradePct}
+        controlMode={mode}
+        apiKey={googleMapsApiKey}
+        viewMode={mapViewMode}
+        onChangeViewMode={setMapViewMode}
+        builderMode={builderMode}
+        onRouteCreated={handleRouteCreated}
+        onExitBuilder={() => setBuilderMode(false)}
+        compact={mode === 'erg'}
+      />
+
+      {/* ERG Workout Interval Bars (right below Google Maps/Street View) */}
+      {mode === 'erg' && (
         <section className="surface-card">
           <div className="card-header">
             <div>
@@ -1548,30 +1563,11 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
 
           <WorkoutBars
             intervals={activeWorkout.intervals}
-            height={120}
+            height={108}
             elapsedSec={telemetry.elapsedSec}
             activeIntervalIndex={currentIntervalIndex}
           />
         </section>
-      ) : (
-        <Suspense
-          fallback={
-            <section className="surface-card" style={{ padding: 28, textAlign: 'center', color: 'var(--text-secondary)' }}>
-              3D-Streckenkarte wird geladen...
-            </section>
-          }
-        >
-          <Route3DMap
-            route={selectedRoute}
-            currentDistanceKm={telemetry.distanceKm}
-            currentGradePct={telemetry.currentGradePct}
-            effectiveGradePct={effectiveGradePct}
-            mapboxToken={mapboxToken}
-            builderMode={builderMode}
-            onRouteCreated={handleRouteCreated}
-            onExitBuilder={() => setBuilderMode(false)}
-          />
-        </Suspense>
       )}
 
       {/* Playback & Strava Export Controls */}

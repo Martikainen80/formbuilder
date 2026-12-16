@@ -14,6 +14,7 @@ import type {
   RiderProfile,
   SeasonEvent,
   SeasonPlan,
+  VirtualRoute,
   WeeklyAvailability,
   WeeklyFocusGoal,
 } from '../../types/cycling';
@@ -26,6 +27,7 @@ export interface CloudUserState {
   weekOverrides: Record<number, WeeklyAvailability>;
   pauseWeeks?: number[];
   workoutVariantOverrides?: Record<string, number>;
+  customRoutes?: VirtualRoute[];
   activities: RideActivity[];
   coachMessages: CoachMessage[];
   coachMemory?: CoachMemoryNote[];

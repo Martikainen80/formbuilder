@@ -1,4 +1,9 @@
-@import 'maplibre-gl/dist/maplibre-gl.css';
+.route-stage-shell {
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
 
 :root {
   /* Surface palette — Carbon / Obsidian Matte */
