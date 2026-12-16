@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -18,14 +18,26 @@ import {
   INITIAL_WHOOP_HISTORY,
   INITIAL_WORKOUTS,
 } from './data/mockData';
-import { AnalyticsPage } from './components/AnalyticsPage';
-import { CoachPage } from './components/CoachPage';
-import { CockpitPage } from './components/CockpitPage';
+import type { LiveRideSummary } from './components/CockpitPage';
 import { LoginScreen } from './components/LoginScreen';
 import { OverviewPage } from './components/OverviewPage';
-import { PlanPage } from './components/PlanPage';
-import { SettingsPage } from './components/SettingsPage';
 import { isFirebaseConfigured } from './services/firebase/client';
+
+const AnalyticsPage = lazy(() =>
+  import('./components/AnalyticsPage').then((m) => ({ default: m.AnalyticsPage }))
+);
+const CoachPage = lazy(() =>
+  import('./components/CoachPage').then((m) => ({ default: m.CoachPage }))
+);
+const CockpitPage = lazy(() =>
+  import('./components/CockpitPage').then((m) => ({ default: m.CockpitPage }))
+);
+const PlanPage = lazy(() =>
+  import('./components/PlanPage').then((m) => ({ default: m.PlanPage }))
+);
+const SettingsPage = lazy(() =>
+  import('./components/SettingsPage').then((m) => ({ default: m.SettingsPage }))
+);
 import { calculatePmcAndForm } from './services/fitness/pmcEngine';
 import {
   DEFAULT_WEEKLY_AVAILABILITY,
@@ -106,6 +118,14 @@ function stripDemoMessages(list: CoachMessage[]): CoachMessage[] {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
+  const [liveRideSummary, setLiveRideSummary] = useState<LiveRideSummary>({
+    active: false,
+    running: false,
+    elapsedSec: 0,
+    powerWatts: 0,
+    distanceKm: 0,
+    title: '',
+  });
   const [profile, setProfile] = useState<RiderProfile>(() => ({
     ...DEFAULT_RIDER_PROFILE,
     ...loadSaved<Partial<RiderProfile>>('fb_profile', {}),
@@ -446,14 +466,18 @@ export default function App() {
   }, [activities, whoopWorkouts]);
 
   // Live PMC Form & Reverse Periodization computation
-  const latestWhoop: WhoopDayMetric = whoopHistory[whoopHistory.length - 1] ?? {
-    date: '–',
-    recoveryPct: 0,
-    hrvMs: 0,
-    restingHr: profile.restingHrBaseline,
-    sleepPerfPct: 0,
-    strain: 0,
-  };
+  const latestWhoop: WhoopDayMetric = useMemo(
+    () =>
+      whoopHistory[whoopHistory.length - 1] ?? {
+        date: '–',
+        recoveryPct: 0,
+        hrvMs: 0,
+        restingHr: profile.restingHrBaseline,
+        sleepPerfPct: 0,
+        strain: 0,
+      },
+    [whoopHistory, profile.restingHrBaseline]
+  );
   const { series: pmcSeries, summary: formSummary, timeline } = useMemo(
     () => calculatePmcAndForm(seasonPlan, seasonEvents, mergedActivities, latestWhoop),
     [seasonPlan, seasonEvents, mergedActivities, latestWhoop]
@@ -830,6 +854,40 @@ export default function App() {
         </header>
 
         <main className="page-content">
+          {liveRideSummary.active && activeTab !== 'cockpit' && (
+            <div
+              className="notice-banner"
+              style={{
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 10,
+                background: 'rgba(34, 197, 94, 0.12)',
+                borderColor: 'rgba(34, 197, 94, 0.35)',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <span className="status-dot" style={{ background: liveRideSummary.running ? '#22c55e' : '#f59e0b' }} />
+                <strong>
+                  {liveRideSummary.running ? 'Live-Ride läuft im Hintergrund:' : 'Fahrt pausiert:'}
+                </strong>
+                <span>{liveRideSummary.title}</span>
+                <span className="mono" style={{ color: 'var(--text-secondary)' }}>
+                  {Math.floor(liveRideSummary.elapsedSec / 60)}:
+                  {String(liveRideSummary.elapsedSec % 60).padStart(2, '0')} · {liveRideSummary.powerWatts} W ·{' '}
+                  {liveRideSummary.distanceKm.toFixed(1)} km
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-accent btn-sm"
+                onClick={() => setActiveTab('cockpit')}
+              >
+                Zurück ins Cockpit
+              </button>
+            </div>
+          )}
+
           {ftpUpdateNotice && (
             <div className="notice-banner" style={{ alignItems: 'center', justifyContent: 'space-between' }}>
               <span>{ftpUpdateNotice}</span>
@@ -862,166 +920,177 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'cockpit' && (
-            <CockpitPage
-              profile={profile}
-              activeWorkout={activeWorkout}
-              workouts={allAvailableWorkouts}
-              mapboxToken={integrations.mapboxToken}
-              trainerLabel={trainerLabel}
-              trainerConnected={trainerConnected}
-              onTrainerStateChange={(label, connected) => {
-                setTrainerLabel(label);
-                setTrainerConnected(connected);
-              }}
-              onSelectWorkout={setActiveWorkout}
-              onSaveActivity={handleSaveActivity}
-              onUpdateFtp={(newFtp) =>
-                handleProfileUpdate({
-                  ...profile,
-                  ftp: newFtp,
-                  powerBests: { ...profile.powerBests, ftp: newFtp },
-                })
-              }
-            />
-          )}
-
-          {activeTab === 'coach' && (
-            <CoachPage
-              profile={profile}
-              seasonPlan={seasonPlan}
-              events={seasonEvents}
-              formSummary={formSummary}
-              weeklyAvailability={currentWeekAvailability}
-              defaultAvailability={defaultAvailability}
-              plannedWeeks={plannedWeeks}
-              weeklyFocus={activeWeeklyFocus}
-              coachMemory={coachMemory}
-              whoopHistory={whoopHistory}
-              activities={mergedActivities}
-              messages={coachMessages}
-              initialDraft={coachDraft}
-              onClearInitialDraft={() => setCoachDraft(null)}
-              onAddMessage={(msg) => setCoachMessages((prev) => [...prev, msg])}
-              onApplyWorkout={handleApplyCoachWorkout}
-              onExecuteCoachActions={handleExecuteCoachActions}
-              onUpdateCurrentWeekDay={handleUpdateCurrentWeekDay}
-              onAddMemoryNote={handleAddMemoryNote}
-              onDeleteMemoryNote={handleDeleteMemoryNote}
-            />
-          )}
-
-          {activeTab === 'plan' && (
-            <PlanPage
-              profile={profile}
-              seasonPlan={seasonPlan}
-              events={seasonEvents}
-              timeline={timeline}
-              plannedWeeks={plannedWeeks}
-              defaultAvailability={defaultAvailability}
-              weekOverrides={weekOverrides}
-              pauseWeeks={pauseWeeks}
-              rebalanceSuggestion={rebalanceSuggestion}
-              pmcSeries={pmcSeries}
-              formSummary={formSummary}
-              onUpdateSeasonPlan={setSeasonPlan}
-              onUpdateDefaultAvailability={setDefaultAvailability}
-              onUpdateWeekOverride={(weekIdx, next) =>
-                setWeekOverrides((prev) => {
-                  const copy = { ...prev };
-                  if (next === null) {
-                    delete copy[weekIdx];
-                  } else {
-                    copy[weekIdx] = next;
+          <Suspense
+            fallback={
+              <section className="surface-card" style={{ padding: 28, textAlign: 'center', color: 'var(--text-secondary)' }}>
+                Ansicht wird geladen...
+              </section>
+            }
+          >
+            {(activeTab === 'cockpit' || liveRideSummary.active) && (
+              <div style={{ display: activeTab === 'cockpit' ? 'contents' : 'none' }}>
+                <CockpitPage
+                  profile={profile}
+                  activeWorkout={activeWorkout}
+                  workouts={allAvailableWorkouts}
+                  mapboxToken={integrations.mapboxToken}
+                  trainerLabel={trainerLabel}
+                  trainerConnected={trainerConnected}
+                  onTrainerStateChange={(label, connected) => {
+                    setTrainerLabel(label);
+                    setTrainerConnected(connected);
+                  }}
+                  onSelectWorkout={setActiveWorkout}
+                  onSaveActivity={handleSaveActivity}
+                  onUpdateFtp={(newFtp) =>
+                    handleProfileUpdate({
+                      ...profile,
+                      ftp: newFtp,
+                      powerBests: { ...profile.powerBests, ftp: newFtp },
+                    })
                   }
-                  return copy;
-                })
-              }
-              onTogglePauseWeek={(weekIdx) =>
-                setPauseWeeks((prev) =>
-                  prev.includes(weekIdx) ? prev.filter((w) => w !== weekIdx) : [...prev, weekIdx]
-                )
-              }
-              onSelectWorkoutVariant={(workoutId, optionIndex) =>
-                setWorkoutVariantOverrides((prev) => ({
-                  ...prev,
-                  [workoutId]: optionIndex,
-                }))
-              }
-              onResetPlan={() => {
-                setSeasonPlan({
-                  ...INITIAL_SEASON_PLAN,
-                  planSeed: 0,
-                });
-                setSeasonEvents([]);
-                setWeekOverrides({});
-                setPauseWeeks([]);
-                setWorkoutVariantOverrides({});
-                setDefaultAvailability(DEFAULT_WEEKLY_AVAILABILITY);
-                setRebalanceCurrentWeekEasy(false);
-                setSavedWeeklyFocus(null);
-              }}
-              onAcceptRebalance={() => {
-                setRebalanceCurrentWeekEasy(true);
-                setRebalanceSuggestion((prev) => (prev ? { ...prev, applied: true } : null));
-              }}
-              onDismissRebalance={() => setRebalanceSuggestion(null)}
-              onAddEvent={(evt) => setSeasonEvents((prev) => [...prev, evt])}
-              onDeleteEvent={(id) => setSeasonEvents((prev) => prev.filter((e) => e.id !== id))}
-              onStartWorkout={handleStartWorkout}
-              onNavigate={setActiveTab}
-            />
-          )}
+                  onRideActiveChange={setLiveRideSummary}
+                />
+              </div>
+            )}
 
-          {activeTab === 'analytics' && (
-            <AnalyticsPage
-              profile={profile}
-              pmcSeries={pmcSeries}
-              formSummary={formSummary}
-              whoopHistory={whoopHistory}
-              activities={mergedActivities}
-              activityFeedback={activityFeedback}
-              onGenerateActivityFeedback={handleGenerateActivityFeedback}
-              onUpdateProfile={handleProfileUpdate}
-              onAdoptTierGoal={(goalStatement, targetFtp) =>
-                setSeasonPlan((prev) => ({
-                  ...prev,
-                  focus: 'ftp',
-                  goalStatement,
-                  targetFtp,
-                }))
-              }
-              onSyncStrava={handleSyncStrava}
-            />
-          )}
+            {activeTab === 'coach' && (
+              <CoachPage
+                profile={profile}
+                seasonPlan={seasonPlan}
+                events={seasonEvents}
+                formSummary={formSummary}
+                weeklyAvailability={currentWeekAvailability}
+                defaultAvailability={defaultAvailability}
+                plannedWeeks={plannedWeeks}
+                weeklyFocus={activeWeeklyFocus}
+                coachMemory={coachMemory}
+                whoopHistory={whoopHistory}
+                activities={mergedActivities}
+                messages={coachMessages}
+                initialDraft={coachDraft}
+                onClearInitialDraft={() => setCoachDraft(null)}
+                onAddMessage={(msg) => setCoachMessages((prev) => [...prev, msg])}
+                onApplyWorkout={handleApplyCoachWorkout}
+                onExecuteCoachActions={handleExecuteCoachActions}
+                onUpdateCurrentWeekDay={handleUpdateCurrentWeekDay}
+                onAddMemoryNote={handleAddMemoryNote}
+                onDeleteMemoryNote={handleDeleteMemoryNote}
+              />
+            )}
 
-          {activeTab === 'settings' && (
-            <SettingsPage
-              profile={profile}
-              integrations={integrations}
-              authEmail={authUser?.email ?? null}
-              cloudSyncStatus={cloudSyncStatus}
-              lastSyncedAt={lastSyncedAt}
-              authError={authError}
-              whoopLiveConnected={whoopLiveConnected}
-              whoopSyncing={whoopSyncing}
-              whoopStatusMsg={whoopStatusMsg}
-              onGoogleSignIn={handleGoogleLogin}
-              onSignOut={async () => {
-                await signOutUser();
-              }}
-              onConnectWhoop={() => {
-                if (!authUser) {
-                  setWhoopStatusMsg('Bitte zuerst mit Google anmelden.');
-                  return;
+            {activeTab === 'plan' && (
+              <PlanPage
+                profile={profile}
+                seasonPlan={seasonPlan}
+                events={seasonEvents}
+                timeline={timeline}
+                plannedWeeks={plannedWeeks}
+                defaultAvailability={defaultAvailability}
+                weekOverrides={weekOverrides}
+                pauseWeeks={pauseWeeks}
+                rebalanceSuggestion={rebalanceSuggestion}
+                pmcSeries={pmcSeries}
+                formSummary={formSummary}
+                onUpdateSeasonPlan={setSeasonPlan}
+                onUpdateDefaultAvailability={setDefaultAvailability}
+                onUpdateWeekOverride={(weekIdx, next) =>
+                  setWeekOverrides((prev) => {
+                    const copy = { ...prev };
+                    if (next === null) {
+                      delete copy[weekIdx];
+                    } else {
+                      copy[weekIdx] = next;
+                    }
+                    return copy;
+                  })
                 }
-                startWhoopOAuth(authUser.uid);
-              }}
-              onSyncWhoop={handleSyncWhoopLive}
-              onUpdateProfile={handleProfileUpdate}
-              onUpdateIntegrations={setIntegrations}
-            />
-          )}
+                onTogglePauseWeek={(weekIdx) =>
+                  setPauseWeeks((prev) =>
+                    prev.includes(weekIdx) ? prev.filter((w) => w !== weekIdx) : [...prev, weekIdx]
+                  )
+                }
+                onSelectWorkoutVariant={(workoutId, optionIndex) =>
+                  setWorkoutVariantOverrides((prev) => ({
+                    ...prev,
+                    [workoutId]: optionIndex,
+                  }))
+                }
+                onResetPlan={() => {
+                  setSeasonPlan({
+                    ...INITIAL_SEASON_PLAN,
+                    planSeed: 0,
+                  });
+                  setSeasonEvents([]);
+                  setWeekOverrides({});
+                  setPauseWeeks([]);
+                  setWorkoutVariantOverrides({});
+                  setDefaultAvailability(DEFAULT_WEEKLY_AVAILABILITY);
+                  setRebalanceCurrentWeekEasy(false);
+                  setSavedWeeklyFocus(null);
+                }}
+                onAcceptRebalance={() => {
+                  setRebalanceCurrentWeekEasy(true);
+                  setRebalanceSuggestion((prev) => (prev ? { ...prev, applied: true } : null));
+                }}
+                onDismissRebalance={() => setRebalanceSuggestion(null)}
+                onAddEvent={(evt) => setSeasonEvents((prev) => [...prev, evt])}
+                onDeleteEvent={(id) => setSeasonEvents((prev) => prev.filter((e) => e.id !== id))}
+                onStartWorkout={handleStartWorkout}
+                onNavigate={setActiveTab}
+              />
+            )}
+
+            {activeTab === 'analytics' && (
+              <AnalyticsPage
+                profile={profile}
+                pmcSeries={pmcSeries}
+                formSummary={formSummary}
+                whoopHistory={whoopHistory}
+                activities={mergedActivities}
+                activityFeedback={activityFeedback}
+                onGenerateActivityFeedback={handleGenerateActivityFeedback}
+                onUpdateProfile={handleProfileUpdate}
+                onAdoptTierGoal={(goalStatement, targetFtp) =>
+                  setSeasonPlan((prev) => ({
+                    ...prev,
+                    focus: 'ftp',
+                    goalStatement,
+                    targetFtp,
+                  }))
+                }
+                onSyncStrava={handleSyncStrava}
+              />
+            )}
+
+            {activeTab === 'settings' && (
+              <SettingsPage
+                profile={profile}
+                integrations={integrations}
+                authEmail={authUser?.email ?? null}
+                cloudSyncStatus={cloudSyncStatus}
+                lastSyncedAt={lastSyncedAt}
+                authError={authError}
+                whoopLiveConnected={whoopLiveConnected}
+                whoopSyncing={whoopSyncing}
+                whoopStatusMsg={whoopStatusMsg}
+                onGoogleSignIn={handleGoogleLogin}
+                onSignOut={async () => {
+                  await signOutUser();
+                }}
+                onConnectWhoop={() => {
+                  if (!authUser) {
+                    setWhoopStatusMsg('Bitte zuerst mit Google anmelden.');
+                    return;
+                  }
+                  startWhoopOAuth(authUser.uid);
+                }}
+                onSyncWhoop={handleSyncWhoopLive}
+                onUpdateProfile={handleProfileUpdate}
+                onUpdateIntegrations={setIntegrations}
+              />
+            )}
+          </Suspense>
         </main>
       </div>
 

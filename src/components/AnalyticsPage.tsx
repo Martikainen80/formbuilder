@@ -277,8 +277,11 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
   const totalTss = activities.reduce((s, a) => s + a.tss, 0);
 
   // Kilometer & Höhenmeter tracker (Diese Woche / Dieser Monat / Dieses Jahr)
+  const [nowMs] = useState(() => Date.now());
+  const currentYear = new Date(nowMs).getFullYear();
+
   const volumeTotals = useMemo(() => {
-    const now = new Date();
+    const now = new Date(nowMs);
     const startOfYear = new Date(now.getFullYear(), 0, 1).getTime();
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
     const dayOfWeek = now.getDay() === 0 ? 6 : now.getDay() - 1; // Mon = 0
@@ -326,7 +329,7 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
     });
 
     return { week, month, year };
-  }, [activities]);
+  }, [activities, nowMs]);
 
   return (
     <>
@@ -491,7 +494,7 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
             [
               { label: 'Diese Woche', data: volumeTotals.week, accent: '#38bdf8' },
               { label: 'Dieser Monat', data: volumeTotals.month, accent: '#a78bfa' },
-              { label: `Jahr ${new Date().getFullYear()}`, data: volumeTotals.year, accent: '#4ade80' },
+              { label: `Jahr ${currentYear}`, data: volumeTotals.year, accent: '#4ade80' },
             ] as const
           ).map((bucket) => (
             <div

@@ -17,12 +17,16 @@ export const FitnessProfileCard: React.FC<FitnessProfileCardProps> = ({
 }) => {
   const [goalSaved, setGoalSaved] = useState(false);
 
-  const bests = profile.powerBests ?? {
-    s5: 945,
-    m1: 465,
-    m5: 328,
-    ftp: profile.ftp,
-  };
+  const bests = useMemo(
+    () =>
+      profile.powerBests ?? {
+        s5: 945,
+        m1: 465,
+        m5: 328,
+        ftp: profile.ftp,
+      },
+    [profile.powerBests, profile.ftp]
+  );
 
   const evalResult = useMemo(
     () =>

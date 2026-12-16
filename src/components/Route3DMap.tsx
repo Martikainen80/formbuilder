@@ -7,7 +7,8 @@ import {
   type ClickedWaypoint,
   type PlaceSuggestion,
 } from '../services/routes/routeBuilder';
-import type { RoutePoint, VirtualRoute } from '../types/cycling';
+import { getRoutePointAtDistance } from '../services/routes/routeMath';
+import type { VirtualRoute } from '../types/cycling';
 
 interface Route3DMapProps {
   route: VirtualRoute;
@@ -28,30 +29,6 @@ function getGradeColor(gradePct: number): string {
   return '#38bdf8';
 }
 
-export function getRoutePointAtDistance(points: RoutePoint[], distanceKm: number): RoutePoint {
-  if (points.length === 0) {
-    return { lat: 46.7, lng: 8.6, eleM: 1000, distKm: 0, gradePct: 0 };
-  }
-  const maxDist = points[points.length - 1].distKm;
-  const clamped = Math.max(0, Math.min(maxDist, distanceKm));
-  for (let i = 1; i < points.length; i++) {
-    if (points[i].distKm >= clamped) {
-      const p0 = points[i - 1];
-      const p1 = points[i];
-      const span = Math.max(0.0001, p1.distKm - p0.distKm);
-      const t = (clamped - p0.distKm) / span;
-      return {
-        lat: p0.lat + (p1.lat - p0.lat) * t,
-        lng: p0.lng + (p1.lng - p0.lng) * t,
-        eleM: Math.round(p0.eleM + (p1.eleM - p0.eleM) * t),
-        distKm: clamped,
-        gradePct: p1.gradePct,
-      };
-    }
-  }
-  return points[points.length - 1];
-}
-
 export const Route3DMap: React.FC<Route3DMapProps> = ({
   route,
   currentDistanceKm,
@@ -67,7 +44,6 @@ export const Route3DMap: React.FC<Route3DMapProps> = ({
   const riderMarkerRef = useRef<maplibregl.Marker | null>(null);
   const waypointMarkersRef = useRef<maplibregl.Marker[]>([]);
   const builderModeRef = useRef(builderMode);
-  builderModeRef.current = builderMode;
 
   const [searchQuery, setSearchQuery] = useState('');
   const [suggestions, setSuggestions] = useState<PlaceSuggestion[]>([]);
@@ -112,9 +88,9 @@ export const Route3DMap: React.FC<Route3DMapProps> = ({
         ],
       },
       center: [start.lng, start.lat],
-      zoom: builderMode ? 12.2 : 13.5,
-      pitch: builderMode ? 0 : 58,
-      bearing: builderMode ? 0 : -25,
+      zoom: builderModeRef.current ? 12.2 : 13.5,
+      pitch: builderModeRef.current ? 0 : 58,
+      bearing: builderModeRef.current ? 0 : -25,
       attributionControl: false,
     });
 
@@ -189,6 +165,7 @@ export const Route3DMap: React.FC<Route3DMapProps> = ({
 
   // Adjust pitch/cursor cleanly when toggling builderMode
   useEffect(() => {
+    builderModeRef.current = builderMode;
     const map = mapRef.current;
     if (!map) return;
     map.getCanvas().style.cursor = builderMode ? 'crosshair' : '';
@@ -199,9 +176,12 @@ export const Route3DMap: React.FC<Route3DMapProps> = ({
       duration: 500,
     });
     if (!builderMode) {
-      setWaypoints([]);
-      setSuggestions([]);
-      setBuilderError(null);
+      const timer = window.setTimeout(() => {
+        setWaypoints([]);
+        setSuggestions([]);
+        setBuilderError(null);
+      }, 0);
+      return () => window.clearTimeout(timer);
     }
   }, [builderMode]);
 

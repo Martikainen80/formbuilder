@@ -162,6 +162,9 @@ export class FtmsTrainerController {
   private lastShiftTs = 0;
   private onDataCallback: ((sample: FtmsDataSample) => void) | null = null;
   private onDisconnectCallback: (() => void) | null = null;
+  private onReconnectStatusCallback: ((status: string | null) => void) | null = null;
+  private manualDisconnect = false;
+  private reconnectingTrainer = false;
   private writeQueue: Promise<void> = Promise.resolve();
 
   public get connectedDeviceName(): string | null {
@@ -178,15 +181,18 @@ export class FtmsTrainerController {
 
   public async connectTrainer(
     onData: (sample: FtmsDataSample) => void,
-    onDisconnect?: () => void
+    onDisconnect?: () => void,
+    onReconnectStatus?: (status: string | null) => void
   ): Promise<{ name: string; protocol: TrainerProtocol }> {
     const bt = (navigator as any).bluetooth;
     if (!bt) {
       throw new Error('Web Bluetooth ist in diesem Browser nicht verfügbar.');
     }
 
+    this.manualDisconnect = false;
     this.onDataCallback = onData;
     this.onDisconnectCallback = onDisconnect ?? null;
+    this.onReconnectStatusCallback = onReconnectStatus ?? null;
 
     const optionalServices = [
       FTMS_SERVICE_UUID,
@@ -228,9 +234,53 @@ export class FtmsTrainerController {
       this.controlPoint = null;
       this.tacxWriteChar = null;
       this.activeProtocol = null;
-      this.onDisconnectCallback?.();
+
+      if (this.manualDisconnect || this.device !== device) {
+        this.onDisconnectCallback?.();
+        return;
+      }
+      void this.tryAutoReconnectTrainer(device);
     });
 
+    return this.bindTrainerGatt(device);
+  }
+
+  private async tryAutoReconnectTrainer(device: any): Promise<void> {
+    if (this.reconnectingTrainer) return;
+    this.reconnectingTrainer = true;
+    const delays = [1200, 2500, 4000];
+
+    for (let i = 0; i < delays.length; i++) {
+      if (this.manualDisconnect || this.device !== device) {
+        this.reconnectingTrainer = false;
+        this.onReconnectStatusCallback?.(null);
+        return;
+      }
+      this.onReconnectStatusCallback?.(
+        `Bluetooth-Verbindung unterbrochen — automatischer Reconnect (${i + 1}/${delays.length})...`
+      );
+      await new Promise((r) => setTimeout(r, delays[i]));
+      if (this.manualDisconnect || this.device !== device) {
+        this.reconnectingTrainer = false;
+        this.onReconnectStatusCallback?.(null);
+        return;
+      }
+      try {
+        await this.bindTrainerGatt(device);
+        this.reconnectingTrainer = false;
+        this.onReconnectStatusCallback?.(null);
+        return;
+      } catch {
+        // Retry next backoff slot
+      }
+    }
+
+    this.reconnectingTrainer = false;
+    this.onReconnectStatusCallback?.(null);
+    this.onDisconnectCallback?.();
+  }
+
+  private async bindTrainerGatt(device: any): Promise<{ name: string; protocol: TrainerProtocol }> {
     const server = await device.gatt.connect();
 
     // 1. Try FTMS (0x1826) first — Wahoo KICKR CORE & modern Tacx NEO 2/2T
@@ -313,18 +363,38 @@ export class FtmsTrainerController {
       optionalServices: [HR_SERVICE_UUID],
     });
     this.hrDevice = device;
-    const server = await device.gatt.connect();
-    const hrService = await server.getPrimaryService(HR_SERVICE_UUID);
-    const hrChar = await hrService.getCharacteristic(HR_MEASUREMENT_UUID);
-    await hrChar.startNotifications();
-    hrChar.addEventListener('characteristicvaluechanged', (event: any) => {
-      const dv = event.target.value as DataView;
-      const flags = dv.getUint8(0);
-      const is16Bit = (flags & 0x01) !== 0;
-      const bpm = is16Bit ? dv.getUint16(1, true) : dv.getUint8(1);
-      onHr(bpm);
+
+    const bindHr = async () => {
+      const server = await device.gatt.connect();
+      const hrService = await server.getPrimaryService(HR_SERVICE_UUID);
+      const hrChar = await hrService.getCharacteristic(HR_MEASUREMENT_UUID);
+      await hrChar.startNotifications();
+      hrChar.addEventListener('characteristicvaluechanged', (event: any) => {
+        const dv = event.target.value as DataView;
+        const flags = dv.getUint8(0);
+        const is16Bit = (flags & 0x01) !== 0;
+        const bpm = is16Bit ? dv.getUint16(1, true) : dv.getUint8(1);
+        onHr(bpm);
+      });
+    };
+
+    device.addEventListener('gattserverdisconnected', () => {
+      if (this.manualDisconnect || this.hrDevice !== device) return;
+      void (async () => {
+        for (const delay of [1500, 3000, 5000]) {
+          if (this.manualDisconnect || this.hrDevice !== device) return;
+          await new Promise((r) => setTimeout(r, delay));
+          try {
+            await bindHr();
+            return;
+          } catch {
+            // retry
+          }
+        }
+      })();
     });
 
+    await bindHr();
     return device.name || 'BLE Herzfrequenz-Sensor';
   }
 
@@ -472,6 +542,9 @@ export class FtmsTrainerController {
   }
 
   public disconnect(): void {
+    this.manualDisconnect = true;
+    this.reconnectingTrainer = false;
+    this.onReconnectStatusCallback?.(null);
     if (this.device?.gatt?.connected) {
       this.device.gatt.disconnect();
     }

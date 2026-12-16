@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bluetooth,
@@ -64,8 +64,56 @@ import type {
   TrainerControlMode,
   VirtualRoute,
 } from '../types/cycling';
-import { getRoutePointAtDistance, Route3DMap } from './Route3DMap';
+import { getRoutePointAtDistance } from '../services/routes/routeMath';
 import { WorkoutBars } from './WorkoutBars';
+
+const Route3DMap = lazy(() =>
+  import('./Route3DMap').then((mod) => ({ default: mod.Route3DMap }))
+);
+
+export interface LiveRideSummary {
+  active: boolean;
+  running: boolean;
+  elapsedSec: number;
+  powerWatts: number;
+  distanceKm: number;
+  title: string;
+}
+
+interface RideAutosaveSnapshot {
+  savedAt: number;
+  mode: TrainerControlMode;
+  workoutId: string;
+  routeId: string;
+  title: string;
+  elapsedSec: number;
+  distanceKm: number;
+  elevationGainM: number;
+  powerSum: number;
+  hrSum: number;
+  sampleCount: number;
+  maxPower: number;
+  maxHr: number;
+  trackpoints: RecordedTrackpoint[];
+}
+
+const RIDE_AUTOSAVE_KEY = 'fb_ride_autosave_v1';
+
+function loadRideAutosave(): RideAutosaveSnapshot | null {
+  try {
+    const raw = localStorage.getItem(RIDE_AUTOSAVE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as RideAutosaveSnapshot;
+    const ageMs = Date.now() - (parsed.savedAt || 0);
+    if (!parsed.elapsedSec || parsed.elapsedSec < 30 || ageMs > 12 * 3600 * 1000) {
+      localStorage.removeItem(RIDE_AUTOSAVE_KEY);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
 
 interface CockpitPageProps {
   profile: RiderProfile;
@@ -78,6 +126,7 @@ interface CockpitPageProps {
   onSelectWorkout: (workout: StructuredWorkout) => void;
   onSaveActivity: (activity: RideActivity) => void;
   onUpdateFtp?: (newFtp: number) => void;
+  onRideActiveChange?: (summary: LiveRideSummary) => void;
 }
 
 function formatDuration(sec: number): string {
@@ -167,6 +216,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   onSelectWorkout,
   onSaveActivity,
   onUpdateFtp,
+  onRideActiveChange,
 }) => {
   const btSupport = useMemo(() => getBluetoothSupport(), []);
   const [mode, setMode] = useState<TrainerControlMode>('erg');
@@ -180,6 +230,10 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
 
   const [focusMode, setFocusMode] = useState(false);
   const [audioCoachEnabled, setAudioCoachEnabled] = useState(true);
+  const [autoPauseEnabled, setAutoPauseEnabled] = useState(true);
+  const autoPausedRef = useRef(false);
+  const zeroPowerSecRef = useRef(0);
+  const [recoverableRide, setRecoverableRide] = useState<RideAutosaveSnapshot | null>(() => loadRideAutosave());
   const [voiceListening, setVoiceListening] = useState(false);
   const stopCockpitVoiceRef = useRef<(() => void) | null>(null);
   const speechSupported = isSpeechRecognitionSupported();
@@ -280,31 +334,33 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   }, [mode, builderMode, handleShiftGear]);
 
   // Resolve current & next interval from elapsedSec
+  const workoutIntervals = activeWorkout.intervals;
+  const elapsedSec = telemetry.elapsedSec;
   const { currentIntervalIndex, currentInterval, nextInterval, intervalRemainingSec, workoutRemainingSec } = useMemo(() => {
-    const totalSec = activeWorkout.intervals.reduce((s, iv) => s + iv.durationSec, 0);
+    const totalSec = workoutIntervals.reduce((s, iv) => s + iv.durationSec, 0);
     let acc = 0;
-    for (let i = 0; i < activeWorkout.intervals.length; i++) {
-      const iv = activeWorkout.intervals[i];
-      if (telemetry.elapsedSec < acc + iv.durationSec) {
+    for (let i = 0; i < workoutIntervals.length; i++) {
+      const iv = workoutIntervals[i];
+      if (elapsedSec < acc + iv.durationSec) {
         return {
           currentIntervalIndex: i,
           currentInterval: iv,
-          nextInterval: activeWorkout.intervals[i + 1] ?? null,
-          intervalRemainingSec: acc + iv.durationSec - telemetry.elapsedSec,
-          workoutRemainingSec: Math.max(0, totalSec - telemetry.elapsedSec),
+          nextInterval: workoutIntervals[i + 1] ?? null,
+          intervalRemainingSec: acc + iv.durationSec - elapsedSec,
+          workoutRemainingSec: Math.max(0, totalSec - elapsedSec),
         };
       }
       acc += iv.durationSec;
     }
-    const last = activeWorkout.intervals[activeWorkout.intervals.length - 1];
+    const last = workoutIntervals[workoutIntervals.length - 1];
     return {
-      currentIntervalIndex: activeWorkout.intervals.length - 1,
+      currentIntervalIndex: workoutIntervals.length - 1,
       currentInterval: last,
       nextInterval: null,
       intervalRemainingSec: 0,
       workoutRemainingSec: 0,
     };
-  }, [activeWorkout.intervals, telemetry.elapsedSec]);
+  }, [workoutIntervals, elapsedSec]);
 
   const targetWatts = Math.round(
     profile.ftp * (currentInterval?.targetFtpPct ?? 0.6) * (ergBiasPct / 100)
@@ -469,6 +525,12 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     try {
       const { name, protocol } = await ftmsController.connectTrainer(
         (sample) => {
+          if (autoPausedRef.current && (sample.powerWatts ?? 0) >= 20) {
+            autoPausedRef.current = false;
+            zeroPowerSecRef.current = 0;
+            setIsRunning(true);
+            setStatusMessage('Auto-Pause beendet — Fahrt läuft weiter.');
+          }
           setTelemetry((prev) => ({
             ...prev,
             powerWatts: sample.powerWatts ?? prev.powerWatts,
@@ -480,6 +542,13 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         () => {
           onTrainerStateChange('Getrennt', false);
           setStatusMessage('Bluetooth-Verbindung zur Rolle wurde getrennt.');
+        },
+        (reconnectMsg) => {
+          if (reconnectMsg) {
+            setStatusMessage(reconnectMsg);
+          } else {
+            setStatusMessage('Bluetooth-Verbindung zur Rolle automatisch wiederhergestellt.');
+          }
         }
       );
       setIsSimulator(false);
@@ -495,6 +564,114 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       const detail = err?.name && err?.message ? `${err.name}: ${err.message}` : err?.message || 'Bluetooth-Kopplung abgebrochen.';
       setStatusMessage(`Bluetooth-Fehler — ${detail}`);
     }
+  };
+
+  // Report live ride state to App so tab switches never unmount an active ride
+  useEffect(() => {
+    onRideActiveChange?.({
+      active: isRunning || telemetry.elapsedSec > 0,
+      running: isRunning,
+      elapsedSec: telemetry.elapsedSec,
+      powerWatts: telemetry.powerWatts,
+      distanceKm: telemetry.distanceKm,
+      title: mode === 'erg' ? activeWorkout.title : selectedRoute.name,
+    });
+  }, [
+    onRideActiveChange,
+    isRunning,
+    telemetry.elapsedSec,
+    telemetry.powerWatts,
+    telemetry.distanceKm,
+    mode,
+    activeWorkout.title,
+    selectedRoute.name,
+  ]);
+
+  // Warn before closing or reloading the browser tab during an active ride
+  useEffect(() => {
+    if (!isRunning && telemetry.elapsedSec === 0) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isRunning, telemetry.elapsedSec]);
+
+  // Auto-save ride snapshot every 30s for crash/reload recovery
+  useEffect(() => {
+    if (telemetry.elapsedSec < 30 || telemetry.elapsedSec % 30 !== 0) return;
+    try {
+      const snapshot: RideAutosaveSnapshot = {
+        savedAt: Date.now(),
+        mode,
+        workoutId: activeWorkout.id,
+        routeId: selectedRoute.id,
+        title: mode === 'erg' ? activeWorkout.title : selectedRoute.name,
+        elapsedSec: telemetry.elapsedSec,
+        distanceKm: telemetry.distanceKm,
+        elevationGainM: telemetry.elevationGainM,
+        powerSum: powerSumRef.current,
+        hrSum: hrSumRef.current,
+        sampleCount: sampleCountRef.current,
+        maxPower: maxPowerRef.current,
+        maxHr: maxHrRef.current,
+        trackpoints: trackpointsRef.current.slice(-3600),
+      };
+      localStorage.setItem(RIDE_AUTOSAVE_KEY, JSON.stringify(snapshot));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [telemetry.elapsedSec, telemetry.distanceKm, telemetry.elevationGainM, mode, activeWorkout.id, activeWorkout.title, selectedRoute.id, selectedRoute.name]);
+
+  // Auto-pause after 5s of 0 W when riding on a real Bluetooth trainer
+  useEffect(() => {
+    if (!isRunning || !autoPauseEnabled || !trainerConnected || isSimulator) {
+      zeroPowerSecRef.current = 0;
+      return;
+    }
+    if (telemetry.powerWatts < 10 && telemetry.elapsedSec > 10) {
+      zeroPowerSecRef.current += 1;
+      if (zeroPowerSecRef.current >= 5) {
+        zeroPowerSecRef.current = 0;
+        autoPausedRef.current = true;
+        setIsRunning(false);
+        setStatusMessage('Auto-Pause aktiv (0 W erkannt) — tritt einfach wieder an, um fortzusetzen.');
+      }
+    } else {
+      zeroPowerSecRef.current = 0;
+    }
+  }, [telemetry.elapsedSec, telemetry.powerWatts, isRunning, autoPauseEnabled, trainerConnected, isSimulator]);
+
+  const handleRestoreRide = () => {
+    if (!recoverableRide) return;
+    setMode(recoverableRide.mode);
+    const matchingWo = workouts.find((w) => w.id === recoverableRide.workoutId);
+    if (matchingWo) onSelectWorkout(matchingWo);
+    if (routes.some((r) => r.id === recoverableRide.routeId)) {
+      setSelectedRouteId(recoverableRide.routeId);
+    }
+    powerSumRef.current = recoverableRide.powerSum;
+    hrSumRef.current = recoverableRide.hrSum;
+    sampleCountRef.current = recoverableRide.sampleCount;
+    maxPowerRef.current = recoverableRide.maxPower;
+    maxHrRef.current = recoverableRide.maxHr;
+    trackpointsRef.current = recoverableRide.trackpoints;
+    setTelemetry((prev) => ({
+      ...prev,
+      elapsedSec: recoverableRide.elapsedSec,
+      distanceKm: recoverableRide.distanceKm,
+      elevationGainM: recoverableRide.elevationGainM,
+    }));
+    setRecoverableRide(null);
+    setStatusMessage(
+      `Unterbrochene Fahrt "${recoverableRide.title}" (${formatDuration(recoverableRide.elapsedSec)} · ${recoverableRide.distanceKm.toFixed(1)} km) wiederhergestellt — drücke Start zum Fortsetzen.`
+    );
+  };
+
+  const handleDiscardRecovery = () => {
+    localStorage.removeItem(RIDE_AUTOSAVE_KEY);
+    setRecoverableRide(null);
   };
 
   const handleConnectHr = async () => {
@@ -629,20 +806,8 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   // 2) Uses 30s smoothed HR; waits 60s above (z2HrCeiling + 3) before stepping down -3%
   // 3) Gently steps back up +3% (max 100%) after 90s at least 5 bpm below z2HrCeiling
   const currentZoneNum = currentInterval?.zone ?? 3;
-  if (isRunning && mode === 'erg' && currentZoneNum >= 3 && telemetry.elapsedSec > 0) {
-    lastHardIntervalEndSecRef.current = telemetry.elapsedSec;
-  }
-
-  const secSinceHardInterval = telemetry.elapsedSec - lastHardIntervalEndSecRef.current;
-  const hrRecoveryRemainingSec =
-    mode === 'erg' &&
-    isRunning &&
-    currentZoneNum <= 2 &&
-    lastHardIntervalEndSecRef.current > 0 &&
-    secSinceHardInterval >= 0 &&
-    secSinceHardInterval < 120
-      ? 120 - secSinceHardInterval
-      : 0;
+  const [hrRecoveryRemainingSec, setHrRecoveryRemainingSec] = useState(0);
+  const [highHrCountdownSec, setHighHrCountdownSec] = useState(60);
 
   const isZ2HrHigh =
     mode === 'erg' &&
@@ -652,44 +817,86 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     hr30sAvg > z2HrCeiling + 3;
 
   useEffect(() => {
-    if (mode !== 'erg' || !isRunning || currentZoneNum > 2 || hrRecoveryRemainingSec > 0) {
+    if (mode !== 'erg' || !isRunning) {
       highHrSecondsRef.current = 0;
       lowHrSecondsRef.current = 0;
       return;
     }
 
+    if (currentZoneNum >= 3 && telemetry.elapsedSec > 0) {
+      lastHardIntervalEndSecRef.current = telemetry.elapsedSec;
+      highHrSecondsRef.current = 0;
+      lowHrSecondsRef.current = 0;
+      const t = window.setTimeout(() => setHrRecoveryRemainingSec(0), 0);
+      return () => window.clearTimeout(t);
+    }
+
+    const secSinceHard = telemetry.elapsedSec - lastHardIntervalEndSecRef.current;
+    const recoveryRem =
+      lastHardIntervalEndSecRef.current > 0 && secSinceHard >= 0 && secSinceHard < 120
+        ? 120 - secSinceHard
+        : 0;
+
+    if (recoveryRem > 0) {
+      highHrSecondsRef.current = 0;
+      lowHrSecondsRef.current = 0;
+      const t = window.setTimeout(() => setHrRecoveryRemainingSec(recoveryRem), 0);
+      return () => window.clearTimeout(t);
+    }
+
     if (hr30sAvg > z2HrCeiling + 3) {
       highHrSecondsRef.current += 1;
       lowHrSecondsRef.current = 0;
+      const remaining = Math.max(1, 60 - highHrSecondsRef.current);
       if (hrGuardAuto && highHrSecondsRef.current >= 60 && ergBiasPct > 79) {
         highHrSecondsRef.current = 0;
         const nextBias = Math.max(79, ergBiasPct - 3);
-        setErgBiasPct(nextBias);
-        setStatusMessage(
-          `Smart HF-Guard: 30s-Ø-Puls 60s über Z2-Limit (${z2HrCeiling} bpm) — ERG sanft auf ${nextBias} % (−3 %) gesenkt.`
-        );
+        const t = window.setTimeout(() => {
+          setHrRecoveryRemainingSec(0);
+          setHighHrCountdownSec(60);
+          setErgBiasPct(nextBias);
+          setStatusMessage(
+            `Smart HF-Guard: 30s-Ø-Puls 60s über Z2-Limit (${z2HrCeiling} bpm) — ERG sanft auf ${nextBias} % (−3 %) gesenkt.`
+          );
+        }, 0);
+        return () => window.clearTimeout(t);
       }
+      const t = window.setTimeout(() => {
+        setHrRecoveryRemainingSec(0);
+        setHighHrCountdownSec(remaining);
+      }, 0);
+      return () => window.clearTimeout(t);
     } else if (ergBiasPct < 100 && hr30sAvg <= z2HrCeiling - 5) {
       lowHrSecondsRef.current += 1;
       highHrSecondsRef.current = 0;
       if (hrGuardAuto && lowHrSecondsRef.current >= 90) {
         lowHrSecondsRef.current = 0;
         const nextBias = Math.min(100, ergBiasPct + 3);
-        setErgBiasPct(nextBias);
-        setStatusMessage(
-          `Smart HF-Guard: Puls stabil unter Z2-Limit — ERG sanft wieder auf ${nextBias} % (+3 %) erhöht.`
-        );
+        const t = window.setTimeout(() => {
+          setHrRecoveryRemainingSec(0);
+          setHighHrCountdownSec(60);
+          setErgBiasPct(nextBias);
+          setStatusMessage(
+            `Smart HF-Guard: Puls stabil unter Z2-Limit — ERG sanft wieder auf ${nextBias} % (+3 %) erhöht.`
+          );
+        }, 0);
+        return () => window.clearTimeout(t);
       }
     } else {
       highHrSecondsRef.current = 0;
       lowHrSecondsRef.current = 0;
     }
+
+    const t = window.setTimeout(() => {
+      setHrRecoveryRemainingSec(0);
+      setHighHrCountdownSec(60);
+    }, 0);
+    return () => window.clearTimeout(t);
   }, [
     telemetry.elapsedSec,
     mode,
     isRunning,
     currentZoneNum,
-    hrRecoveryRemainingSec,
     hr30sAvg,
     hrGuardAuto,
     ergBiasPct,
@@ -698,6 +905,11 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
 
   const handleFinishRide = () => {
     setIsRunning(false);
+    autoPausedRef.current = false;
+    zeroPowerSecRef.current = 0;
+    localStorage.removeItem(RIDE_AUTOSAVE_KEY);
+    setRecoverableRide(null);
+
     const count = Math.max(1, sampleCountRef.current);
     const avgPower = Math.round(powerSumRef.current / count);
     const avgHr = Math.round(hrSumRef.current / count);
@@ -705,7 +917,9 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     const intensity = avgPower / Math.max(1, profile.ftp);
     const tss = Math.max(1, Math.round(((telemetry.elapsedSec * avgPower * intensity) / (profile.ftp * 3600)) * 100));
 
-    const isRampTest = mode === 'erg' && activeWorkout.id === 'wo-ftp-ramp-test';
+    const isRampTest =
+      mode === 'erg' &&
+      (activeWorkout.id.toLowerCase().includes('ramp') || /ramp/i.test(activeWorkout.title));
     const phys = computeRidePhysiology(trackpointsRef.current, profile.ftp, isRampTest);
 
     const title = mode === 'erg' ? activeWorkout.title : selectedRoute.name;
@@ -850,6 +1064,30 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
           </div>
         </div>
       </header>
+
+      {/* Crash-Recovery Banner for interrupted rides */}
+      {recoverableRide && telemetry.elapsedSec === 0 && (
+        <div
+          className="notice-banner"
+          style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}
+        >
+          <div>
+            <strong>Unterbrochene Fahrt gefunden:</strong> {recoverableRide.title} (
+            <span className="mono">
+              {formatDuration(recoverableRide.elapsedSec)} · {recoverableRide.distanceKm.toFixed(1)} km
+            </span>
+            )
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" className="btn btn-accent btn-sm" onClick={handleRestoreRide}>
+              Fahrt fortsetzen
+            </button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={handleDiscardRecovery}>
+              Verwerfen
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* iOS / Web Bluetooth Info Banner */}
       {!focusMode && !btSupport.supported && (
@@ -1223,7 +1461,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
             <span>
               <strong>30s-Ø-Puls über Z2-Limit ({hr30sAvg} bpm · Limit {z2HrCeiling} bpm):</strong>{' '}
               {hrGuardAuto
-                ? `Auto-Senkung (−3 %) in ${Math.max(1, 60 - highHrSecondsRef.current)}s, falls Puls oben bleibt.`
+                ? `Auto-Senkung (−3 %) in ${highHrCountdownSec}s, falls Puls oben bleibt.`
                 : 'Kühlung/Trinken prüfen oder ERG sanft absenken.'}
             </span>
           </div>
@@ -1268,16 +1506,24 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
           />
         </section>
       ) : (
-        <Route3DMap
-          route={selectedRoute}
-          currentDistanceKm={telemetry.distanceKm}
-          currentGradePct={telemetry.currentGradePct}
-          effectiveGradePct={effectiveGradePct}
-          mapboxToken={mapboxToken}
-          builderMode={builderMode}
-          onRouteCreated={handleRouteCreated}
-          onExitBuilder={() => setBuilderMode(false)}
-        />
+        <Suspense
+          fallback={
+            <section className="surface-card" style={{ padding: 28, textAlign: 'center', color: 'var(--text-secondary)' }}>
+              3D-Streckenkarte wird geladen...
+            </section>
+          }
+        >
+          <Route3DMap
+            route={selectedRoute}
+            currentDistanceKm={telemetry.distanceKm}
+            currentGradePct={telemetry.currentGradePct}
+            effectiveGradePct={effectiveGradePct}
+            mapboxToken={mapboxToken}
+            builderMode={builderMode}
+            onRouteCreated={handleRouteCreated}
+            onExitBuilder={() => setBuilderMode(false)}
+          />
+        </Suspense>
       )}
 
       {/* Playback & Strava Export Controls */}
@@ -1286,7 +1532,11 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
           <button
             id="btn-ride-play-pause"
             className="btn btn-primary btn-lg"
-            onClick={() => setIsRunning((r) => !r)}
+            onClick={() => {
+              autoPausedRef.current = false;
+              zeroPowerSecRef.current = 0;
+              setIsRunning((r) => !r);
+            }}
           >
             {isRunning ? <Pause size={16} /> : <Play size={16} />}
             {isRunning ? 'Pause' : telemetry.elapsedSec > 0 ? 'Fortsetzen' : 'Fahrt starten'}
@@ -1305,6 +1555,16 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
               Beenden & Speichern
             </button>
           )}
+
+          <button
+            id="btn-toggle-autopause"
+            className={`btn btn-sm ${autoPauseEnabled ? 'btn-secondary' : 'btn-ghost'}`}
+            onClick={() => setAutoPauseEnabled((v) => !v)}
+            title="Pausiert die Fahrt automatisch nach 5 Sek. bei 0 Watt und startet wieder, sobald du antrittst"
+          >
+            <Pause size={14} color={autoPauseEnabled ? '#4ade80' : undefined} />
+            Auto-Pause: {autoPauseEnabled ? 'AN' : 'AUS'}
+          </button>
 
           <button
             id="btn-toggle-audio-coach"

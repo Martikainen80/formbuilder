@@ -120,18 +120,23 @@ export const CoachPage: React.FC<CoachPageProps> = ({
 
   const stopListenRef = useRef<(() => void) | null>(null);
   const conversationModeRef = useRef(false);
-  conversationModeRef.current = conversationMode;
   const messagesRef = useRef(messages);
-  messagesRef.current = messages;
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    conversationModeRef.current = conversationMode;
+    messagesRef.current = messages;
+  }, [conversationMode, messages]);
+
+  useEffect(() => {
     if (initialDraft && initialDraft.trim().length > 0) {
-      setInput(initialDraft);
+      const draftText = initialDraft;
       onClearInitialDraft?.();
-      window.setTimeout(() => {
+      const timer = window.setTimeout(() => {
+        setInput(draftText);
         document.getElementById('input-coach-prompt')?.focus();
-      }, 60);
+      }, 40);
+      return () => window.clearTimeout(timer);
     }
   }, [initialDraft, onClearInitialDraft]);
 

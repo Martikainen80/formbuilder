@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 
 interface NumberFieldProps {
   id?: string;
@@ -27,12 +27,6 @@ export const NumberField: React.FC<NumberFieldProps> = ({
   const [draft, setDraft] = useState<string>(String(value));
   const [focused, setFocused] = useState(false);
 
-  useEffect(() => {
-    if (!focused) {
-      setDraft(String(value));
-    }
-  }, [value, focused]);
-
   const commitDraft = (raw: string) => {
     const normalized = raw.replace(',', '.').trim();
     const parsed = Number(normalized);
@@ -53,8 +47,9 @@ export const NumberField: React.FC<NumberFieldProps> = ({
       type="text"
       inputMode={allowDecimal ? 'decimal' : 'numeric'}
       className={className}
-      value={draft}
+      value={focused ? draft : String(value)}
       onFocus={(e) => {
+        setDraft(String(value));
         setFocused(true);
         e.currentTarget.select();
       }}
