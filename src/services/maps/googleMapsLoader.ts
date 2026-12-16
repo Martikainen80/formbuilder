@@ -527,7 +527,9 @@ export async function snapClassicRouteToRoads(
   route: VirtualRoute,
   apiKey: string
 ): Promise<VirtualRoute> {
-  if (!route.id.startsWith('route-') || route.points.length < 2) return route;
+  if (!route.id.startsWith('route-') || route.points.length < 2 || route.points.length >= 100) {
+    return route;
+  }
 
   try {
     const raw = localStorage.getItem(SNAPPED_CACHE_KEY);
