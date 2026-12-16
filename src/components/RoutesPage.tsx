@@ -20,6 +20,7 @@ import {
   buildGoogleCyclingRoute,
   loadGoogleMapsApi,
   searchGooglePlaces,
+  snapClassicRouteToRoads,
   type GooglePlaceSuggestion,
   type MapWaypoint,
 } from '../services/maps/googleMapsLoader';
@@ -182,7 +183,12 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
   const [building, setBuilding] = useState(false);
   const [builderError, setBuilderError] = useState<string | null>(null);
 
-  const allRoutes = useMemo(() => [...customRoutes, ...VIRTUAL_ROUTES], [customRoutes]);
+  const [snappedClassics, setSnappedClassics] = useState<Record<string, VirtualRoute>>({});
+  const resolvedClassics = useMemo(
+    () => VIRTUAL_ROUTES.map((r) => snappedClassics[r.id] ?? r),
+    [snappedClassics]
+  );
+  const allRoutes = useMemo(() => [...customRoutes, ...resolvedClassics], [customRoutes, resolvedClassics]);
   const conqueredRouteIds = useMemo(
     () => new Set(routeAttempts.map((a) => a.routeId)),
     [routeAttempts]
@@ -191,6 +197,27 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
     () => VIRTUAL_ROUTES.filter((r) => conqueredRouteIds.has(r.id)).length,
     [conqueredRouteIds]
   );
+
+  // Snap all Swiss classic routes onto exact curvy roads once (cached locally)
+  useEffect(() => {
+    if (!googleMapsApiKey) return;
+    let cancelled = false;
+    Promise.all(
+      VIRTUAL_ROUTES.map((r) => snapClassicRouteToRoads(r, googleMapsApiKey))
+    ).then((snappedList) => {
+      if (cancelled) return;
+      const next: Record<string, VirtualRoute> = {};
+      snappedList.forEach((s) => {
+        if (s.points.length >= 20) next[s.id] = s;
+      });
+      if (Object.keys(next).length > 0) {
+        setSnappedClassics(next);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [googleMapsApiKey]);
 
   // Load Google Maps API once when key is present
   useEffect(() => {
@@ -835,7 +862,7 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
             gap: 14,
           }}
         >
-          {VIRTUAL_ROUTES.map((r) => renderRouteCard(r, false))}
+          {resolvedClassics.map((r) => renderRouteCard(r, false))}
         </div>
       </section>
     </>

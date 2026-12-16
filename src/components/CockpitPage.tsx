@@ -217,6 +217,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   const announcedMilestonesRef = useRef<Set<string>>(new Set());
 
   const [focusMode, setFocusMode] = useState(false);
+  const [showFinishConfirm, setShowFinishConfirm] = useState(false);
   const [audioCoachEnabled, setAudioCoachEnabled] = useState(true);
   const [autoPauseEnabled, setAutoPauseEnabled] = useState(true);
   const autoPausedRef = useRef(false);
@@ -1086,9 +1087,49 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       detectionSource: phys.detectionSource,
       ftpAccepted: false,
     });
+    setShowFinishConfirm(false);
     setStatusMessage(
       `Fahrt "${title}" gespeichert (${durationMin} min · Ø ${avgPower} W · EF ${phys.efficiencyFactor} · Drift ${phys.aerobicDecouplingPct} %).`
     );
+  };
+
+  const handleRequestFinish = () => {
+    const isShortRide = telemetry.elapsedSec < 300; // < 5 min
+    const isUnfinishedWorkout = mode === 'erg' && workoutRemainingSec > 30;
+    if (isShortRide || isUnfinishedWorkout) {
+      setIsRunning(false);
+      setShowFinishConfirm(true);
+    } else {
+      handleFinishRide();
+    }
+  };
+
+  const handleDiscardRide = () => {
+    setIsRunning(false);
+    setShowFinishConfirm(false);
+    autoPausedRef.current = false;
+    zeroPowerSecRef.current = 0;
+    localStorage.removeItem(RIDE_AUTOSAVE_KEY);
+    setRecoverableRide(null);
+    trackpointsRef.current = [];
+    routeSplitsRef.current = [{ distKm: 0, sec: 0 }];
+    completedAttemptRef.current = false;
+    resumedFromKmRef.current = 0;
+    announcedMilestonesRef.current.clear();
+    powerSumRef.current = 0;
+    hrSumRef.current = 0;
+    sampleCountRef.current = 0;
+    maxPowerRef.current = 0;
+    maxHrRef.current = 0;
+    recentPower30Ref.current = [];
+    recentHr30Ref.current = [];
+    setTelemetry((prev) => ({
+      ...prev,
+      elapsedSec: 0,
+      distanceKm: 0,
+      elevationGainM: 0,
+    }));
+    setStatusMessage('Fahrt verworfen und nicht gespeichert.');
   };
 
   const handleSendToStrava = async () => {
@@ -1129,6 +1170,31 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          {(isRunning || telemetry.elapsedSec > 0) && (
+            <>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  autoPausedRef.current = false;
+                  zeroPowerSecRef.current = 0;
+                  setIsRunning((r) => !r);
+                }}
+              >
+                {isRunning ? <Pause size={14} /> : <Play size={14} />}
+                {isRunning ? 'Pause' : 'Fortsetzen'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                onClick={handleRequestFinish}
+              >
+                <Square size={13} />
+                Beenden
+              </button>
+            </>
+          )}
+
           <button
             id="btn-toggle-focus-mode"
             className={`btn btn-sm ${focusMode ? 'btn-accent' : 'btn-secondary'}`}
@@ -1769,9 +1835,9 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
           )}
 
           {telemetry.elapsedSec > 0 && (
-            <button id="btn-ride-finish" className="btn btn-danger" onClick={handleFinishRide}>
+            <button id="btn-ride-finish" className="btn btn-danger" onClick={handleRequestFinish}>
               <Square size={14} />
-              Beenden & Speichern
+              Beenden
             </button>
           )}
 
@@ -1909,6 +1975,91 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
             </div>
           )}
         </section>
+      )}
+
+      {/* Confirmation Modal for Early or Short Ride Termination */}
+      {showFinishConfirm && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Training beenden bestätigen"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1100,
+            background: 'rgba(6, 8, 12, 0.78)',
+            backdropFilter: 'blur(6px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 16,
+          }}
+        >
+          <div
+            className="surface-card"
+            style={{
+              maxWidth: 440,
+              width: '100%',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 14,
+              borderColor: 'rgba(245, 158, 11, 0.45)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <AlertTriangle size={20} color="#f59e0b" />
+              <strong style={{ fontSize: 16 }}>Training wirklich beenden?</strong>
+            </div>
+
+            <div style={{ fontSize: 13.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+              {telemetry.elapsedSec < 300 ? (
+                <>
+                  Diese Fahrt ist erst <strong className="mono">{formatDuration(telemetry.elapsedSec)}</strong> lang (
+                  <span className="mono">{telemetry.distanceKm.toFixed(1)} km</span>). Möchtest du so eine kurze Einheit
+                  überhaupt in deiner Trainings-Historie speichern oder lieber verwerfen?
+                </>
+              ) : (
+                <>
+                  Dein Workout ist noch nicht fertig (noch{' '}
+                  <strong className="mono">{formatDuration(workoutRemainingSec)}</strong> übrig · bisher{' '}
+                  <span className="mono">{formatDuration(telemetry.elapsedSec)}</span> /{' '}
+                  <span className="mono">{telemetry.distanceKm.toFixed(1)} km</span>). Was möchtest du tun?
+                </>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  setShowFinishConfirm(false);
+                  setIsRunning(true);
+                }}
+              >
+                <Play size={15} />
+                Weiterfahren
+              </button>
+
+              <button
+                type="button"
+                className="btn btn-accent"
+                onClick={handleFinishRide}
+              >
+                <Square size={14} />
+                Trotzdem beenden & speichern
+              </button>
+
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={handleDiscardRide}
+              >
+                Verwerfen (nicht speichern)
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </>
   );

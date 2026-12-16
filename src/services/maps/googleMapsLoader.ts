@@ -358,10 +358,30 @@ export async function buildGoogleCyclingRoute(
       }));
       routeSummary = routeObj.summary;
     } catch (legacyErr: any) {
-      const combined = lastErrorMsg || legacyErr?.message || 'REQUEST_DENIED';
-      throw new Error(
-        `Routing abgelehnt (${combined}). Bitte aktiviere in der Google Cloud Console die "Routes API" (und ggf. bei API-Schlüssel-Einschränkungen freigeben).`
-      );
+      // 3. Year-round OSRM road-geometry fallback (essential for Swiss Alpine passes closed in winter!)
+      try {
+        const coordStr = waypoints.map((w) => `${w.lng.toFixed(5)},${w.lat.toFixed(5)}`).join(';');
+        const osrmRes = await fetch(
+          `https://router.project-osrm.org/route/v1/driving/${coordStr}?overview=full&geometries=geojson`
+        );
+        if (osrmRes.ok) {
+          const osrmJson = await osrmRes.json();
+          const coords: [number, number][] = osrmJson?.routes?.[0]?.geometry?.coordinates ?? [];
+          if (coords.length >= 2) {
+            rawPath = coords.map(([lng, lat]) => ({ lat, lng }));
+            routeSummary = customName?.trim() || 'Alpenpass-Route';
+          }
+        }
+      } catch {
+        // ignore and surface original error below
+      }
+
+      if (rawPath.length < 2) {
+        const combined = lastErrorMsg || legacyErr?.message || 'REQUEST_DENIED';
+        throw new Error(
+          `Routing abgelehnt (${combined}). Bitte aktiviere in der Google Cloud Console die "Routes API" (und ggf. bei API-Schlüssel-Einschränkungen freigeben).`
+        );
+      }
     }
   }
 
@@ -497,7 +517,7 @@ export async function buildGoogleCyclingRoute(
   };
 }
 
-const SNAPPED_CACHE_KEY = 'fb_snapped_classics_v1';
+const SNAPPED_CACHE_KEY = 'fb_snapped_classics_v2';
 
 /**
  * Snaps a coarse classic Swiss pass (e.g. Gotthard, Susten, Furka, Zürichsee) onto the exact
