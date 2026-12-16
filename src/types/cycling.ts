@@ -1,4 +1,4 @@
-export type NavTab = 'overview' | 'cockpit' | 'coach' | 'plan' | 'analytics' | 'settings';
+export type NavTab = 'overview' | 'cockpit' | 'routes' | 'coach' | 'plan' | 'analytics' | 'settings';
 
 export type TrainerModel = 'Wahoo KICKR CORE' | 'Tacx NEO' | 'Virtueller Simulator';
 

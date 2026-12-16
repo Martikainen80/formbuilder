@@ -1,23 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Columns2, Eye, EyeOff, Globe2 } from 'lucide-react';
 import {
-  Check,
-  Columns2,
-  Eye,
-  EyeOff,
-  Globe2,
-  MapPin,
-  RotateCcw,
-  Search,
-} from 'lucide-react';
-import {
-  buildGoogleCyclingRoute,
   computeBearingDeg,
   loadGoogleMapsApi,
-  searchGooglePlaces,
-  type GooglePlaceSuggestion,
-  type MapWaypoint,
 } from '../services/maps/googleMapsLoader';
-import { getRoutePointAtDistance } from '../services/routes/routeMath';
+import { getEndlessRoutePosition } from '../services/routes/routeMath';
 import type { VirtualRoute } from '../types/cycling';
 
 export type MapVisualMode = 'satellite' | 'streetview' | 'split' | 'off';
@@ -31,9 +18,6 @@ interface GoogleRouteStageProps {
   apiKey: string;
   viewMode: MapVisualMode;
   onChangeViewMode: (mode: MapVisualMode) => void;
-  builderMode: boolean;
-  onRouteCreated: (newRoute: VirtualRoute) => void;
-  onExitBuilder: () => void;
   compact?: boolean;
 }
 
@@ -54,9 +38,6 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
   apiKey,
   viewMode,
   onChangeViewMode,
-  builderMode,
-  onRouteCreated,
-  onExitBuilder,
   compact = false,
 }) => {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
@@ -66,55 +47,36 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
   const svServiceRef = useRef<any>(null);
   const polylineRef = useRef<any>(null);
   const riderMarkerRef = useRef<any>(null);
-  const waypointMarkersRef = useRef<any[]>([]);
-  const builderModeRef = useRef(builderMode);
   const lastSvDistRef = useRef<number>(-999);
 
   const [mapsReady, setMapsReady] = useState(false);
   const [mapsError, setMapsError] = useState<string | null>(null);
   const [svAvailable, setSvAvailable] = useState(true);
 
-  const [searchQuery, setSearchQuery] = useState('');
-  const [suggestions, setSuggestions] = useState<GooglePlaceSuggestion[]>([]);
-  const [searching, setSearching] = useState(false);
-  const [waypoints, setWaypoints] = useState<MapWaypoint[]>([]);
-  const [customRouteName, setCustomRouteName] = useState('');
-  const [buildingRoute, setBuildingRoute] = useState(false);
-  const [builderError, setBuilderError] = useState<string | null>(null);
-
-  useEffect(() => {
-    builderModeRef.current = builderMode;
-  }, [builderMode]);
-
-  const currentPoint = useMemo(
-    () => getRoutePointAtDistance(route.points, currentDistanceKm),
+  // Endless Zwift-style progression (loops seamlessly or reverses smoothly at summit)
+  const endlessPos = useMemo(
+    () => getEndlessRoutePosition(route.points, currentDistanceKm),
     [route.points, currentDistanceKm]
   );
 
-  const lookAheadPoint = useMemo(
-    () => getRoutePointAtDistance(route.points, currentDistanceKm + 0.08),
-    [route.points, currentDistanceKm]
-  );
-
+  const currentPoint = endlessPos.point;
   const currentHeading = useMemo(
     () =>
       computeBearingDeg(
-        currentPoint.lat,
-        currentPoint.lng,
-        lookAheadPoint.lat,
-        lookAheadPoint.lng
+        endlessPos.point.lat,
+        endlessPos.point.lng,
+        endlessPos.lookAheadPoint.lat,
+        endlessPos.lookAheadPoint.lng
       ),
-    [currentPoint, lookAheadPoint]
+    [endlessPos]
   );
 
-  const effectiveView: MapVisualMode = builderMode ? 'satellite' : viewMode;
-  const showMap = effectiveView === 'satellite' || effectiveView === 'split';
-  const showStreetView =
-    !builderMode && (effectiveView === 'streetview' || effectiveView === 'split');
+  const showMap = viewMode === 'satellite' || viewMode === 'split';
+  const showStreetView = viewMode === 'streetview' || viewMode === 'split';
 
   // Load Google Maps JavaScript API once
   useEffect(() => {
-    if (!apiKey || effectiveView === 'off') return;
+    if (!apiKey || viewMode === 'off') return;
     let cancelled = false;
     loadGoogleMapsApi(apiKey)
       .then(() => {
@@ -132,9 +94,9 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [apiKey, effectiveView]);
+  }, [apiKey, viewMode]);
 
-  // Initialize / update Google Map instance
+  // Initialize / update Google Map instance when route or visibility changes
   useEffect(() => {
     if (!mapsReady || !showMap || !mapContainerRef.current) return;
     const gmaps = (window as any).google?.maps;
@@ -143,11 +105,11 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     const start = route.points[0] ?? { lat: 46.556, lng: 8.567 };
 
     if (!mapInstanceRef.current) {
-      const map = new gmaps.Map(mapContainerRef.current, {
+      mapInstanceRef.current = new gmaps.Map(mapContainerRef.current, {
         center: { lat: start.lat, lng: start.lng },
-        zoom: builderModeRef.current ? 12 : 15,
+        zoom: 15,
         mapTypeId: 'hybrid',
-        tilt: builderModeRef.current ? 0 : 45,
+        tilt: 45,
         heading: 0,
         disableDefaultUI: false,
         streetViewControl: false,
@@ -157,27 +119,15 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
           position: gmaps.ControlPosition.TOP_LEFT,
         },
       });
-
-      map.addListener('click', (e: any) => {
-        if (!builderModeRef.current || !e?.latLng) return;
-        const lat = e.latLng.lat();
-        const lng = e.latLng.lng();
-        setWaypoints((prev) => [...prev, { lat, lng }]);
-        setBuilderError(null);
-      });
-
-      mapInstanceRef.current = map;
     }
 
     const map = mapInstanceRef.current;
 
-    // Draw route polyline
     if (polylineRef.current) {
       polylineRef.current.setMap(null);
     }
-    const path = route.points.map((p) => ({ lat: p.lat, lng: p.lng }));
     polylineRef.current = new gmaps.Polyline({
-      path,
+      path: route.points.map((p) => ({ lat: p.lat, lng: p.lng })),
       geodesic: true,
       strokeColor: '#38bdf8',
       strokeOpacity: 0.92,
@@ -185,10 +135,9 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
       map,
     });
 
-    // Rider marker
     if (!riderMarkerRef.current) {
       riderMarkerRef.current = new gmaps.Marker({
-        position: { lat: currentPoint.lat, lng: currentPoint.lng },
+        position: { lat: start.lat, lng: start.lng },
         map,
         title: 'Aktuelle Position',
         icon: {
@@ -204,13 +153,11 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
       riderMarkerRef.current.setMap(map);
     }
 
-    if (!builderModeRef.current) {
-      map.setCenter({ lat: currentPoint.lat, lng: currentPoint.lng });
-      map.setTilt(45);
-    }
+    map.setCenter({ lat: start.lat, lng: start.lng });
+    map.setTilt(45);
   }, [mapsReady, showMap, route]);
 
-  // Clean up map instance when container unmounts (e.g. switching to streetview-only or off)
+  // Clean up map instance when container unmounts
   useEffect(() => {
     if (!showMap) {
       if (polylineRef.current) {
@@ -221,75 +168,20 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
         riderMarkerRef.current.setMap(null);
         riderMarkerRef.current = null;
       }
-      waypointMarkersRef.current.forEach((m) => m.setMap(null));
-      waypointMarkersRef.current = [];
       mapInstanceRef.current = null;
     }
   }, [showMap]);
 
-  // Adjust cursor & tilt when toggling builderMode
+  // Move live rider marker smoothly along the endless route
   useEffect(() => {
-    const map = mapInstanceRef.current;
-    if (map) {
-      map.setOptions({
-        draggableCursor: builderMode ? 'crosshair' : undefined,
-        tilt: builderMode ? 0 : 45,
-      });
-      if (builderMode) {
-        map.setZoom(12);
-      }
-    }
-    if (!builderMode) {
-      const timer = window.setTimeout(() => {
-        setWaypoints([]);
-        setSuggestions([]);
-        setBuilderError(null);
-      }, 0);
-      return () => window.clearTimeout(timer);
-    }
-  }, [builderMode]);
-
-  // Render numbered waypoint pins in Builder Mode
-  useEffect(() => {
-    const gmaps = (window as any).google?.maps;
-    const map = mapInstanceRef.current;
-    if (!gmaps || !map) return;
-
-    waypointMarkersRef.current.forEach((m) => m.setMap(null));
-    waypointMarkersRef.current = waypoints.map((wp, idx) => {
-      const label =
-        idx === 0 ? 'S' : idx === waypoints.length - 1 && waypoints.length > 1 ? 'Z' : String(idx + 1);
-      return new gmaps.Marker({
-        position: { lat: wp.lat, lng: wp.lng },
-        map,
-        label: {
-          text: label,
-          color: '#ffffff',
-          fontWeight: '700',
-          fontSize: '12px',
-        },
-        icon: {
-          path: gmaps.SymbolPath.CIRCLE,
-          scale: 12,
-          fillColor: idx === 0 ? '#22c55e' : idx === waypoints.length - 1 ? '#ef4444' : '#38bdf8',
-          fillOpacity: 1,
-          strokeColor: '#ffffff',
-          strokeWeight: 2,
-        },
-      });
-    });
-  }, [waypoints]);
-
-  // Move live rider marker smoothly along the route
-  useEffect(() => {
-    if (builderMode || !showMap || !mapInstanceRef.current || !riderMarkerRef.current) return;
+    if (!showMap || !mapInstanceRef.current || !riderMarkerRef.current) return;
     const pos = { lat: currentPoint.lat, lng: currentPoint.lng };
     riderMarkerRef.current.setPosition(pos);
     mapInstanceRef.current.panTo(pos);
     if (typeof mapInstanceRef.current.setHeading === 'function') {
       mapInstanceRef.current.setHeading(currentHeading);
     }
-  }, [builderMode, showMap, currentPoint.lat, currentPoint.lng, currentHeading]);
+  }, [showMap, currentPoint.lat, currentPoint.lng, currentHeading]);
 
   // Initialize single StreetViewPanorama instance (stays in Google Maps free tier!)
   useEffect(() => {
@@ -318,7 +210,6 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     }
   }, [mapsReady, showStreetView, currentPoint.lat, currentPoint.lng, currentHeading]);
 
-  // Clean up Street View instance when hidden
   useEffect(() => {
     if (!showStreetView) {
       svInstanceRef.current = null;
@@ -326,7 +217,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     }
   }, [showStreetView]);
 
-  // Advance Street View position every ~30m along the route (smooth & quota-friendly)
+  // Advance Street View position every ~30m along the endless route
   useEffect(() => {
     if (!mapsReady || !showStreetView || !svInstanceRef.current || !svServiceRef.current) return;
     const distDeltaKm = Math.abs(currentDistanceKm - lastSvDistRef.current);
@@ -358,63 +249,13 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     );
   }, [mapsReady, showStreetView, currentDistanceKm, currentPoint.lat, currentPoint.lng, currentHeading, currentGradePct]);
 
-  const handleSearchPlaces = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!searchQuery.trim()) return;
-    setSearching(true);
-    setBuilderError(null);
-    try {
-      const results = await searchGooglePlaces(searchQuery, apiKey);
-      setSuggestions(results);
-      if (results.length === 0) {
-        setBuilderError('Kein Ort gefunden — versuche z. B. "Airolo", "Gotthardpass" oder "Zürich".');
-      }
-    } finally {
-      setSearching(false);
-    }
-  };
-
-  const handleSelectSuggestion = (s: GooglePlaceSuggestion) => {
-    const map = mapInstanceRef.current;
-    if (map) {
-      map.panTo({ lat: s.lat, lng: s.lng });
-      map.setZoom(13);
-    }
-    setWaypoints((prev) => [...prev, { lat: s.lat, lng: s.lng, label: s.label }]);
-    setSuggestions([]);
-    setSearchQuery('');
-  };
-
-  const handleBuildCustomRoute = async () => {
-    if (waypoints.length < 2) {
-      setBuilderError('Bitte mindestens 2 Punkte (Start & Ziel) auf der Karte anklicken.');
-      return;
-    }
-    setBuildingRoute(true);
-    setBuilderError(null);
-    try {
-      const created = await buildGoogleCyclingRoute(waypoints, customRouteName, apiKey);
-      onRouteCreated(created);
-      setWaypoints([]);
-      setCustomRouteName('');
-      onExitBuilder();
-    } catch (err: any) {
-      setBuilderError(
-        err?.message ||
-          'Route konnte nicht berechnet werden — prüfe, ob Routes API & Elevation API im Google Cloud Projekt aktiv sind.'
-      );
-    } finally {
-      setBuildingRoute(false);
-    }
-  };
-
   // Elevation profile SVG
   const minEle = Math.min(...route.points.map((p) => p.eleM));
   const maxEle = Math.max(...route.points.map((p) => p.eleM));
   const eleSpan = Math.max(40, maxEle - minEle);
   const maxDist = Math.max(1, route.points[route.points.length - 1]?.distKm ?? 1);
   const W = 600;
-  const H = compact ? 52 : 68;
+  const H = compact ? 50 : 66;
 
   const profileCoords = route.points.map((p) => {
     const x = (p.distKm / maxDist) * W;
@@ -425,11 +266,11 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     .map((pt, i) => `${i === 0 ? 'M' : 'L'} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`)
     .join(' ');
   const profileArea = `${profileLine} L ${W} ${H} L 0 ${H} Z`;
-  const riderX = Math.min(W, Math.max(0, (currentDistanceKm / maxDist) * W));
+  const riderX = Math.min(W, Math.max(0, (endlessPos.routeDistKm / maxDist) * W));
   const riderY = H - 6 - ((currentPoint.eleM - minEle) / eleSpan) * (H - 14);
   const gradeColor = getGradeColor(currentGradePct);
 
-  const stageHeight = compact ? 250 : 320;
+  const stageHeight = compact ? 245 : 320;
 
   return (
     <div className="route-stage-shell">
@@ -448,8 +289,22 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <strong style={{ fontSize: 13.5 }}>{route.name}</strong>
-          <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-            {route.distanceKm} km · {route.elevationGainM} hm · Ø {route.avgGradePct} %
+          <span
+            className="mono"
+            style={{
+              fontSize: 11,
+              fontWeight: 600,
+              padding: '2px 7px',
+              borderRadius: 999,
+              background: endlessPos.isLoop ? 'rgba(34, 197, 94, 0.14)' : 'rgba(56, 189, 248, 0.14)',
+              color: endlessPos.isLoop ? '#4ade80' : '#38bdf8',
+            }}
+          >
+            {endlessPos.isLoop
+              ? `∞ Runde ${endlessPos.lapNumber}`
+              : endlessPos.direction === 'return'
+              ? `⇄ Rückweg (Runde ${endlessPos.lapNumber})`
+              : `⇄ Hinweg (Runde ${endlessPos.lapNumber})`}
           </span>
           <span
             className="mono"
@@ -474,148 +329,48 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
           </span>
         </div>
 
-        {!builderMode && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className={`btn btn-sm ${viewMode === 'satellite' ? 'btn-accent' : 'btn-secondary'}`}
-              onClick={() => onChangeViewMode('satellite')}
-              title="Google Maps 3D-Satellit"
-            >
-              <Globe2 size={13} />
-              3D-Satellit
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm ${viewMode === 'streetview' ? 'btn-accent' : 'btn-secondary'}`}
-              onClick={() => onChangeViewMode('streetview')}
-              title="Google Street View Ego-Perspektive"
-            >
-              <Eye size={13} />
-              Street View
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm ${viewMode === 'split' ? 'btn-accent' : 'btn-secondary'}`}
-              onClick={() => onChangeViewMode('split')}
-              title="Split-Screen: Street View & 3D-Satellit"
-            >
-              <Columns2 size={13} />
-              Split
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm ${viewMode === 'off' ? 'btn-accent' : 'btn-ghost'}`}
-              onClick={() => onChangeViewMode(viewMode === 'off' ? 'satellite' : 'off')}
-              title="Karte ein-/ausblenden"
-            >
-              <EyeOff size={13} />
-              {viewMode === 'off' ? 'Einblenden' : 'Aus'}
-            </button>
-          </div>
-        )}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className={`btn btn-sm ${viewMode === 'satellite' ? 'btn-accent' : 'btn-secondary'}`}
+            onClick={() => onChangeViewMode('satellite')}
+            title="Google Maps 3D-Satellit"
+          >
+            <Globe2 size={13} />
+            3D-Satellit
+          </button>
+          <button
+            type="button"
+            className={`btn btn-sm ${viewMode === 'streetview' ? 'btn-accent' : 'btn-secondary'}`}
+            onClick={() => onChangeViewMode('streetview')}
+            title="Google Street View Ego-Perspektive"
+          >
+            <Eye size={13} />
+            Street View
+          </button>
+          <button
+            type="button"
+            className={`btn btn-sm ${viewMode === 'split' ? 'btn-accent' : 'btn-secondary'}`}
+            onClick={() => onChangeViewMode('split')}
+            title="Split-Screen: Street View & 3D-Satellit"
+          >
+            <Columns2 size={13} />
+            Split
+          </button>
+          <button
+            type="button"
+            className={`btn btn-sm ${viewMode === 'off' ? 'btn-accent' : 'btn-ghost'}`}
+            onClick={() => onChangeViewMode(viewMode === 'off' ? 'satellite' : 'off')}
+            title="Karte ein-/ausblenden"
+          >
+            <EyeOff size={13} />
+            {viewMode === 'off' ? 'Einblenden' : 'Aus'}
+          </button>
+        </div>
       </div>
 
-      {/* Interactive Google Maps Route Builder Toolbar */}
-      {builderMode && (
-        <div
-          style={{
-            padding: '12px 14px',
-            background: 'rgba(56, 189, 248, 0.08)',
-            borderBottom: '1px solid rgba(56, 189, 248, 0.25)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 10,
-          }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-            <div style={{ fontSize: 12.5, fontWeight: 600, color: '#38bdf8' }}>
-              Google Maps Routenplaner: Ort suchen oder Start & Ziel direkt auf der Karte anklicken
-            </div>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={onExitBuilder}>
-              Schliessen
-            </button>
-          </div>
-
-          <form onSubmit={handleSearchPlaces} style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <input
-              type="text"
-              className="text-input"
-              style={{ flex: '1 1 220px', padding: '7px 10px', fontSize: 12.5 }}
-              placeholder="Ort oder Pass suchen (z. B. Airolo, Gotthardpass, Zürichsee)..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-            />
-            <button type="submit" className="btn btn-secondary btn-sm" disabled={searching || !mapsReady}>
-              <Search size={13} />
-              {searching ? 'Suche...' : 'Ort finden'}
-            </button>
-            <input
-              type="text"
-              className="text-input"
-              style={{ flex: '0 1 200px', padding: '7px 10px', fontSize: 12.5 }}
-              placeholder="Routenname (optional)"
-              value={customRouteName}
-              onChange={(e) => setCustomRouteName(e.target.value)}
-            />
-          </form>
-
-          {suggestions.length > 0 && (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-              {suggestions.map((s) => (
-                <button
-                  key={s.placeId}
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  style={{ fontSize: 11.5 }}
-                  onClick={() => handleSelectSuggestion(s)}
-                >
-                  <MapPin size={12} color="#38bdf8" />
-                  {s.label}
-                </button>
-              ))}
-            </div>
-          )}
-
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-            <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-              {waypoints.length === 0
-                ? '1. Klicke auf den Startpunkt (oder suche oben einen Ort).'
-                : waypoints.length === 1
-                ? 'Startpunkt gesetzt — klicke jetzt auf dein Ziel (oder Zwischenpunkte).'
-                : `${waypoints.length} Punkte gesetzt — bereit für Google Veloroute & Höhenprofil!`}
-            </div>
-            <div style={{ display: 'flex', gap: 8 }}>
-              {waypoints.length > 0 && (
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => setWaypoints((prev) => prev.slice(0, -1))}
-                >
-                  <RotateCcw size={13} />
-                  Rückgängig
-                </button>
-              )}
-              <button
-                type="button"
-                className="btn btn-accent btn-sm"
-                disabled={waypoints.length < 2 || buildingRoute}
-                onClick={handleBuildCustomRoute}
-              >
-                <Check size={14} />
-                {buildingRoute ? 'Berechne Veloroute & Höhen...' : 'Route berechnen & speichern'}
-              </button>
-            </div>
-          </div>
-
-          {builderError && (
-            <div style={{ fontSize: 12, color: '#f59e0b' }}>{builderError}</div>
-          )}
-        </div>
-      )}
-
       {/* Map / Street View Canvas Area */}
-      {effectiveView !== 'off' && (
+      {viewMode !== 'off' && (
         <>
           {!apiKey ? (
             <div
@@ -630,9 +385,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
               <strong style={{ color: 'var(--text-primary)', display: 'block', marginBottom: 6 }}>
                 Google Maps API-Key noch nicht hinterlegt
               </strong>
-              Hinterlege deinen Google Maps Key unter <strong>Einstellungen → Google Maps Platform</strong> oder als
-              GitHub Variable <code>VITE_GOOGLE_MAPS_API_KEY</code>, um 3D-Satellit, Street View und den Routenplaner zu
-              aktivieren.
+              Hinterlege deinen Google Maps Key unter <strong>Einstellungen → Google Maps Platform</strong>.
             </div>
           ) : mapsError ? (
             <div
@@ -651,7 +404,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
               style={{
                 display: 'grid',
                 gridTemplateColumns:
-                  effectiveView === 'split' ? 'repeat(auto-fit, minmax(280px, 1fr))' : '1fr',
+                  viewMode === 'split' ? 'repeat(auto-fit, minmax(280px, 1fr))' : '1fr',
                 gap: 2,
                 background: 'var(--border-subtle)',
               }}
@@ -677,7 +430,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                       }}
                     >
                       <span>Auf diesem kurzen Streckenabschnitt gibt es kein Google Street View.</span>
-                      {effectiveView === 'streetview' && (
+                      {viewMode === 'streetview' && (
                         <button
                           type="button"
                           className="btn btn-accent btn-sm"
@@ -732,7 +485,8 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
             >
               <span>0 km · {route.points[0]?.eleM ?? minEle} m</span>
               <span>
-                Position: {currentDistanceKm.toFixed(2)} / {route.distanceKm} km
+                Strecke: {endlessPos.routeDistKm.toFixed(2)} / {route.distanceKm} km · Gesamt:{' '}
+                {currentDistanceKm.toFixed(2)} km
               </span>
               <span>
                 {route.distanceKm} km · {route.points[route.points.length - 1]?.eleM ?? maxEle} m

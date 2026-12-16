@@ -21,7 +21,6 @@ import {
   SkipForward,
   SlidersHorizontal,
   Square,
-  Upload,
   Volume2,
   VolumeX,
   Zap,
@@ -59,12 +58,11 @@ import type {
   LiveTelemetry,
   RideActivity,
   RiderProfile,
-  RoutePoint,
   StructuredWorkout,
   TrainerControlMode,
   VirtualRoute,
 } from '../types/cycling';
-import { getRoutePointAtDistance } from '../services/routes/routeMath';
+import { getEndlessRoutePosition } from '../services/routes/routeMath';
 import { GoogleRouteStage, type MapVisualMode } from './GoogleRouteStage';
 import { WorkoutBars } from './WorkoutBars';
 
@@ -120,7 +118,9 @@ interface CockpitPageProps {
   todayKey?: string;
   googleMapsApiKey: string;
   customRoutes: VirtualRoute[];
-  onUpdateCustomRoutes: (updater: (prev: VirtualRoute[]) => VirtualRoute[]) => void;
+  selectedRouteId: string | null;
+  onSelectRouteId: (routeId: string | null) => void;
+  onOpenRoutesPage?: () => void;
   trainerLabel: string;
   trainerConnected: boolean;
   onTrainerStateChange: (label: string, connected: boolean) => void;
@@ -136,67 +136,6 @@ function formatDuration(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-function parseSimpleGpx(xmlText: string, fileName: string): VirtualRoute | null {
-  try {
-    const parser = new DOMParser();
-    const doc = parser.parseFromString(xmlText, 'application/xml');
-    const trkpts = Array.from(doc.querySelectorAll('trkpt'));
-    if (trkpts.length < 2) return null;
-
-    const step = Math.max(1, Math.floor(trkpts.length / 90));
-    const sampled = trkpts.filter((_, idx) => idx % step === 0 || idx === trkpts.length - 1);
-    const points: RoutePoint[] = [];
-    let totalKm = 0;
-    let elevGain = 0;
-    let maxGrade = 0;
-
-    const haversine = (lat1: number, lng1: number, lat2: number, lng2: number) => {
-      const R = 6371;
-      const dLat = ((lat2 - lat1) * Math.PI) / 180;
-      const dLng = ((lng2 - lng1) * Math.PI) / 180;
-      const a =
-        Math.sin(dLat / 2) ** 2 +
-        Math.cos((lat1 * Math.PI) / 180) *
-          Math.cos((lat2 * Math.PI) / 180) *
-          Math.sin(dLng / 2) ** 2;
-      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    };
-
-    sampled.forEach((el, idx) => {
-      const lat = parseFloat(el.getAttribute('lat') || '0');
-      const lng = parseFloat(el.getAttribute('lon') || '0');
-      const eleM = Math.round(parseFloat(el.querySelector('ele')?.textContent || '500'));
-      if (idx === 0) {
-        points.push({ lat, lng, eleM, distKm: 0, gradePct: 0 });
-      } else {
-        const prev = points[points.length - 1];
-        const segKm = Math.max(0.02, haversine(prev.lat, prev.lng, lat, lng));
-        totalKm += segKm;
-        const dEle = eleM - prev.eleM;
-        if (dEle > 0) elevGain += dEle;
-        const gradePct = Number(Math.max(-12, Math.min(18, (dEle / (segKm * 1000)) * 100)).toFixed(1));
-        if (gradePct > maxGrade) maxGrade = gradePct;
-        points.push({ lat, lng, eleM, distKm: Number(totalKm.toFixed(2)), gradePct });
-      }
-    });
-
-    const avgGradePct = Number(((elevGain / Math.max(100, totalKm * 1000)) * 100).toFixed(1));
-    return {
-      id: `gpx-${Date.now()}`,
-      name: fileName.replace(/\.gpx$/i, ''),
-      region: 'Importierte GPX-Strecke',
-      distanceKm: Number(totalKm.toFixed(1)),
-      elevationGainM: Math.round(elevGain),
-      avgGradePct,
-      maxGradePct: maxGrade,
-      difficulty: avgGradePct > 6.5 ? 'HC-Pass' : avgGradePct > 3.5 ? 'Anspruchsvoll' : 'Moderat',
-      points,
-    };
-  } catch {
-    return null;
-  }
-}
-
 export const CockpitPage: React.FC<CockpitPageProps> = ({
   profile,
   activeWorkout,
@@ -205,7 +144,9 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   todayKey,
   googleMapsApiKey,
   customRoutes,
-  onUpdateCustomRoutes,
+  selectedRouteId,
+  onSelectRouteId,
+  onOpenRoutesPage,
   trainerLabel,
   trainerConnected,
   onTrainerStateChange,
@@ -218,7 +159,6 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   const [mode, setMode] = useState<TrainerControlMode>('erg');
   const [mapViewMode, setMapViewMode] = useState<MapVisualMode>('satellite');
   const routes = useMemo(() => [...customRoutes, ...VIRTUAL_ROUTES], [customRoutes]);
-  const [userSelectedRouteId, setUserSelectedRouteId] = useState<string | null>(null);
 
   const autoRouteId = useMemo(() => {
     if (activeWorkout.category === 'Recovery' || activeWorkout.category === 'Endurance') {
@@ -231,9 +171,9 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   }, [activeWorkout.category]);
 
   const selectedRoute = useMemo(() => {
-    const targetId = userSelectedRouteId ?? autoRouteId;
+    const targetId = selectedRouteId ?? autoRouteId;
     return routes.find((r) => r.id === targetId) ?? routes[0];
-  }, [routes, userSelectedRouteId, autoRouteId]);
+  }, [routes, selectedRouteId, autoRouteId]);
 
   const [focusMode, setFocusMode] = useState(false);
   const [audioCoachEnabled, setAudioCoachEnabled] = useState(true);
@@ -244,7 +184,6 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   const [voiceListening, setVoiceListening] = useState(false);
   const stopCockpitVoiceRef = useRef<(() => void) | null>(null);
   const speechSupported = isSpeechRecognitionSupported();
-  const [builderMode, setBuilderMode] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
   const [isSimulator, setIsSimulator] = useState(false);
   const [hrSensorName, setHrSensorName] = useState<string | null>(null);
@@ -317,7 +256,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
 
   // Keyboard shortcuts for virtual shifting in SIM mode (ArrowUp / ArrowDown)
   useEffect(() => {
-    if (mode !== 'sim' || builderMode) return;
+    if (mode !== 'sim') return;
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -331,7 +270,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [mode, builderMode, handleShiftGear]);
+  }, [mode, handleShiftGear]);
 
   // Resolve current & next interval from elapsedSec
   const workoutIntervals = activeWorkout.intervals;
@@ -399,11 +338,10 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         let hr = prev.heartRateBpm;
         let grade = prev.currentGradePct;
 
-        let currentAltitudeM = 500;
+        const endlessNow = getEndlessRoutePosition(selectedRoute.points, prev.distanceKm);
+        let currentAltitudeM = endlessNow.point.eleM;
         if (mode === 'sim') {
-          const currentRp = getRoutePointAtDistance(selectedRoute.points, prev.distanceKm);
-          grade = currentRp.gradePct;
-          currentAltitudeM = currentRp.eleM;
+          grade = endlessNow.point.gradePct;
         }
 
         if (isSimulator) {
@@ -433,15 +371,14 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
           gradePct: mode === 'sim' ? grade : 0,
           riderWeightKg: profile.weightKg,
           riderHeightCm: profile.heightCm,
-          altitudeM: currentAltitudeM,
+          altitudeM: mode === 'sim' ? currentAltitudeM : 500,
         });
         const deltaKm = speedKmh / 3600;
         const nextDistKm = Number((prev.distanceKm + deltaKm).toFixed(3));
         const deltaEleM = mode === 'sim' && grade > 0 ? deltaKm * 1000 * (grade / 100) : 0;
 
         // Record trackpoint for Strava TCX export
-        const rp =
-          mode === 'sim' ? getRoutePointAtDistance(selectedRoute.points, nextDistKm) : undefined;
+        const rp = getEndlessRoutePosition(selectedRoute.points, nextDistKm).point;
         trackpointsRef.current.push({
           timestampIso: new Date().toISOString(),
           powerWatts: power,
@@ -649,7 +586,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     const matchingWo = workouts.find((w) => w.id === recoverableRide.workoutId);
     if (matchingWo) onSelectWorkout(matchingWo);
     if (routes.some((r) => r.id === recoverableRide.routeId)) {
-      setUserSelectedRouteId(recoverableRide.routeId);
+      onSelectRouteId(recoverableRide.routeId);
     }
     powerSumRef.current = recoverableRide.powerSum;
     hrSumRef.current = recoverableRide.hrSum;
@@ -983,36 +920,6 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     }
   };
 
-  const handleGpxUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const text = await file.text();
-    const parsed = parseSimpleGpx(text, file.name);
-    if (parsed) {
-      onUpdateCustomRoutes((prev) => [parsed, ...prev]);
-      setUserSelectedRouteId(parsed.id);
-      setBuilderMode(false);
-      setStatusMessage(`GPX-Route "${parsed.name}" (${parsed.distanceKm} km, ${parsed.elevationGainM} hm) geladen & in der Cloud gespeichert.`);
-    } else {
-      setStatusMessage('Konnte GPX-Datei nicht lesen. Bitte gültige GPX-Track-Datei wählen.');
-    }
-    e.target.value = '';
-  };
-
-  const handleRouteCreated = (newRoute: VirtualRoute) => {
-    onUpdateCustomRoutes((prev) => [newRoute, ...prev]);
-    setUserSelectedRouteId(newRoute.id);
-    setTelemetry((p) => ({
-      ...p,
-      distanceKm: 0,
-      elevationGainM: 0,
-      currentGradePct: newRoute.points[0]?.gradePct ?? 0,
-    }));
-    setStatusMessage(
-      `Eigene Google-Route "${newRoute.name}" berechnet (${newRoute.distanceKm} km · ${newRoute.elevationGainM} hm · Ø ${newRoute.avgGradePct} %) und in der Cloud gespeichert!`
-    );
-  };
-
   const currentZone = getPowerZone(telemetry.powerWatts, profile.ftp);
   const zoneInfo = ZONE_META[currentZone];
 
@@ -1022,7 +929,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         <div>
           <h1 className="page-title">Live-Ride Cockpit</h1>
           <p className="page-subtitle">
-            KICKR CORE & Tacx NEO (FTMS), Zwift Ride Virtual Shifting (24 Gänge) und 3D-Steigungsrouten.
+            KICKR CORE & Tacx NEO (FTMS), Zwift Ride Virtual Shifting (24 Gänge) und Google Maps / Street View.
           </p>
         </div>
 
@@ -1043,10 +950,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
               role="tab"
               aria-selected={mode === 'erg'}
               className={`cockpit-mode-tab ${mode === 'erg' ? 'active' : ''}`}
-              onClick={() => {
-                setMode('erg');
-                setBuilderMode(false);
-              }}
+              onClick={() => setMode('erg')}
             >
               <Zap size={14} />
               ERG Workout
@@ -1169,13 +1073,12 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
             )}
 
             <select
-              aria-label="Google Maps Strecke wählen"
+              aria-label="Strecke wählen"
               className="text-input"
               style={{ width: 'auto', maxWidth: 250, padding: '7px 10px', fontSize: 12.5 }}
               value={selectedRoute.id}
               onChange={(e) => {
-                setUserSelectedRouteId(e.target.value);
-                setBuilderMode(false);
+                onSelectRouteId(e.target.value);
                 if (mode === 'sim') {
                   setTelemetry((p) => ({ ...p, distanceKm: 0, elevationGainM: 0 }));
                 }
@@ -1188,23 +1091,17 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
               ))}
             </select>
 
-            <button
-              id="btn-toggle-route-builder"
-              className={`btn btn-sm ${builderMode ? 'btn-accent' : 'btn-secondary'}`}
-              onClick={() => {
-                setBuilderMode((b) => !b);
-                if (mapViewMode === 'off') setMapViewMode('satellite');
-              }}
-            >
-              <MapPin size={14} />
-              {builderMode ? 'Planer schliessen' : 'Route planen'}
-            </button>
-
-            <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer' }}>
-              <Upload size={14} />
-              GPX
-              <input type="file" accept=".gpx" onChange={handleGpxUpload} style={{ display: 'none' }} />
-            </label>
+            {onOpenRoutesPage && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={onOpenRoutesPage}
+                title="Eigene Routen planen oder GPX importieren"
+              >
+                <MapPin size={14} />
+                Strecken
+              </button>
+            )}
           </div>
         </section>
       )}
@@ -1402,7 +1299,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       </section>
 
       {/* Virtual 24-Speed Shifting + Grade Realism Bar (SIM Mode for Zwift Ride / Cog) */}
-      {mode === 'sim' && !builderMode && (
+      {mode === 'sim' && (
         <section
           className="surface-card surface-card-tight"
           style={{
@@ -1521,7 +1418,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         </div>
       )}
 
-      {/* Google Maps 3D-Satellit / Street View / Route Planner (active in BOTH ERG & SIM) */}
+      {/* Google Maps 3D-Satellit / Street View (active in BOTH ERG & SIM, endless loop/out-and-back) */}
       <GoogleRouteStage
         route={selectedRoute}
         currentDistanceKm={telemetry.distanceKm}
@@ -1531,9 +1428,6 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         apiKey={googleMapsApiKey}
         viewMode={mapViewMode}
         onChangeViewMode={setMapViewMode}
-        builderMode={builderMode}
-        onRouteCreated={handleRouteCreated}
-        onExitBuilder={() => setBuilderMode(false)}
         compact={mode === 'erg'}
       />
 

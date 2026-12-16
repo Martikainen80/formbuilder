@@ -6,6 +6,7 @@ import {
   Flame,
   Gauge,
   LayoutDashboard,
+  Map,
   Settings,
   Sparkles,
 } from 'lucide-react';
@@ -34,6 +35,9 @@ const CockpitPage = lazy(() =>
 );
 const PlanPage = lazy(() =>
   import('./components/PlanPage').then((m) => ({ default: m.PlanPage }))
+);
+const RoutesPage = lazy(() =>
+  import('./components/RoutesPage').then((m) => ({ default: m.RoutesPage }))
 );
 const SettingsPage = lazy(() =>
   import('./components/SettingsPage').then((m) => ({ default: m.SettingsPage }))
@@ -85,6 +89,7 @@ import type {
 const NAV_ITEMS: Array<{ id: NavTab; label: string; shortLabel: string; icon: React.ReactNode }> = [
   { id: 'overview', label: 'Übersicht', shortLabel: 'Heute', icon: <LayoutDashboard size={18} /> },
   { id: 'cockpit', label: 'Live-Ride', shortLabel: 'Fahren', icon: <Gauge size={18} /> },
+  { id: 'routes', label: 'Strecken', shortLabel: 'Strecken', icon: <Map size={18} /> },
   { id: 'coach', label: 'Gemini Coach', shortLabel: 'Coach', icon: <Sparkles size={18} /> },
   { id: 'plan', label: 'Saison & Plan', shortLabel: 'Plan', icon: <Calendar size={18} /> },
   { id: 'analytics', label: 'Statistiken', shortLabel: 'Stats', icon: <BarChart3 size={18} /> },
@@ -195,6 +200,7 @@ export default function App() {
   const [customRoutes, setCustomRoutes] = useState<VirtualRoute[]>(() =>
     loadSaved<VirtualRoute[]>('fb_custom_routes', [])
   );
+  const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
   const [trainerLabel, setTrainerLabel] = useState<string>('Nicht verbunden');
   const [trainerConnected, setTrainerConnected] = useState<boolean>(false);
   const [integrations, setIntegrations] = useState<IntegrationState>({
@@ -1018,7 +1024,9 @@ export default function App() {
                   todayKey={todayKey}
                   googleMapsApiKey={integrations.googleMapsApiKey}
                   customRoutes={customRoutes}
-                  onUpdateCustomRoutes={setCustomRoutes}
+                  selectedRouteId={selectedRouteId}
+                  onSelectRouteId={setSelectedRouteId}
+                  onOpenRoutesPage={() => setActiveTab('routes')}
                   trainerLabel={trainerLabel}
                   trainerConnected={trainerConnected}
                   onTrainerStateChange={(label, connected) => {
@@ -1037,6 +1045,26 @@ export default function App() {
                   onRideActiveChange={setLiveRideSummary}
                 />
               </div>
+            )}
+
+            {activeTab === 'routes' && (
+              <RoutesPage
+                googleMapsApiKey={integrations.googleMapsApiKey}
+                customRoutes={customRoutes}
+                selectedRouteId={selectedRouteId}
+                onAddCustomRoute={(route) => {
+                  setCustomRoutes((prev) => [route, ...prev]);
+                  setSelectedRouteId(route.id);
+                }}
+                onDeleteCustomRoute={(routeId) => {
+                  setCustomRoutes((prev) => prev.filter((r) => r.id !== routeId));
+                  if (selectedRouteId === routeId) setSelectedRouteId(null);
+                }}
+                onRideRoute={(routeId) => {
+                  setSelectedRouteId(routeId);
+                  setActiveTab('cockpit');
+                }}
+              />
             )}
 
             {activeTab === 'coach' && (
