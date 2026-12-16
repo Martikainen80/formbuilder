@@ -236,7 +236,7 @@ async function computeViaModernRoutesApi(
       origin,
       destination,
       travelMode,
-      polylineQuality: 'OVERVIEW',
+      polylineQuality: 'HIGH_QUALITY',
     };
     if (intermediates.length > 0) body.intermediates = intermediates;
     if (travelMode === 'DRIVE') {
@@ -389,22 +389,22 @@ export async function buildGoogleCyclingRoute(
     throw new Error('Keine gültige Strassenverbindung zwischen den gewählten Punkten gefunden.');
   }
 
-  // Downsample path to <= 96 vertices for elevation lookup
-  const step = Math.max(1, Math.floor(rawPath.length / 92));
+  // Downsample path to <= 180 vertices for crisp hairpins & accurate elevation lookup
+  const step = Math.max(1, Math.floor(rawPath.length / 176));
   const pathForElevation = rawPath.filter(
     (_, idx) => idx % step === 0 || idx === rawPath.length - 1
   );
 
   let sampledCoords: Array<{ lat: number; lng: number; eleM: number }> = [];
 
-  // 1. Try Google ElevationService
+  // 1. Try Google ElevationService (supports up to 512 samples)
   try {
     const elevator = new gmaps.ElevationService();
     const elevResults: any[] = await new Promise((resolve, reject) => {
       elevator.getElevationAlongPath(
         {
           path: pathForElevation,
-          samples: Math.min(96, Math.max(35, pathForElevation.length)),
+          samples: Math.min(180, Math.max(60, pathForElevation.length)),
         },
         (results: any[], status: string) => {
           if (status === 'OK' && Array.isArray(results) && results.length >= 2) {
@@ -517,7 +517,7 @@ export async function buildGoogleCyclingRoute(
   };
 }
 
-const SNAPPED_CACHE_KEY = 'fb_snapped_classics_v2';
+const SNAPPED_CACHE_KEY = 'fb_snapped_classics_v3';
 
 /**
  * Snaps a coarse classic Swiss pass (e.g. Gotthard, Susten, Furka, Zürichsee) onto the exact

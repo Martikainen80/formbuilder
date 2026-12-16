@@ -210,6 +210,16 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     [pacerWkg, selectedRoute, profile.weightKg, profile.heightCm]
   );
 
+  const isFreeRide = activeWorkout.id === 'wo-free-ride-z2';
+  const hasStructuredWorkout = mode === 'erg' && !isFreeRide;
+  const [kmStats, setKmStats] = useState<Record<number, { avgPower: number; avgHr: number }>>({});
+  const kmAccumRef = useRef<{ km: number; powerSum: number; hrSum: number; count: number }>({
+    km: 1,
+    powerSum: 0,
+    hrSum: 0,
+    count: 0,
+  });
+
   const savedEtappeKm = routeProgress[selectedRoute.id] ?? 0;
   const routeSplitsRef = useRef<RouteSplit[]>([{ distKm: 0, sec: 0 }]);
   const completedAttemptRef = useRef(false);
@@ -359,15 +369,15 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
 
   const currentGearMeta = useMemo(() => getVirtualGear(virtualGear), [virtualGear]);
 
-  // Push ERG target power or SIM virtual-shifted grade to real FTMS smart trainer
+  // Push ERG target power (structured workouts only) or free/SIM road grade to real FTMS smart trainer
   useEffect(() => {
     if (!trainerConnected || isSimulator || !isRunning) return;
-    if (mode === 'erg') {
+    if (hasStructuredWorkout) {
       ftmsController.setTargetPower(targetWatts);
     } else {
       ftmsController.setSimulationGrade(effectiveGradePct);
     }
-  }, [trainerConnected, isSimulator, isRunning, mode, targetWatts, effectiveGradePct]);
+  }, [trainerConnected, isSimulator, isRunning, hasStructuredWorkout, targetWatts, effectiveGradePct]);
 
   // 1-second ride timer & realistic simulator physics
   useEffect(() => {
@@ -642,6 +652,28 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
 
     const totalLen = selectedRoute.distanceKm;
     const dist = telemetry.distanceKm;
+    const currentKmBucket = Math.max(1, Math.floor(dist) + 1);
+
+    // 0. Accumulate live Watt & HR per kilometer and record completed KM splits
+    const acc = kmAccumRef.current;
+    if (currentKmBucket > acc.km) {
+      if (acc.count > 0) {
+        const finishedKm = acc.km;
+        const avgP = Math.round(acc.powerSum / acc.count);
+        const avgH = Math.round(acc.hrSum / acc.count);
+        setKmStats((prev) => ({ ...prev, [finishedKm]: { avgPower: avgP, avgHr: avgH } }));
+      }
+      kmAccumRef.current = {
+        km: currentKmBucket,
+        powerSum: telemetry.powerWatts,
+        hrSum: telemetry.heartRateBpm,
+        count: 1,
+      };
+    } else {
+      acc.powerSum += telemetry.powerWatts;
+      acc.hrSum += telemetry.heartRateBpm;
+      acc.count += 1;
+    }
 
     // 1. Record split every 0.5 km for accurate Ghost replay
     const lastSplit = routeSplitsRef.current[routeSplitsRef.current.length - 1];
@@ -1095,7 +1127,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
 
   const handleRequestFinish = () => {
     const isShortRide = telemetry.elapsedSec < 300; // < 5 min
-    const isUnfinishedWorkout = mode === 'erg' && workoutRemainingSec > 30;
+    const isUnfinishedWorkout = hasStructuredWorkout && workoutRemainingSec > 30;
     if (isShortRide || isUnfinishedWorkout) {
       setIsRunning(false);
       setShowFinishConfirm(true);
@@ -1113,6 +1145,8 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     setRecoverableRide(null);
     trackpointsRef.current = [];
     routeSplitsRef.current = [{ distKm: 0, sec: 0 }];
+    setKmStats({});
+    kmAccumRef.current = { km: 1, powerSum: 0, hrSum: 0, count: 0 };
     completedAttemptRef.current = false;
     resumedFromKmRef.current = 0;
     announcedMilestonesRef.current.clear();
@@ -1468,7 +1502,11 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
           <div className="telemetry-sub">
             <span className="mono">{(telemetry.powerWatts / profile.weightKg).toFixed(2)} W/kg</span>
             <span className="mono" style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
-              {mode === 'erg' ? `Ziel ${targetWatts} W` : `Gang ${virtualGear} (${currentGearMeta.label})`}
+              {hasStructuredWorkout
+                ? `Ziel ${targetWatts} W`
+                : isFreeRide
+                ? 'Freies Fahren'
+                : `Gang ${virtualGear} (${currentGearMeta.label})`}
             </span>
           </div>
         </div>
@@ -1548,17 +1586,17 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
 
         <div className="telemetry-tile">
           <div className="telemetry-label">
-            <span>{mode === 'erg' ? 'Intervall-Restzeit' : 'Fahrtzeit'}</span>
+            <span>{hasStructuredWorkout ? 'Intervall-Restzeit' : 'Fahrtzeit'}</span>
             <span className="mono" style={{ color: 'var(--text-secondary)' }}>
-              {mode === 'erg' ? `Gesamt ${formatDuration(telemetry.elapsedSec)}` : `${telemetry.distanceKm.toFixed(2)} km`}
+              {hasStructuredWorkout ? `Gesamt ${formatDuration(telemetry.elapsedSec)}` : `${telemetry.distanceKm.toFixed(2)} km`}
             </span>
           </div>
           <div className="telemetry-value">
-            {mode === 'erg' ? formatDuration(intervalRemainingSec) : formatDuration(telemetry.elapsedSec)}
+            {hasStructuredWorkout ? formatDuration(intervalRemainingSec) : formatDuration(telemetry.elapsedSec)}
           </div>
           <div className="telemetry-sub">
             <span className="mono">
-              {mode === 'erg' ? `Noch ${formatDuration(workoutRemainingSec)}` : `${Math.round(telemetry.elevationGainM)} hm`}
+              {hasStructuredWorkout ? `Noch ${formatDuration(workoutRemainingSec)}` : `${Math.round(telemetry.elevationGainM)} hm`}
             </span>
             <span className="mono">{telemetry.distanceKm.toFixed(2)} km</span>
           </div>
@@ -1741,15 +1779,16 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         apiKey={googleMapsApiKey}
         viewMode={mapViewMode}
         onChangeViewMode={setMapViewMode}
-        compact={mode === 'erg'}
+        compact={hasStructuredWorkout}
         ghosts={liveGhosts}
+        kmStats={kmStats}
         coachBannerText={coachBannerText}
         onResolvedRoute={(snapped) =>
           setSnappedRouteMap((prev) => ({ ...prev, [snapped.id]: snapped }))
         }
         hudTelemetry={{
           powerWatts: telemetry.powerWatts,
-          targetWatts,
+          targetWatts: hasStructuredWorkout ? targetWatts : 0,
           heartRateBpm: telemetry.heartRateBpm,
           cadenceRpm: telemetry.cadenceRpm,
           speedKmh: telemetry.speedKmh,
@@ -1767,10 +1806,10 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
           },
         }}
         hudWorkoutSlot={
-          mode === 'erg' ? (
+          hasStructuredWorkout ? (
             <WorkoutBars
               intervals={activeWorkout.intervals}
-              height={48}
+              height={46}
               elapsedSec={telemetry.elapsedSec}
               activeIntervalIndex={currentIntervalIndex}
             />
@@ -1778,8 +1817,8 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         }
       />
 
-      {/* ERG Workout Interval Bars (right below Google Maps/Street View) */}
-      {mode === 'erg' && (
+      {/* ERG Workout Interval Bars (only shown for structured plan workouts — hidden in Freies Fahren & SIM) */}
+      {hasStructuredWorkout && (
         <section className="surface-card">
           <div className="card-header">
             <div>

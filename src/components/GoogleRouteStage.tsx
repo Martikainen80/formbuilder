@@ -49,6 +49,11 @@ export interface ActiveGhostState {
   pacerWkg: number | null;
 }
 
+export interface KmSplitStat {
+  avgPower: number;
+  avgHr: number;
+}
+
 interface GoogleRouteStageProps {
   route: VirtualRoute;
   currentDistanceKm: number;
@@ -60,6 +65,7 @@ interface GoogleRouteStageProps {
   onChangeViewMode: (mode: MapVisualMode) => void;
   compact?: boolean;
   ghosts?: ActiveGhostState;
+  kmStats?: Record<number, KmSplitStat>;
   coachBannerText?: string | null;
   hudTelemetry?: LiveHudTelemetry;
   hudWorkoutSlot?: React.ReactNode;
@@ -91,6 +97,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
   onChangeViewMode,
   compact = false,
   ghosts,
+  kmStats,
   coachBannerText,
   hudTelemetry,
   hudWorkoutSlot,
@@ -112,6 +119,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
   const [mapsError, setMapsError] = useState<string | null>(null);
   const [svAvailable, setSvAvailable] = useState(true);
   const [kinoHud, setKinoHud] = useState(false);
+  const [showKmStrip, setShowKmStrip] = useState(true);
   const [snappedRoute, setSnappedRoute] = useState<VirtualRoute>(route);
   const [weather, setWeather] = useState<LiveLocationWeather | null>(null);
 
@@ -469,7 +477,35 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
   const eleSpan = Math.max(40, maxEle - minEle);
   const maxDist = Math.max(1, activeRoute.points[activeRoute.points.length - 1]?.distKm ?? 1);
   const W = 600;
-  const H = kinoHud ? 58 : compact ? 52 : 68;
+  const H = kinoHud ? 92 : compact ? 62 : 76;
+
+  // Per-kilometer Tour-de-France breakdown (km 1, km 2, ..., km N with avg grade %)
+  const kmSegments = useMemo(() => {
+    const totalFullKm = Math.max(1, Math.ceil(maxDist));
+    const list: Array<{ km: number; avgGradePct: number; color: string }> = [];
+    for (let k = 1; k <= totalFullKm; k++) {
+      const startKm = k - 1;
+      const endKm = Math.min(maxDist, k);
+      const ptsInKm = activeRoute.points.filter((p) => p.distKm >= startKm && p.distKm <= endKm);
+      let avgGrade = 0;
+      if (ptsInKm.length >= 2) {
+        const dEle = ptsInKm[ptsInKm.length - 1].eleM - ptsInKm[0].eleM;
+        const dDistM = Math.max(50, (ptsInKm[ptsInKm.length - 1].distKm - ptsInKm[0].distKm) * 1000);
+        avgGrade = Number(((dEle / dDistM) * 100).toFixed(1));
+      } else {
+        const nearest = activeRoute.points.find((p) => p.distKm >= startKm) ?? activeRoute.points[0];
+        avgGrade = nearest?.gradePct ?? 0;
+      }
+      list.push({ km: k, avgGradePct: avgGrade, color: getGradeColor(avgGrade) });
+    }
+    return list;
+  }, [activeRoute.points, maxDist]);
+
+  const routeProgressPct = Math.min(100, Math.round((endlessPos.routeDistKm / Math.max(0.1, maxDist)) * 100));
+  const remainingKm = Math.max(0, maxDist - endlessPos.routeDistKm);
+  const summitEleM = activeRoute.points[activeRoute.points.length - 1]?.eleM ?? maxEle;
+  const remainingEleM = Math.max(0, Math.round(summitEleM - currentPoint.eleM));
+  const currentKmIndex = Math.max(1, Math.floor(endlessPos.routeDistKm) + 1);
 
   const toSvgPt = (distKm: number, eleM: number) => ({
     x: Math.min(W, Math.max(0, (distKm / maxDist) * W)),
@@ -501,7 +537,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
   const pacerSvg = pacerGhostPos ? toSvgPt(pacerGhostPos.routeDistKm, pacerGhostPos.point.eleM) : null;
   const gradeColor = getGradeColor(currentGradePct);
 
-  const stageHeight = kinoHud ? 'calc(100vh - 150px)' : compact ? 255 : 330;
+  const stageHeight = kinoHud ? '100%' : compact ? 255 : 330;
 
   return (
     <div
@@ -635,6 +671,14 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
           </button>
           <button
             type="button"
+            className={`btn btn-sm ${showKmStrip ? 'btn-accent' : 'btn-secondary'}`}
+            onClick={() => setShowKmStrip((s) => !s)}
+            title="Kilometer-Übersicht mit Steigung %, Watt & Puls ein-/ausblenden"
+          >
+            KM-Splits
+          </button>
+          <button
+            type="button"
             className={`btn btn-sm ${kinoHud ? 'btn-danger' : 'btn-secondary'}`}
             onClick={() => setKinoHud((k) => !k)}
             title="Vollbild Kino-HUD mit transparenten Live-Werten"
@@ -667,6 +711,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
             background: 'rgba(11, 13, 16, 0.9)',
             borderBottom: '1px solid var(--border-subtle)',
             fontSize: 11.5,
+            flexShrink: 0,
           }}
         >
           {prDelta && (
@@ -702,7 +747,14 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
       {/* Map / Street View Canvas Area + Floating Kino-HUD Overlays */}
       {effectiveView !== 'off' && (
         <>
-          <div style={{ position: 'relative', flex: kinoHud ? 1 : undefined }}>
+          <div
+            style={{
+              position: 'relative',
+              flex: kinoHud ? '1 1 0%' : undefined,
+              minHeight: kinoHud ? 0 : undefined,
+              overflow: kinoHud ? 'hidden' : undefined,
+            }}
+          >
             {!apiKey ? (
               <div
                 style={{
@@ -841,7 +893,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                     <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>LEISTUNG</div>
                     <div style={{ fontSize: 22, fontWeight: 800, color: '#38bdf8' }}>
                       {hudTelemetry.powerWatts} <span style={{ fontSize: 12 }}>W</span>
-                      {controlMode === 'erg' && (
+                      {controlMode === 'erg' && hudTelemetry.targetWatts > 0 && (
                         <span style={{ fontSize: 11, color: 'var(--text-secondary)', marginLeft: 6 }}>
                           Ziel {hudTelemetry.targetWatts} W
                         </span>
@@ -924,54 +976,173 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
             )}
           </div>
 
-          {/* ClimbPro Grade-Colored Elevation Profile + Optional Kino-HUD Workout Bars */}
-          <div style={{ padding: '8px 14px 10px', background: 'rgba(11, 13, 16, 0.94)' }}>
-            {kinoHud && hudWorkoutSlot && <div style={{ marginBottom: 8 }}>{hudWorkoutSlot}</div>}
-            <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: H, display: 'block' }}>
-              {coloredSegments.map((seg, idx) => (
-                <g key={idx}>
-                  <path d={seg.poly} fill={seg.color} fillOpacity="0.24" />
-                  <path d={seg.line} fill="none" stroke={seg.color} strokeWidth="2.2" />
-                </g>
-              ))}
-              {pacerSvg && (
-                <circle cx={pacerSvg.x} cy={pacerSvg.y} r="4" fill="#4ade80" stroke="#0b0d10" strokeWidth="1.5" />
-              )}
-              {lastSvg && (
-                <circle cx={lastSvg.x} cy={lastSvg.y} r="4" fill="#a78bfa" stroke="#0b0d10" strokeWidth="1.5" />
-              )}
-              {prSvg && (
-                <circle cx={prSvg.x} cy={prSvg.y} r="4.5" fill="#fbbf24" stroke="#0b0d10" strokeWidth="1.5" />
-              )}
-              <line
-                x1={riderSvg.x}
-                y1={0}
-                x2={riderSvg.x}
-                y2={H}
-                stroke="rgba(255,255,255,0.32)"
-                strokeDasharray="3 3"
-              />
-              <circle cx={riderSvg.x} cy={riderSvg.y} r="5" fill="#38bdf8" stroke="#ffffff" strokeWidth="2" />
-            </svg>
-            <div
-              className="mono"
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                fontSize: 10.5,
-                color: 'var(--text-tertiary)',
-                marginTop: 2,
-              }}
-            >
-              <span>0 km · {activeRoute.points[0]?.eleM ?? minEle} m</span>
-              <span>
-                Strecke: {endlessPos.routeDistKm.toFixed(2)} / {activeRoute.distanceKm} km · Gesamt:{' '}
-                {currentDistanceKm.toFixed(2)} km
-              </span>
-              <span>
-                {activeRoute.distanceKm} km · {activeRoute.points[activeRoute.points.length - 1]?.eleM ?? maxEle} m
-              </span>
+          {/* Bottom Dock: Pass Progress Bar + Tour-de-France KM-Splits + Large ClimbPro Profile */}
+          <div
+            style={{
+              padding: '10px 14px 12px',
+              background: 'rgba(11, 13, 16, 0.96)',
+              borderTop: '1px solid var(--border-subtle)',
+              flexShrink: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}
+          >
+            {/* Pass / Route Progress Bar */}
+            <div>
+              <div
+                className="mono"
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  fontSize: 11.5,
+                  marginBottom: 4,
+                  flexWrap: 'wrap',
+                  gap: 6,
+                }}
+              >
+                <span>
+                  <strong style={{ color: '#38bdf8' }}>{routeProgressPct} %</strong>{' '}
+                  <span style={{ color: 'var(--text-secondary)' }}>
+                    {endlessPos.isLoop ? 'der Runde' : 'des Passes / der Strecke'} abgeschlossen
+                  </span>
+                </span>
+                <span style={{ color: 'var(--text-secondary)' }}>
+                  Noch <strong style={{ color: 'var(--text-primary)' }}>{remainingKm.toFixed(1)} km</strong>
+                  {remainingEleM > 20 ? ` · ${remainingEleM} hm bis Gipfel` : ''}
+                </span>
+              </div>
+              <div
+                style={{
+                  height: 6,
+                  borderRadius: 999,
+                  background: 'rgba(255,255,255,0.08)',
+                  overflow: 'hidden',
+                }}
+              >
+                <div
+                  style={{
+                    width: `${routeProgressPct}%`,
+                    height: '100%',
+                    borderRadius: 999,
+                    background: 'linear-gradient(90deg, #38bdf8 0%, #4ade80 100%)',
+                    transition: 'width 0.4s ease',
+                  }}
+                />
+              </div>
             </div>
+
+            {/* Tour-de-France Kilometer-Übersicht (Steigung % + erledigte KM mit Watt & Puls) */}
+            {showKmStrip && (
+              <div
+                style={{
+                  display: 'flex',
+                  gap: 6,
+                  overflowX: 'auto',
+                  paddingBottom: 2,
+                }}
+              >
+                {kmSegments.map((seg) => {
+                  const completed = endlessPos.routeDistKm >= seg.km || (endlessPos.lapNumber > 1 && endlessPos.isLoop);
+                  const isCurrent = seg.km === currentKmIndex && !completed;
+                  const stat = kmStats?.[seg.km];
+                  return (
+                    <div
+                      key={seg.km}
+                      className="mono"
+                      style={{
+                        flex: '0 0 auto',
+                        minWidth: stat ? 94 : 62,
+                        padding: '5px 8px',
+                        borderRadius: 8,
+                        background: completed
+                          ? 'rgba(34, 197, 94, 0.12)'
+                          : isCurrent
+                          ? 'rgba(56, 189, 248, 0.16)'
+                          : 'rgba(255,255,255,0.03)',
+                        border: isCurrent
+                          ? '1px solid rgba(56, 189, 248, 0.7)'
+                          : completed
+                          ? '1px solid rgba(34, 197, 94, 0.35)'
+                          : '1px solid var(--border-subtle)',
+                        fontSize: 10.5,
+                        lineHeight: 1.35,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                        <span style={{ color: 'var(--text-tertiary)', fontWeight: 600 }}>KM {seg.km}</span>
+                        <span style={{ color: seg.color, fontWeight: 700 }}>
+                          {seg.avgGradePct >= 0 ? `+${seg.avgGradePct}` : seg.avgGradePct}%
+                        </span>
+                      </div>
+                      {stat ? (
+                        <div style={{ color: '#4ade80', fontWeight: 700, marginTop: 2, fontSize: 10 }}>
+                          ✓ {stat.avgPower}W · {stat.avgHr}bpm
+                        </div>
+                      ) : completed ? (
+                        <div style={{ color: '#4ade80', fontWeight: 600, marginTop: 2, fontSize: 10 }}>✓ Fertig</div>
+                      ) : isCurrent ? (
+                        <div style={{ color: '#38bdf8', fontWeight: 600, marginTop: 2, fontSize: 10 }}>▶ Aktiv</div>
+                      ) : (
+                        <div style={{ color: 'var(--text-tertiary)', marginTop: 2, fontSize: 10 }}>–</div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Large ClimbPro Grade-Colored Elevation Profile */}
+            <div>
+              <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: H, display: 'block' }}>
+                {coloredSegments.map((seg, idx) => (
+                  <g key={idx}>
+                    <path d={seg.poly} fill={seg.color} fillOpacity="0.28" />
+                    <path d={seg.line} fill="none" stroke={seg.color} strokeWidth="2.4" />
+                  </g>
+                ))}
+                {pacerSvg && (
+                  <circle cx={pacerSvg.x} cy={pacerSvg.y} r="4.5" fill="#4ade80" stroke="#0b0d10" strokeWidth="1.5" />
+                )}
+                {lastSvg && (
+                  <circle cx={lastSvg.x} cy={lastSvg.y} r="4.5" fill="#a78bfa" stroke="#0b0d10" strokeWidth="1.5" />
+                )}
+                {prSvg && (
+                  <circle cx={prSvg.x} cy={prSvg.y} r="5" fill="#fbbf24" stroke="#0b0d10" strokeWidth="1.5" />
+                )}
+                <line
+                  x1={riderSvg.x}
+                  y1={0}
+                  x2={riderSvg.x}
+                  y2={H}
+                  stroke="rgba(255,255,255,0.38)"
+                  strokeDasharray="3 3"
+                />
+                <circle cx={riderSvg.x} cy={riderSvg.y} r="5.5" fill="#38bdf8" stroke="#ffffff" strokeWidth="2" />
+              </svg>
+              <div
+                className="mono"
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  fontSize: 10.5,
+                  color: 'var(--text-tertiary)',
+                  marginTop: 2,
+                }}
+              >
+                <span>0 km · {activeRoute.points[0]?.eleM ?? minEle} m</span>
+                <span>
+                  Strecke: {endlessPos.routeDistKm.toFixed(2)} / {activeRoute.distanceKm} km · Gesamt:{' '}
+                  {currentDistanceKm.toFixed(2)} km
+                </span>
+                <span>
+                  {activeRoute.distanceKm} km · {activeRoute.points[activeRoute.points.length - 1]?.eleM ?? maxEle} m
+                </span>
+              </div>
+            </div>
+
+            {kinoHud && hudWorkoutSlot && <div>{hudWorkoutSlot}</div>}
           </div>
         </>
       )}
