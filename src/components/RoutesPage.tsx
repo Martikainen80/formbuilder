@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   Award,
   Check,
   ChevronDown,
@@ -23,6 +24,7 @@ import {
   snapClassicRouteToRoads,
   type GooglePlaceSuggestion,
   type MapWaypoint,
+  type RoutingProfile,
 } from '../services/maps/googleMapsLoader';
 import { formatTimeClock, getPrAndLastAttempts } from '../services/routes/ghostEngine';
 import { isLoopRoute } from '../services/routes/routeMath';
@@ -149,6 +151,166 @@ const MiniClimbProSvg: React.FC<{ points: RoutePoint[] }> = ({ points }) => {
   );
 };
 
+/**
+ * Finds the exact index in `waypoints` where a point clicked along the rendered route polyline
+ * should be inserted, even on curvy passes or round-trip loops.
+ */
+function findWaypointInsertIndex(
+  waypoints: MapWaypoint[],
+  routePoints: RoutePoint[],
+  clickLat: number,
+  clickLng: number
+): number {
+  if (waypoints.length < 2) return waypoints.length;
+  const distSq = (lat1: number, lng1: number, lat2: number, lng2: number) =>
+    (lat1 - lat2) ** 2 + (lng1 - lng2) ** 2;
+
+  if (routePoints.length >= 2) {
+    // 1. Find nearest route point to click
+    let clickIdx = 0;
+    let bestClickD = Infinity;
+    for (let i = 0; i < routePoints.length; i++) {
+      const d = distSq(routePoints[i].lat, routePoints[i].lng, clickLat, clickLng);
+      if (d < bestClickD) {
+        bestClickD = d;
+        clickIdx = i;
+      }
+    }
+
+    // 2. Map each waypoint monotonically to its nearest route point
+    const wpRouteIdx: number[] = [];
+    let searchStart = 0;
+    for (let w = 0; w < waypoints.length; w++) {
+      let bestI = searchStart;
+      let bestD = Infinity;
+      for (let i = searchStart; i < routePoints.length; i++) {
+        const d = distSq(routePoints[i].lat, routePoints[i].lng, waypoints[w].lat, waypoints[w].lng);
+        if (d < bestD) {
+          bestD = d;
+          bestI = i;
+        }
+      }
+      wpRouteIdx.push(bestI);
+      searchStart = bestI;
+    }
+
+    // 3. Insert between the two waypoints bracketing clickIdx
+    for (let w = 0; w < wpRouteIdx.length - 1; w++) {
+      if (clickIdx >= wpRouteIdx[w] && clickIdx <= wpRouteIdx[w + 1]) {
+        return w + 1;
+      }
+    }
+  }
+
+  return waypoints.length - 1;
+}
+
+const PlannerElevationChart: React.FC<{
+  points: RoutePoint[];
+  hoverPoint: RoutePoint | null;
+  onHoverPoint: (pt: RoutePoint | null) => void;
+}> = ({ points, hoverPoint, onHoverPoint }) => {
+  if (points.length < 2) return null;
+  const minEle = Math.min(...points.map((p) => p.eleM));
+  const maxEle = Math.max(...points.map((p) => p.eleM));
+  const span = Math.max(30, maxEle - minEle);
+  const maxDist = Math.max(0.2, points[points.length - 1]?.distKm ?? 1);
+  const W = 720;
+  const H = 84;
+
+  const toPt = (p: RoutePoint) => ({
+    x: (p.distKm / maxDist) * W,
+    y: H - 6 - ((p.eleM - minEle) / span) * (H - 14),
+  });
+
+  const handleMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const targetDist = ratio * maxDist;
+    let nearest = points[0];
+    let bestDiff = Infinity;
+    for (const p of points) {
+      const diff = Math.abs(p.distKm - targetDist);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        nearest = p;
+      }
+    }
+    onHoverPoint(nearest);
+  };
+
+  const hoverSvg = hoverPoint ? toPt(hoverPoint) : null;
+
+  return (
+    <div style={{ position: 'relative' }}>
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        style={{ width: '100%', height: H, display: 'block', cursor: 'crosshair' }}
+        onMouseMove={handleMouseMove}
+        onMouseLeave={() => onHoverPoint(null)}
+      >
+        {points.slice(0, -1).map((a, i) => {
+          const b = points[i + 1];
+          const pa = toPt(a);
+          const pb = toPt(b);
+          const color = getGradeColor(b.gradePct);
+          return (
+            <g key={i}>
+              <path
+                d={`M ${pa.x.toFixed(1)} ${pa.y.toFixed(1)} L ${pb.x.toFixed(1)} ${pb.y.toFixed(1)} L ${pb.x.toFixed(1)} ${H} L ${pa.x.toFixed(1)} ${H} Z`}
+                fill={color}
+                fillOpacity="0.28"
+              />
+              <path
+                d={`M ${pa.x.toFixed(1)} ${pa.y.toFixed(1)} L ${pb.x.toFixed(1)} ${pb.y.toFixed(1)}`}
+                fill="none"
+                stroke={color}
+                strokeWidth="2.4"
+              />
+            </g>
+          );
+        })}
+        {hoverSvg && (
+          <>
+            <line
+              x1={hoverSvg.x}
+              y1={0}
+              x2={hoverSvg.x}
+              y2={H}
+              stroke="rgba(251, 191, 36, 0.75)"
+              strokeDasharray="3 3"
+              strokeWidth="1.5"
+            />
+            <circle cx={hoverSvg.x} cy={hoverSvg.y} r="5" fill="#fbbf24" stroke="#0b0d10" strokeWidth="2" />
+          </>
+        )}
+      </svg>
+      <div
+        className="mono"
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          fontSize: 11,
+          color: 'var(--text-tertiary)',
+          marginTop: 4,
+        }}
+      >
+        <span>Start · {points[0]?.eleM} m</span>
+        {hoverPoint ? (
+          <span style={{ color: '#fbbf24', fontWeight: 700 }}>
+            km {hoverPoint.distKm.toFixed(1)} · {hoverPoint.eleM} m ü. M. ·{' '}
+            {hoverPoint.gradePct >= 0 ? `+${hoverPoint.gradePct}` : hoverPoint.gradePct} %
+          </span>
+        ) : (
+          <span>Maus über Höhenprofil bewegen für Vorschau auf der Karte</span>
+        )}
+        <span>Ziel · {points[points.length - 1]?.eleM} m</span>
+      </div>
+    </div>
+  );
+};
+
 export const RoutesPage: React.FC<RoutesPageProps> = ({
   googleMapsApiKey,
   customRoutes,
@@ -173,15 +335,27 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<any>(null);
   const markersRef = useRef<any[]>([]);
+  const previewCasingRef = useRef<any>(null);
   const previewPolyRef = useRef<any>(null);
+  const hoverMarkerRef = useRef<any>(null);
+  const routeReqIdRef = useRef<number>(0);
+  const waypointsRef = useRef<MapWaypoint[]>([]);
+  const livePreviewRef = useRef<VirtualRoute | null>(null);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [suggestions, setSuggestions] = useState<GooglePlaceSuggestion[]>([]);
   const [searching, setSearching] = useState(false);
   const [waypoints, setWaypoints] = useState<MapWaypoint[]>([]);
+  const [routingProfile, setRoutingProfile] = useState<RoutingProfile>('road_bike');
+  const [plannerMapStyle, setPlannerMapStyle] = useState<'terrain' | 'roadmap' | 'hybrid'>('terrain');
+  const [livePreviewRoute, setLivePreviewRoute] = useState<VirtualRoute | null>(null);
+  const [hoverElevPoint, setHoverElevPoint] = useState<RoutePoint | null>(null);
   const [routeName, setRouteName] = useState('');
   const [building, setBuilding] = useState(false);
   const [builderError, setBuilderError] = useState<string | null>(null);
+
+  waypointsRef.current = waypoints;
+  livePreviewRef.current = livePreviewRoute;
 
   const [snappedClassics, setSnappedClassics] = useState<Record<string, VirtualRoute>>({});
   const resolvedClassics = useMemo(
@@ -302,7 +476,7 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
     };
   }, [mapsReady, allRoutes, conqueredRouteIds, routeAttempts, onRideRoute]);
 
-  // Initialize interactive planner map
+  // Initialize interactive Pro Rennvelo planner map
   useEffect(() => {
     if (!plannerOpen || !mapsReady || !mapContainerRef.current) return;
     const gmaps = (window as any).google?.maps;
@@ -312,11 +486,12 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
       const map = new gmaps.Map(mapContainerRef.current, {
         center: { lat: 46.8182, lng: 8.2275 },
         zoom: 9,
-        mapTypeId: 'hybrid',
+        mapTypeId: plannerMapStyle,
         tilt: 0,
         draggableCursor: 'crosshair',
         streetViewControl: false,
         fullscreenControl: true,
+        mapTypeControl: false,
       });
 
       map.addListener('click', (e: any) => {
@@ -331,15 +506,63 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
     return () => {
       markersRef.current.forEach((m) => m.setMap(null));
       markersRef.current = [];
-      if (previewPolyRef.current) {
-        previewPolyRef.current.setMap(null);
-        previewPolyRef.current = null;
-      }
+      previewCasingRef.current?.setMap(null);
+      previewCasingRef.current = null;
+      previewPolyRef.current?.setMap(null);
+      previewPolyRef.current = null;
+      hoverMarkerRef.current?.setMap(null);
+      hoverMarkerRef.current = null;
       mapInstanceRef.current = null;
     };
   }, [plannerOpen, mapsReady]);
 
-  // Render waypoint markers in planner
+  // Sync planner map style (Terrain / Strasse / Hybrid)
+  useEffect(() => {
+    if (mapInstanceRef.current) {
+      mapInstanceRef.current.setMapTypeId(plannerMapStyle);
+    }
+  }, [plannerMapStyle]);
+
+  // LIVE Road-Bike Routing whenever waypoints or routing profile changes!
+  useEffect(() => {
+    if (!plannerOpen || !mapsReady) return;
+    if (waypoints.length < 2) {
+      setLivePreviewRoute(null);
+      setHoverElevPoint(null);
+      setBuilding(false);
+      return;
+    }
+
+    const reqId = ++routeReqIdRef.current;
+    setBuilding(true);
+    setBuilderError(null);
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const computed = await buildGoogleCyclingRoute(
+          waypoints,
+          routeName || undefined,
+          googleMapsApiKey,
+          routingProfile
+        );
+        if (reqId !== routeReqIdRef.current) return;
+        setLivePreviewRoute(computed);
+      } catch (err: any) {
+        if (reqId !== routeReqIdRef.current) return;
+        setBuilderError(err?.message || 'Route konnte nicht berechnet werden.');
+      } finally {
+        if (reqId === routeReqIdRef.current) {
+          setBuilding(false);
+        }
+      }
+    }, 180);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [plannerOpen, mapsReady, waypoints, routingProfile, googleMapsApiKey]);
+
+  // Render DRAGGABLE waypoint markers (drag to move, right-click to delete)
   useEffect(() => {
     const gmaps = (window as any).google?.maps;
     const map = mapInstanceRef.current;
@@ -349,9 +572,12 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
     markersRef.current = waypoints.map((wp, idx) => {
       const isLast = idx === waypoints.length - 1 && waypoints.length > 1;
       const label = idx === 0 ? 'S' : isLast ? 'Z' : String(idx + 1);
-      return new gmaps.Marker({
+      const marker = new gmaps.Marker({
         position: { lat: wp.lat, lng: wp.lng },
         map,
+        draggable: true,
+        zIndex: 30 + idx,
+        title: `${idx === 0 ? 'Start' : isLast ? 'Ziel' : `Punkt ${idx + 1}`} · Ziehen zum Verschieben · Rechtsklick zum Löschen`,
         label: {
           text: label,
           color: '#ffffff',
@@ -364,26 +590,117 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
           fillColor: idx === 0 ? '#22c55e' : isLast ? '#ef4444' : '#38bdf8',
           fillOpacity: 1,
           strokeColor: '#ffffff',
-          strokeWeight: 2,
+          strokeWeight: 2.5,
         },
       });
-    });
 
-    if (previewPolyRef.current) {
-      previewPolyRef.current.setMap(null);
-      previewPolyRef.current = null;
-    }
-    if (waypoints.length >= 2) {
-      previewPolyRef.current = new gmaps.Polyline({
-        path: waypoints.map((w) => ({ lat: w.lat, lng: w.lng })),
+      marker.addListener('dragend', (e: any) => {
+        if (!e?.latLng) return;
+        const nextLat = e.latLng.lat();
+        const nextLng = e.latLng.lng();
+        setWaypoints((prev) =>
+          prev.map((item, i) => (i === idx ? { ...item, lat: nextLat, lng: nextLng } : item))
+        );
+      });
+
+      marker.addListener('rightclick', () => {
+        setWaypoints((prev) => prev.filter((_, i) => i !== idx));
+      });
+
+      return marker;
+    });
+  }, [waypoints]);
+
+  // Render live routed road polyline (casing + bright road line) + click-on-line to insert waypoint!
+  useEffect(() => {
+    const gmaps = (window as any).google?.maps;
+    const map = mapInstanceRef.current;
+    if (!gmaps || !map) return;
+
+    previewCasingRef.current?.setMap(null);
+    previewCasingRef.current = null;
+    previewPolyRef.current?.setMap(null);
+    previewPolyRef.current = null;
+
+    if (livePreviewRoute && livePreviewRoute.points.length >= 2) {
+      const path = livePreviewRoute.points.map((p) => ({ lat: p.lat, lng: p.lng }));
+
+      previewCasingRef.current = new gmaps.Polyline({
+        path,
         geodesic: true,
-        strokeColor: '#38bdf8',
-        strokeOpacity: 0.7,
-        strokeWeight: 3,
+        strokeColor: '#0b0d10',
+        strokeOpacity: 0.72,
+        strokeWeight: 8,
+        zIndex: 10,
+        clickable: false,
         map,
       });
+
+      const poly = new gmaps.Polyline({
+        path,
+        geodesic: true,
+        strokeColor: routingProfile === 'road_bike' ? '#38bdf8' : '#4ade80',
+        strokeOpacity: 0.96,
+        strokeWeight: 5,
+        zIndex: 12,
+        clickable: true,
+        map,
+      });
+
+      // Clicking directly on the road line inserts a new draggable waypoint at the exact segment!
+      poly.addListener('click', (e: any) => {
+        if (!e?.latLng) return;
+        const lat = e.latLng.lat();
+        const lng = e.latLng.lng();
+        const currentWps = waypointsRef.current;
+        const currentPts = livePreviewRef.current?.points ?? [];
+        const insertIdx = findWaypointInsertIndex(currentWps, currentPts, lat, lng);
+        setWaypoints((prev) => {
+          const next = [...prev];
+          next.splice(insertIdx, 0, { lat, lng });
+          return next;
+        });
+      });
+
+      previewPolyRef.current = poly;
     }
-  }, [waypoints]);
+  }, [livePreviewRoute, routingProfile]);
+
+  // Sync yellow hover preview dot on the map when hovering over the live elevation chart
+  useEffect(() => {
+    const gmaps = (window as any).google?.maps;
+    const map = mapInstanceRef.current;
+    if (!gmaps || !map) return;
+
+    if (!hoverElevPoint) {
+      if (hoverMarkerRef.current) {
+        hoverMarkerRef.current.setMap(null);
+        hoverMarkerRef.current = null;
+      }
+      return;
+    }
+
+    const pos = { lat: hoverElevPoint.lat, lng: hoverElevPoint.lng };
+    if (!hoverMarkerRef.current) {
+      hoverMarkerRef.current = new gmaps.Marker({
+        position: pos,
+        map,
+        zIndex: 60,
+        clickable: false,
+        icon: {
+          path: gmaps.SymbolPath.CIRCLE,
+          scale: 8,
+          fillColor: '#fbbf24',
+          fillOpacity: 1,
+          strokeColor: '#0b0d10',
+          strokeWeight: 2.5,
+        },
+      });
+    } else {
+      hoverMarkerRef.current.setPosition(pos);
+      hoverMarkerRef.current.setMap(map);
+    }
+  }, [hoverElevPoint]);
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -416,26 +733,65 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
     setWaypoints((prev) => [...prev, { lat: prev[0].lat, lng: prev[0].lng, label: prev[0].label }]);
   };
 
-  const handleBuildRoute = async () => {
+  const handleReverseRoute = () => {
+    if (waypoints.length < 2) return;
+    setWaypoints((prev) => [...prev].reverse());
+  };
+
+  const handleClearPlanner = () => {
+    setWaypoints([]);
+    setLivePreviewRoute(null);
+    setHoverElevPoint(null);
+    setBuilderError(null);
+  };
+
+  const handleSaveRoute = async (rideImmediately = false) => {
     if (waypoints.length < 2) {
       setBuilderError('Bitte mindestens Start und Ziel auf der Karte anklicken.');
       return;
     }
-    setBuilding(true);
-    setBuilderError(null);
-    try {
-      const created = await buildGoogleCyclingRoute(waypoints, routeName, googleMapsApiKey);
-      onAddCustomRoute(created);
-      setWaypoints([]);
-      setRouteName('');
-      setPlannerOpen(false);
-      setStatusMessage(
-        `Strecke "${created.name}" (${created.distanceKm} km · ${created.elevationGainM} hm) in der Cloud gespeichert!`
-      );
-    } catch (err: any) {
-      setBuilderError(err?.message || 'Route konnte nicht berechnet werden.');
-    } finally {
-      setBuilding(false);
+
+    let finalRoute = livePreviewRoute;
+    if (!finalRoute) {
+      setBuilding(true);
+      setBuilderError(null);
+      try {
+        finalRoute = await buildGoogleCyclingRoute(
+          waypoints,
+          routeName || undefined,
+          googleMapsApiKey,
+          routingProfile
+        );
+      } catch (err: any) {
+        setBuilderError(err?.message || 'Route konnte nicht berechnet werden.');
+        setBuilding(false);
+        return;
+      } finally {
+        setBuilding(false);
+      }
+    }
+
+    const saved: VirtualRoute = {
+      ...finalRoute,
+      id: `custom-${Date.now()}`,
+      name: routeName.trim() || finalRoute.name,
+      region:
+        routingProfile === 'road_bike'
+          ? 'Rennvelo-Route · Google Maps'
+          : 'Veloweg-Route · Google Maps',
+    };
+
+    onAddCustomRoute(saved);
+    setWaypoints([]);
+    setLivePreviewRoute(null);
+    setHoverElevPoint(null);
+    setRouteName('');
+    setPlannerOpen(false);
+    setStatusMessage(
+      `Strecke "${saved.name}" (${saved.distanceKm} km · ${saved.elevationGainM} hm) in der Cloud gespeichert!`
+    );
+    if (rideImmediately) {
+      onRideRoute(saved.id);
     }
   };
 
@@ -671,23 +1027,78 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
 
       {statusMessage && <div className="notice-banner">{statusMessage}</div>}
 
-      {/* Interactive Full-Size Google Maps Route Planner */}
+      {/* Interactive Pro Rennvelo Google Maps Route Planner */}
       {plannerOpen && (
         <section className="surface-card" style={{ padding: 0, overflow: 'hidden' }}>
+          {/* Top Pro Toolbar */}
           <div
             style={{
               padding: '14px 16px',
-              background: 'rgba(56, 189, 248, 0.08)',
-              borderBottom: '1px solid rgba(56, 189, 248, 0.25)',
+              background: 'rgba(56, 189, 248, 0.06)',
+              borderBottom: '1px solid var(--border-subtle)',
               display: 'flex',
               flexDirection: 'column',
               gap: 10,
             }}
           >
-            <div style={{ fontSize: 13.5, fontWeight: 700, color: '#38bdf8' }}>
-              Google Maps Velorouten-Planer
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <strong style={{ fontSize: 14, color: '#38bdf8' }}>Rennvelo-Routenplaner</strong>
+
+                {/* Routing Profile Switcher */}
+                <div
+                  style={{
+                    display: 'inline-flex',
+                    borderRadius: 999,
+                    padding: 2,
+                    background: 'rgba(11, 13, 16, 0.7)',
+                    border: '1px solid var(--border-subtle)',
+                  }}
+                >
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${routingProfile === 'road_bike' ? 'btn-accent' : 'btn-ghost'}`}
+                    style={{ borderRadius: 999, padding: '4px 10px', fontSize: 11.5 }}
+                    onClick={() => setRoutingProfile('road_bike')}
+                    title="Fährt auf asphaltierten Haupt- & Nebenstrassen wie Autos, meidet Autobahnen & Fähren"
+                  >
+                    Rennvelo (Asphalt)
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${routingProfile === 'bike_paths' ? 'btn-accent' : 'btn-ghost'}`}
+                    style={{ borderRadius: 999, padding: '4px 10px', fontSize: 11.5 }}
+                    onClick={() => setRoutingProfile('bike_paths')}
+                    title="Bevorzugt offizielle Radwege & Velonetz"
+                  >
+                    Velowege
+                  </button>
+                </div>
+              </div>
+
+              {/* Map Style Switcher */}
+              <div style={{ display: 'inline-flex', gap: 4 }}>
+                {(
+                  [
+                    { id: 'terrain', label: 'Topografie' },
+                    { id: 'roadmap', label: 'Strasse' },
+                    { id: 'hybrid', label: 'Satellit' },
+                  ] as const
+                ).map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    className={`btn btn-sm ${plannerMapStyle === s.id ? 'btn-secondary' : 'btn-ghost'}`}
+                    style={{ fontSize: 11.5, padding: '4px 9px' }}
+                    onClick={() => setPlannerMapStyle(s.id)}
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
+            {/* Search + Route Name Row */}
             <form onSubmit={handleSearch} style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <input
                 type="text"
@@ -704,8 +1115,8 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
               <input
                 type="text"
                 className="text-input"
-                style={{ flex: '0 1 230px', padding: '8px 12px', fontSize: 13 }}
-                placeholder="Routenname (z. B. Hausrunde)"
+                style={{ flex: '0 1 240px', padding: '8px 12px', fontSize: 13 }}
+                placeholder="Routenname (z. B. Susten-Runde)"
                 value={routeName}
                 onChange={(e) => setRouteName(e.target.value)}
               />
@@ -728,44 +1139,70 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
               </div>
             )}
 
+            {/* Action Toolbar */}
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-              <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                {waypoints.length === 0
-                  ? '1. Klicke auf der Karte deinen Startpunkt an (oder suche oben einen Ort).'
-                  : waypoints.length === 1
-                  ? 'Startpunkt gesetzt — klicke jetzt Zwischenpunkte & dein Ziel an.'
-                  : `${waypoints.length} Wegpunkte gesetzt — bereit zum Berechnen!`}
-              </span>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                {waypoints.length >= 2 && (
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={handleCloseLoop}
-                    title="Verbindet das Ende wieder mit dem Startpunkt für einen echten Rundkurs"
-                  >
-                    <Repeat size={13} />
-                    Als Rundkurs schliessen
-                  </button>
-                )}
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={waypoints.length === 0}
+                  onClick={() => setWaypoints((prev) => prev.slice(0, -1))}
+                  title="Letzten Wegpunkt entfernen"
+                >
+                  <RotateCcw size={13} />
+                  Rückgängig
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={waypoints.length < 2}
+                  onClick={handleReverseRoute}
+                  title="Start und Ziel umkehren"
+                >
+                  <ArrowLeftRight size={13} />
+                  Umkehren
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={waypoints.length < 2}
+                  onClick={handleCloseLoop}
+                  title="Verbindet das Ende wieder mit dem Startpunkt für einen Rundkurs"
+                >
+                  <Repeat size={13} />
+                  Rundkurs schliessen
+                </button>
                 {waypoints.length > 0 && (
                   <button
                     type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => setWaypoints((prev) => prev.slice(0, -1))}
+                    className="btn btn-ghost btn-sm"
+                    onClick={handleClearPlanner}
+                    title="Alle Wegpunkte löschen"
                   >
-                    <RotateCcw size={13} />
-                    Rückgängig
+                    <Trash2 size={13} color="#ef4444" />
+                    Leeren
                   </button>
                 )}
+              </div>
+
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={waypoints.length < 2 || building}
+                  onClick={() => handleSaveRoute(false)}
+                >
+                  <Check size={14} />
+                  Speichern
+                </button>
                 <button
                   type="button"
                   className="btn btn-accent btn-sm"
                   disabled={waypoints.length < 2 || building}
-                  onClick={handleBuildRoute}
+                  onClick={() => handleSaveRoute(true)}
                 >
-                  <Check size={14} />
-                  {building ? 'Berechne Veloroute & Höhen...' : 'Route berechnen & speichern'}
+                  <Play size={14} />
+                  Speichern & fahren
                 </button>
               </div>
             </div>
@@ -773,6 +1210,7 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
             {builderError && <div style={{ fontSize: 12.5, color: '#f59e0b' }}>{builderError}</div>}
           </div>
 
+          {/* Interactive Map Canvas */}
           {!googleMapsApiKey ? (
             <div style={{ padding: 28, textAlign: 'center', color: 'var(--text-secondary)', fontSize: 13 }}>
               Bitte zuerst deinen Google Maps API-Key in den Einstellungen hinterlegen.
@@ -780,7 +1218,119 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
           ) : mapsError ? (
             <div style={{ padding: 24, textAlign: 'center', color: '#fca5a5', fontSize: 13 }}>{mapsError}</div>
           ) : (
-            <div ref={mapContainerRef} style={{ width: '100%', height: 420, background: '#0b0d10' }} />
+            <div style={{ position: 'relative' }}>
+              <div ref={mapContainerRef} style={{ width: '100%', height: 480, background: '#0b0d10' }} />
+
+              {/* Floating Live Calculation Badge */}
+              {building && (
+                <div
+                  className="mono"
+                  style={{
+                    position: 'absolute',
+                    top: 12,
+                    left: '50%',
+                    transform: 'translateX(-50%)',
+                    zIndex: 20,
+                    padding: '6px 14px',
+                    borderRadius: 999,
+                    background: 'rgba(11, 13, 16, 0.88)',
+                    border: '1px solid rgba(56, 189, 248, 0.5)',
+                    color: '#38bdf8',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    backdropFilter: 'blur(8px)',
+                  }}
+                >
+                  Berechne {routingProfile === 'road_bike' ? 'Rennvelo-Strasse' : 'Veloroute'} & Höhenprofil...
+                </div>
+              )}
+
+              {/* Compact Bottom-Left Mouse Controls Hint */}
+              <div
+                style={{
+                  position: 'absolute',
+                  bottom: 10,
+                  left: 10,
+                  zIndex: 15,
+                  padding: '5px 10px',
+                  borderRadius: 8,
+                  background: 'rgba(11, 13, 16, 0.82)',
+                  border: '1px solid rgba(255,255,255,0.12)',
+                  color: 'var(--text-secondary)',
+                  fontSize: 11.5,
+                  backdropFilter: 'blur(6px)',
+                  pointerEvents: 'none',
+                }}
+              >
+                {waypoints.length === 0
+                  ? 'Klicke auf die Karte für den Startpunkt (S)'
+                  : waypoints.length === 1
+                  ? 'Klicke deinen nächsten Punkt — Route erscheint sofort live'
+                  : 'Punkt ziehen = Verschieben · Klick auf blaue Linie = Zwischenpunkt · Rechtsklick auf Marker = Löschen'}
+              </div>
+            </div>
+          )}
+
+          {/* Live Route Stats + Interactive ClimbPro Elevation Profile */}
+          {livePreviewRoute && (
+            <div
+              style={{
+                padding: '12px 16px 14px',
+                background: 'rgba(11, 13, 16, 0.96)',
+                borderTop: '1px solid var(--border-subtle)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <div
+                className="mono"
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: 12,
+                  fontSize: 12.5,
+                }}
+              >
+                <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <span>
+                    <strong style={{ color: '#38bdf8', fontSize: 15 }}>{livePreviewRoute.distanceKm}</strong> km
+                  </span>
+                  <span>
+                    <strong style={{ color: '#4ade80', fontSize: 15 }}>{livePreviewRoute.elevationGainM}</strong> hm
+                  </span>
+                  <span>
+                    Ø <strong>{livePreviewRoute.avgGradePct} %</strong>
+                  </span>
+                  <span>
+                    Max <strong>{livePreviewRoute.maxGradePct} %</strong>
+                  </span>
+                  <span style={{ color: 'var(--text-secondary)' }}>
+                    ≈ {Math.max(5, Math.round((livePreviewRoute.distanceKm / 26 + livePreviewRoute.elevationGainM / 900) * 60))} min
+                  </span>
+                </div>
+                <span
+                  style={{
+                    fontSize: 11,
+                    padding: '2px 8px',
+                    borderRadius: 999,
+                    background: 'rgba(56, 189, 248, 0.14)',
+                    color: '#38bdf8',
+                    fontWeight: 600,
+                  }}
+                >
+                  {waypoints.length} Wegpunkte · {livePreviewRoute.difficulty}
+                </span>
+              </div>
+
+              <PlannerElevationChart
+                points={livePreviewRoute.points}
+                hoverPoint={hoverElevPoint}
+                onHoverPoint={setHoverElevPoint}
+              />
+            </div>
           )}
         </section>
       )}

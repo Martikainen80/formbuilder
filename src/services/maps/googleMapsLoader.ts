@@ -211,10 +211,13 @@ export async function searchGooglePlaces(
   });
 }
 
+export type RoutingProfile = 'road_bike' | 'bike_paths';
+
 async function computeViaModernRoutesApi(
   waypoints: MapWaypoint[],
   apiKey: string,
-  gmaps: any
+  gmaps: any,
+  profile: RoutingProfile = 'road_bike'
 ): Promise<{ path: Array<{ lat: number; lng: number }>; summary?: string }> {
   const origin = {
     location: { latLng: { latitude: waypoints[0].lat, longitude: waypoints[0].lng } },
@@ -240,7 +243,8 @@ async function computeViaModernRoutesApi(
     };
     if (intermediates.length > 0) body.intermediates = intermediates;
     if (travelMode === 'DRIVE') {
-      body.routeModifiers = { avoidHighways: true };
+      // Road-bike mode: paved roads like cars, strictly avoiding motorways/expressways & ferries
+      body.routeModifiers = { avoidHighways: true, avoidFerries: true };
     }
 
     const res = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
@@ -273,6 +277,14 @@ async function computeViaModernRoutesApi(
     };
   };
 
+  if (profile === 'road_bike') {
+    try {
+      return await callRoutes('DRIVE');
+    } catch {
+      return await callRoutes('BICYCLE');
+    }
+  }
+
   try {
     return await callRoutes('BICYCLE');
   } catch {
@@ -281,13 +293,15 @@ async function computeViaModernRoutesApi(
 }
 
 /**
- * Computes a real road/cycling route via modern Google Routes API v2 (BICYCLE -> DRIVE),
- * with legacy DirectionsService fallback + Google ElevationService (and Open-Meteo fallback).
+ * Computes a real road/cycling route via modern Google Routes API v2
+ * (default: Rennvelo Asphalt = DRIVE avoiding highways/ferries, or Velowege = BICYCLE),
+ * with legacy DirectionsService + OSRM fallback + Google ElevationService.
  */
 export async function buildGoogleCyclingRoute(
   waypoints: MapWaypoint[],
   customName?: string,
-  apiKey?: string
+  apiKey?: string,
+  profile: RoutingProfile = 'road_bike'
 ): Promise<VirtualRoute> {
   if (waypoints.length < 2) {
     throw new Error('Bitte mindestens Start und Ziel auf der Karte wählen.');
@@ -306,7 +320,7 @@ export async function buildGoogleCyclingRoute(
   // 1. Try modern Google Routes API v2 first (recommended for all current Google Cloud projects)
   if (key && gmaps.geometry?.encoding?.decodePath) {
     try {
-      const res = await computeViaModernRoutesApi(waypoints, key, gmaps);
+      const res = await computeViaModernRoutesApi(waypoints, key, gmaps, profile);
       rawPath = res.path;
       routeSummary = res.summary;
     } catch (err: any) {
