@@ -21,12 +21,36 @@ import {
 } from '../services/maps/googleMapsLoader';
 import {
   computeGhostDelta,
+  formatTimeClock,
   scanUpcomingClimb,
 } from '../services/routes/ghostEngine';
 import { getEndlessRoutePosition } from '../services/routes/routeMath';
-import type { VirtualRoute } from '../types/cycling';
+import {
+  getCategoryColors,
+  getSegmentRampSlices,
+} from '../services/routes/segmentEngine';
+import type { RouteSegment, VirtualRoute } from '../types/cycling';
 
 export type MapVisualMode = 'satellite' | 'streetview' | 'split' | 'off';
+
+export interface LiveSegmentHudState {
+  mode: 'upcoming' | 'active' | 'finished';
+  segment: RouteSegment;
+  segmentIndex: number;
+  totalSegments: number;
+  distanceToStartM?: number;
+  progressPct: number;
+  remainingKm: number;
+  remainingEleM: number;
+  elapsedSec: number;
+  avgPower: number;
+  avgHr: number;
+  wkg: number;
+  vam: number;
+  prDurationSec: number | null;
+  prDeltaSec: number | null;
+  isNewPr?: boolean;
+}
 
 export interface LiveHudTelemetry {
   powerWatts: number;
@@ -67,6 +91,7 @@ interface GoogleRouteStageProps {
   ghosts?: ActiveGhostState;
   kmStats?: Record<number, KmSplitStat>;
   coachBannerText?: string | null;
+  liveSegmentHud?: LiveSegmentHudState | null;
   hudTelemetry?: LiveHudTelemetry;
   hudWorkoutSlot?: React.ReactNode;
   onResolvedRoute?: (snapped: VirtualRoute) => void;
@@ -99,6 +124,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
   ghosts,
   kmStats,
   coachBannerText,
+  liveSegmentHud,
   hudTelemetry,
   hudWorkoutSlot,
   onResolvedRoute,
@@ -1040,6 +1066,273 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                 }}
               >
                 {coachBannerText}
+              </div>
+            )}
+
+            {/* Garmin ClimbPro x Strava Live Segment Gamification Overlay */}
+            {liveSegmentHud && liveSegmentHud.mode === 'upcoming' && (
+              <div
+                className="mono"
+                style={{
+                  position: 'absolute',
+                  top: kinoHud ? (coachBannerText ? 122 : 82) : coachBannerText ? 54 : 12,
+                  left: '50%',
+                  transform: 'translateX(-50%)',
+                  zIndex: 24,
+                  maxWidth: '92%',
+                  padding: '8px 16px',
+                  borderRadius: 12,
+                  background: 'rgba(11, 13, 16, 0.90)',
+                  border: '1px solid rgba(251, 191, 36, 0.65)',
+                  boxShadow: '0 10px 28px rgba(0,0,0,0.5)',
+                  backdropFilter: 'blur(10px)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 10,
+                  flexWrap: 'wrap',
+                  fontSize: 12.5,
+                  pointerEvents: 'none',
+                }}
+              >
+                <span style={{ color: '#fbbf24', fontWeight: 800 }}>
+                  ⛰️ In {liveSegmentHud.distanceToStartM ?? 300} m
+                </span>
+                <span
+                  style={{
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    padding: '2px 7px',
+                    borderRadius: 999,
+                    background: getCategoryColors(liveSegmentHud.segment.category).bg,
+                    color: getCategoryColors(liveSegmentHud.segment.category).fg,
+                    border: `1px solid ${getCategoryColors(liveSegmentHud.segment.category).border}`,
+                  }}
+                >
+                  {liveSegmentHud.segment.category}
+                </span>
+                <strong style={{ color: '#f8fafc' }}>{liveSegmentHud.segment.name}</strong>
+                <span style={{ color: 'var(--text-secondary)' }}>
+                  {liveSegmentHud.segment.lengthKm} km · {liveSegmentHud.segment.elevationGainM} hm · Ø{' '}
+                  {liveSegmentHud.segment.avgGradePct} %
+                </span>
+                {liveSegmentHud.prDurationSec != null && (
+                  <span style={{ color: '#fbbf24', fontWeight: 700 }}>
+                    PR {formatTimeClock(liveSegmentHud.prDurationSec)}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {liveSegmentHud && liveSegmentHud.mode === 'active' && (() => {
+              const seg = liveSegmentHud.segment;
+              const catCol = getCategoryColors(seg.category);
+              const rampSlices = getSegmentRampSlices(activeRoute.points, seg);
+              return (
+                <div
+                  style={{
+                    position: 'absolute',
+                    bottom: 12,
+                    left: 12,
+                    zIndex: 22,
+                    width: kinoHud ? 'min(420px, calc(100% - 24px))' : 'min(360px, calc(100% - 24px))',
+                    padding: '10px 12px',
+                    borderRadius: 12,
+                    background: 'rgba(11, 13, 16, 0.88)',
+                    border: `1px solid ${catCol.border}`,
+                    boxShadow: '0 10px 30px rgba(0,0,0,0.52)',
+                    backdropFilter: 'blur(10px)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 7,
+                    pointerEvents: 'none',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span
+                        className="mono"
+                        style={{
+                          fontSize: 10.5,
+                          fontWeight: 800,
+                          padding: '2px 7px',
+                          borderRadius: 999,
+                          background: catCol.bg,
+                          color: catCol.fg,
+                          border: `1px solid ${catCol.border}`,
+                        }}
+                      >
+                        {seg.category}
+                      </span>
+                      <strong style={{ fontSize: 13, color: '#f8fafc' }}>{seg.name}</strong>
+                      <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-tertiary)' }}>
+                        {liveSegmentHud.segmentIndex}/{liveSegmentHud.totalSegments}
+                      </span>
+                    </div>
+
+                    {liveSegmentHud.prDeltaSec != null && (
+                      <span
+                        className="mono"
+                        style={{
+                          fontSize: 11.5,
+                          fontWeight: 800,
+                          padding: '2px 8px',
+                          borderRadius: 999,
+                          background:
+                            liveSegmentHud.prDeltaSec <= 0
+                              ? 'rgba(34, 197, 94, 0.18)'
+                              : 'rgba(249, 115, 22, 0.18)',
+                          color: liveSegmentHud.prDeltaSec <= 0 ? '#4ade80' : '#fb923c',
+                        }}
+                      >
+                        {liveSegmentHud.prDeltaSec <= 0
+                          ? `${liveSegmentHud.prDeltaSec} s vor PR`
+                          : `+${liveSegmentHud.prDeltaSec} s hinter PR`}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Segment Progress Bar */}
+                  <div>
+                    <div
+                      className="mono"
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        fontSize: 11,
+                        marginBottom: 3,
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      <span>
+                        <strong style={{ color: catCol.fg }}>{liveSegmentHud.progressPct} %</strong> geschafft
+                      </span>
+                      <span>
+                        Noch <strong style={{ color: '#f8fafc' }}>{liveSegmentHud.remainingKm.toFixed(2)} km</strong> ·{' '}
+                        {liveSegmentHud.remainingEleM} hm
+                      </span>
+                    </div>
+                    <div style={{ height: 6, borderRadius: 999, background: 'rgba(255,255,255,0.1)', overflow: 'hidden' }}>
+                      <div
+                        style={{
+                          width: `${liveSegmentHud.progressPct}%`,
+                          height: '100%',
+                          borderRadius: 999,
+                          background: `linear-gradient(90deg, ${catCol.fg} 0%, #4ade80 100%)`,
+                          transition: 'width 0.35s ease',
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Live Segment Metrics */}
+                  <div
+                    className="mono"
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      fontSize: 11.5,
+                      color: 'var(--text-secondary)',
+                    }}
+                  >
+                    <span>
+                      Zeit <strong style={{ color: '#f8fafc' }}>{formatTimeClock(liveSegmentHud.elapsedSec)}</strong>
+                    </span>
+                    <span>
+                      Ø <strong style={{ color: '#38bdf8' }}>{liveSegmentHud.avgPower} W</strong> ({liveSegmentHud.wkg} W/kg)
+                    </span>
+                    {liveSegmentHud.vam > 0 && (
+                      <span>
+                        VAM <strong style={{ color: '#4ade80' }}>{liveSegmentHud.vam}</strong>
+                      </span>
+                    )}
+                  </div>
+
+                  {/* ClimbPro Upcoming Ramp Grade Blocks */}
+                  {rampSlices.length > 0 && (
+                    <div style={{ display: 'flex', gap: 3, alignItems: 'flex-end', marginTop: 2 }}>
+                      {rampSlices.map((sl, idx) => {
+                        const isDone = endlessPos.routeDistKm >= sl.endKm;
+                        const isNow =
+                          endlessPos.routeDistKm >= sl.startKm && endlessPos.routeDistKm < sl.endKm;
+                        const c = getGradeColor(sl.avgGradePct);
+                        return (
+                          <div
+                            key={idx}
+                            className="mono"
+                            style={{
+                              flex: 1,
+                              minWidth: 0,
+                              padding: '3px 2px',
+                              borderRadius: 5,
+                              textAlign: 'center',
+                              fontSize: 9.5,
+                              fontWeight: 700,
+                              background: isDone ? 'rgba(255,255,255,0.06)' : `${c}28`,
+                              border: isNow ? `1.5px solid #ffffff` : `1px solid ${isDone ? 'rgba(255,255,255,0.1)' : `${c}80`}`,
+                              color: isDone ? 'var(--text-tertiary)' : c,
+                              opacity: isDone ? 0.55 : 1,
+                            }}
+                          >
+                            {sl.avgGradePct >= 0 ? `${sl.avgGradePct}%` : `${sl.avgGradePct}%`}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
+            {liveSegmentHud && liveSegmentHud.mode === 'finished' && (
+              <div
+                className="mono"
+                style={{
+                  position: 'absolute',
+                  top: kinoHud ? 84 : 16,
+                  left: '50%',
+                  transform: 'translateX(-50%)',
+                  zIndex: 28,
+                  maxWidth: '92%',
+                  padding: '12px 18px',
+                  borderRadius: 14,
+                  background: 'rgba(11, 13, 16, 0.94)',
+                  border: liveSegmentHud.isNewPr
+                    ? '1.5px solid rgba(251, 191, 36, 0.85)'
+                    : '1.5px solid rgba(74, 222, 128, 0.7)',
+                  boxShadow: '0 14px 36px rgba(0,0,0,0.6)',
+                  backdropFilter: 'blur(12px)',
+                  textAlign: 'center',
+                  pointerEvents: 'none',
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: 13.5,
+                    fontWeight: 800,
+                    color: liveSegmentHud.isNewPr ? '#fbbf24' : '#4ade80',
+                    marginBottom: 4,
+                  }}
+                >
+                  {liveSegmentHud.isNewPr
+                    ? `🏆 NEUER SEGMENT-PR · ${liveSegmentHud.segment.name}!`
+                    : `⛰️ BERGWERTUNG GESCHAFFT · ${liveSegmentHud.segment.name}`}
+                </div>
+                <div style={{ fontSize: 12.5, color: '#f8fafc', fontWeight: 700 }}>
+                  {formatTimeClock(liveSegmentHud.elapsedSec)}
+                  {liveSegmentHud.prDeltaSec != null && (
+                    <span
+                      style={{
+                        marginLeft: 8,
+                        color: liveSegmentHud.prDeltaSec <= 0 ? '#4ade80' : '#fb923c',
+                      }}
+                    >
+                      ({liveSegmentHud.prDeltaSec <= 0 ? liveSegmentHud.prDeltaSec : `+${liveSegmentHud.prDeltaSec}`} s)
+                    </span>
+                  )}{' '}
+                  · {liveSegmentHud.avgPower} W ({liveSegmentHud.wkg} W/kg) · Ø {liveSegmentHud.avgHr} bpm
+                  {liveSegmentHud.vam > 0 ? ` · VAM ${liveSegmentHud.vam}` : ''}
+                </div>
               </div>
             )}
 

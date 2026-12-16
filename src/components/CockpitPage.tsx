@@ -72,7 +72,13 @@ import {
   interpolateSplitsDistanceKm,
 } from '../services/routes/ghostEngine';
 import { getEndlessRoutePosition } from '../services/routes/routeMath';
-import { GoogleRouteStage, type MapVisualMode } from './GoogleRouteStage';
+import { GoogleRouteStage, type LiveSegmentHudState, type MapVisualMode } from './GoogleRouteStage';
+import {
+  getLiveSegmentMatch,
+  getRouteSegments,
+  getSegmentPrAttempt,
+} from '../services/routes/segmentEngine';
+import type { RouteSegment, SegmentAttempt } from '../types/cycling';
 import { WorkoutBars } from './WorkoutBars';
 
 export interface LiveRideSummary {
@@ -129,9 +135,12 @@ interface CockpitPageProps {
   customRoutes: VirtualRoute[];
   routeAttempts: RouteAttempt[];
   routeProgress: Record<string, number>;
+  customSegments: RouteSegment[];
+  segmentAttempts: SegmentAttempt[];
   selectedRouteId: string | null;
   onSelectRouteId: (routeId: string | null) => void;
   onSaveRouteAttempt: (attempt: RouteAttempt) => void;
+  onSaveSegmentAttempt: (attempt: SegmentAttempt) => void;
   onSaveRouteProgress: (routeId: string, km: number) => void;
   onOpenRoutesPage?: () => void;
   trainerLabel: string;
@@ -159,9 +168,12 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   customRoutes,
   routeAttempts,
   routeProgress,
+  customSegments,
+  segmentAttempts,
   selectedRouteId,
   onSelectRouteId,
   onSaveRouteAttempt,
+  onSaveSegmentAttempt,
   onSaveRouteProgress,
   onOpenRoutesPage,
   trainerLabel,
@@ -761,6 +773,252 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     profile.weightKg,
     onSaveRouteAttempt,
     onSaveRouteProgress,
+    triggerCoachMilestone,
+  ]);
+
+  // Automatic & Manual Climb Segments (ClimbPro x Strava Live Segments)
+  const routeSegments = useMemo(
+    () => getRouteSegments(selectedRoute, customSegments),
+    [selectedRoute, customSegments]
+  );
+
+  const segTrackerRef = useRef<{
+    segmentId: string;
+    startSec: number;
+    powerSum: number;
+    hrSum: number;
+    samples: number;
+    announcedUpcomingId: string | null;
+    completedIds: Set<string>;
+  }>({
+    segmentId: '',
+    startSec: 0,
+    powerSum: 0,
+    hrSum: 0,
+    samples: 0,
+    announcedUpcomingId: null,
+    completedIds: new Set<string>(),
+  });
+  const [finishedSegmentBanner, setFinishedSegmentBanner] = useState<LiveSegmentHudState | null>(null);
+  const finishedSegTimerRef = useRef<number | null>(null);
+
+  // Reset segment completion tracker when route changes or ride resets
+  useEffect(() => {
+    if (telemetry.elapsedSec === 0) {
+      segTrackerRef.current = {
+        segmentId: '',
+        startSec: 0,
+        powerSum: 0,
+        hrSum: 0,
+        samples: 0,
+        announcedUpcomingId: null,
+        completedIds: new Set<string>(),
+      };
+      setFinishedSegmentBanner(null);
+    }
+  }, [selectedRoute.id, telemetry.elapsedSec]);
+
+  // Live Climb Segment Detection & Summit PR Recording
+  const liveSegmentHud: LiveSegmentHudState | null = useMemo(() => {
+    if (finishedSegmentBanner) return finishedSegmentBanner;
+    if (routeSegments.length === 0) return null;
+
+    const endless = getEndlessRoutePosition(selectedRoute.points, telemetry.distanceKm);
+    const match = getLiveSegmentMatch(routeSegments, endless.routeDistKm, endless.direction);
+
+    if (match.upcoming) {
+      const seg = match.upcoming.segment;
+      const { pr } = getSegmentPrAttempt(segmentAttempts, seg.id);
+      return {
+        mode: 'upcoming',
+        segment: seg,
+        segmentIndex: match.segmentIndex,
+        totalSegments: match.totalSegments,
+        distanceToStartM: match.upcoming.distanceToStartM,
+        progressPct: 0,
+        remainingKm: seg.lengthKm,
+        remainingEleM: seg.elevationGainM,
+        elapsedSec: 0,
+        avgPower: 0,
+        avgHr: 0,
+        wkg: 0,
+        vam: 0,
+        prDurationSec: pr?.durationSec ?? null,
+        prDeltaSec: null,
+      };
+    }
+
+    if (match.active) {
+      const seg = match.active;
+      const { pr } = getSegmentPrAttempt(segmentAttempts, seg.id);
+      const progressRatio = Math.max(
+        0,
+        Math.min(1, (endless.routeDistKm - seg.startKm) / Math.max(0.1, seg.lengthKm))
+      );
+      const progressPct = Math.round(progressRatio * 100);
+      const remainingKm = Math.max(0, seg.endKm - endless.routeDistKm);
+      const remainingEleM = Math.max(0, Math.round(seg.elevationGainM * (1 - progressRatio)));
+
+      const tr = segTrackerRef.current;
+      const elapsedInSeg =
+        tr.segmentId === seg.id ? Math.max(1, telemetry.elapsedSec - tr.startSec) : 0;
+      const samples = tr.segmentId === seg.id ? Math.max(1, tr.samples) : 1;
+      const avgPower =
+        tr.segmentId === seg.id && tr.samples > 0
+          ? Math.round(tr.powerSum / samples)
+          : Math.round(telemetry.powerWatts);
+      const avgHr =
+        tr.segmentId === seg.id && tr.samples > 0
+          ? Math.round(tr.hrSum / samples)
+          : Math.round(telemetry.heartRateBpm);
+      const wkg = Number((avgPower / Math.max(40, profile.weightKg)).toFixed(2));
+      const gainedEleM = seg.elevationGainM * progressRatio;
+      const vam = elapsedInSeg >= 15 ? Math.round((gainedEleM / elapsedInSeg) * 3600) : 0;
+
+      const prDeltaSec =
+        pr && progressRatio >= 0.05 && elapsedInSeg > 0
+          ? Math.round(elapsedInSeg - pr.durationSec * progressRatio)
+          : null;
+
+      return {
+        mode: 'active',
+        segment: seg,
+        segmentIndex: match.segmentIndex,
+        totalSegments: match.totalSegments,
+        progressPct,
+        remainingKm,
+        remainingEleM,
+        elapsedSec: elapsedInSeg,
+        avgPower,
+        avgHr,
+        wkg,
+        vam,
+        prDurationSec: pr?.durationSec ?? null,
+        prDeltaSec,
+      };
+    }
+
+    return null;
+  }, [
+    finishedSegmentBanner,
+    routeSegments,
+    selectedRoute.points,
+    telemetry.distanceKm,
+    telemetry.elapsedSec,
+    telemetry.powerWatts,
+    telemetry.heartRateBpm,
+    segmentAttempts,
+    profile.weightKg,
+  ]);
+
+  // Accumulate live segment samples & trigger upcoming / summit gamification events
+  useEffect(() => {
+    if (!isRunning || routeSegments.length === 0 || telemetry.elapsedSec <= 0) return;
+
+    const endless = getEndlessRoutePosition(selectedRoute.points, telemetry.distanceKm);
+    const match = getLiveSegmentMatch(routeSegments, endless.routeDistKm, endless.direction);
+    const tr = segTrackerRef.current;
+
+    // 1. Announce upcoming climb 300 m before start
+    if (match.upcoming && tr.announcedUpcomingId !== match.upcoming.segment.id) {
+      tr.announcedUpcomingId = match.upcoming.segment.id;
+      const seg = match.upcoming.segment;
+      const { pr } = getSegmentPrAttempt(segmentAttempts, seg.id);
+      triggerCoachMilestone(
+        `In ${match.upcoming.distanceToStartM} m beginnt ${seg.name} (${seg.category} · ${seg.lengthKm} km · Ø ${seg.avgGradePct} %)${
+          pr ? ` · PR ${formatTimeClock(pr.durationSec)}` : ''
+        }.`
+      );
+    }
+
+    // 2. Enter or accumulate active segment
+    if (match.active) {
+      const seg = match.active;
+      if (tr.segmentId !== seg.id && !tr.completedIds.has(seg.id)) {
+        tr.segmentId = seg.id;
+        tr.startSec = telemetry.elapsedSec;
+        tr.powerSum = telemetry.powerWatts;
+        tr.hrSum = telemetry.heartRateBpm;
+        tr.samples = 1;
+      } else if (tr.segmentId === seg.id) {
+        tr.powerSum += telemetry.powerWatts;
+        tr.hrSum += telemetry.heartRateBpm;
+        tr.samples += 1;
+      }
+
+      // Check summit crossing
+      if (
+        tr.segmentId === seg.id &&
+        !tr.completedIds.has(seg.id) &&
+        endless.routeDistKm >= seg.endKm - 0.03 &&
+        telemetry.elapsedSec - tr.startSec >= 20
+      ) {
+        tr.completedIds.add(seg.id);
+        const durationSec = Math.max(20, telemetry.elapsedSec - tr.startSec);
+        const avgPower = Math.round(tr.powerSum / Math.max(1, tr.samples));
+        const avgHr = Math.round(tr.hrSum / Math.max(1, tr.samples));
+        const wkg = Number((avgPower / Math.max(40, profile.weightKg)).toFixed(2));
+        const vam = Math.round((seg.elevationGainM / durationSec) * 3600);
+        const { pr } = getSegmentPrAttempt(segmentAttempts, seg.id);
+        const isNewPr = !pr || durationSec < pr.durationSec;
+        const prDeltaSec = pr ? durationSec - pr.durationSec : null;
+
+        const attempt: SegmentAttempt = {
+          id: `segatt-${Date.now()}`,
+          segmentId: seg.id,
+          routeId: selectedRoute.id,
+          segmentName: seg.name,
+          date: new Date().toLocaleDateString('de-CH'),
+          isoDate: new Date().toISOString().slice(0, 10),
+          durationSec,
+          avgPower,
+          wkg,
+          avgHr,
+          weightKg: profile.weightKg,
+          vam,
+        };
+        onSaveSegmentAttempt(attempt);
+
+        setFinishedSegmentBanner({
+          mode: 'finished',
+          segment: seg,
+          segmentIndex: match.segmentIndex,
+          totalSegments: match.totalSegments,
+          progressPct: 100,
+          remainingKm: 0,
+          remainingEleM: 0,
+          elapsedSec: durationSec,
+          avgPower,
+          avgHr,
+          wkg,
+          vam,
+          prDurationSec: pr?.durationSec ?? null,
+          prDeltaSec,
+          isNewPr,
+        });
+        if (finishedSegTimerRef.current) window.clearTimeout(finishedSegTimerRef.current);
+        finishedSegTimerRef.current = window.setTimeout(() => setFinishedSegmentBanner(null), 10000);
+
+        triggerCoachMilestone(
+          isNewPr
+            ? `🏆 Neuer PR auf ${seg.name} in ${formatTimeClock(durationSec)}! (${avgPower} W · ${wkg} W/kg · VAM ${vam})`
+            : `Bergwertung ${seg.name} geschafft in ${formatTimeClock(durationSec)}! (${avgPower} W · ${wkg} W/kg)`
+        );
+        tr.segmentId = '';
+      }
+    }
+  }, [
+    isRunning,
+    routeSegments,
+    selectedRoute.id,
+    selectedRoute.points,
+    telemetry.distanceKm,
+    telemetry.elapsedSec,
+    telemetry.powerWatts,
+    telemetry.heartRateBpm,
+    segmentAttempts,
+    profile.weightKg,
+    onSaveSegmentAttempt,
     triggerCoachMilestone,
   ]);
 
@@ -1784,6 +2042,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         ghosts={liveGhosts}
         kmStats={kmStats}
         coachBannerText={coachBannerText}
+        liveSegmentHud={liveSegmentHud}
         onResolvedRoute={(snapped) =>
           setSnappedRouteMap((prev) => ({ ...prev, [snapped.id]: snapped }))
         }

@@ -175,6 +175,37 @@ export interface RouteSplit {
   sec: number;
 }
 
+export type ClimbCategory = 'HC' | 'Kat. 1' | 'Kat. 2' | 'Kat. 3' | 'Kat. 4' | 'Sprint';
+
+export interface RouteSegment {
+  id: string;
+  routeId: string;
+  name: string;
+  startKm: number;
+  endKm: number;
+  lengthKm: number;
+  elevationGainM: number;
+  avgGradePct: number;
+  maxGradePct: number;
+  category: ClimbCategory;
+  source: 'auto' | 'manual';
+}
+
+export interface SegmentAttempt {
+  id: string;
+  segmentId: string;
+  routeId: string;
+  segmentName: string;
+  date: string; // DD.MM.YYYY
+  isoDate: string; // YYYY-MM-DD
+  durationSec: number;
+  avgPower: number;
+  wkg: number;
+  avgHr: number;
+  weightKg: number;
+  vam: number;
+}
+
 export interface RouteAttempt {
   id: string;
   routeId: string;

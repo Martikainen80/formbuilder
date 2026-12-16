@@ -13,8 +13,10 @@ import type {
   RideActivity,
   RiderProfile,
   RouteAttempt,
+  RouteSegment,
   SeasonEvent,
   SeasonPlan,
+  SegmentAttempt,
   VirtualRoute,
   WeeklyAvailability,
   WeeklyFocusGoal,
@@ -31,6 +33,8 @@ export interface CloudUserState {
   customRoutes?: VirtualRoute[];
   routeAttempts?: RouteAttempt[];
   routeProgress?: Record<string, number>;
+  customSegments?: RouteSegment[];
+  segmentAttempts?: SegmentAttempt[];
   activities: RideActivity[];
   coachMessages: CoachMessage[];
   coachMemory?: CoachMemoryNote[];

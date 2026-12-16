@@ -5,7 +5,10 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Flag,
   MapPin,
+  Maximize2,
+  Minimize2,
   Mountain,
   Play,
   Plus,
@@ -28,16 +31,32 @@ import {
 } from '../services/maps/googleMapsLoader';
 import { formatTimeClock, getPrAndLastAttempts } from '../services/routes/ghostEngine';
 import { isLoopRoute } from '../services/routes/routeMath';
-import type { RouteAttempt, RoutePoint, VirtualRoute } from '../types/cycling';
+import {
+  buildManualSegment,
+  getCategoryColors,
+  getRouteSegments,
+  getSegmentPrAttempt,
+} from '../services/routes/segmentEngine';
+import type {
+  RouteAttempt,
+  RoutePoint,
+  RouteSegment,
+  SegmentAttempt,
+  VirtualRoute,
+} from '../types/cycling';
 
 interface RoutesPageProps {
   googleMapsApiKey: string;
   customRoutes: VirtualRoute[];
   routeAttempts: RouteAttempt[];
   routeProgress: Record<string, number>;
+  customSegments: RouteSegment[];
+  segmentAttempts: SegmentAttempt[];
   selectedRouteId: string | null;
   onAddCustomRoute: (route: VirtualRoute) => void;
   onDeleteCustomRoute: (routeId: string) => void;
+  onAddCustomSegment: (segment: RouteSegment) => void;
+  onDeleteCustomSegment: (segmentId: string) => void;
   onRideRoute: (routeId: string) => void;
 }
 
@@ -343,13 +362,22 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
   customRoutes,
   routeAttempts,
   routeProgress,
+  customSegments,
+  segmentAttempts,
   selectedRouteId,
   onAddCustomRoute,
   onDeleteCustomRoute,
+  onAddCustomSegment,
+  onDeleteCustomSegment,
   onRideRoute,
 }) => {
   const [plannerOpen, setPlannerOpen] = useState(false);
+  const [plannerFullscreen, setPlannerFullscreen] = useState(false);
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
+  const [expandedSegmentsId, setExpandedSegmentsId] = useState<string | null>(null);
+  const [segName, setSegName] = useState('');
+  const [segStartKm, setSegStartKm] = useState('0');
+  const [segEndKm, setSegEndKm] = useState('2');
   const [mapsReady, setMapsReady] = useState(false);
   const [mapsError, setMapsError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -900,6 +928,7 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
     setHoverElevPoint(null);
     setRouteName('');
     setPlannerOpen(false);
+    setPlannerFullscreen(false);
     setStatusMessage(
       `Strecke "${saved.name}" (${saved.distanceKm} km · ${saved.elevationGainM} hm) in der Cloud gespeichert!`
     );
@@ -1083,6 +1112,205 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
               )}
             </div>
           )}
+
+          {/* Auto-detected & Manual Climb Segments (ClimbPro / Strava style) */}
+          {(() => {
+            const segments = getRouteSegments(route, customSegments);
+            const segsOpen = expandedSegmentsId === route.id;
+            return (
+              <div style={{ marginTop: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  style={{ padding: '4px 6px', fontSize: 11.5 }}
+                  onClick={() => {
+                    if (segsOpen) {
+                      setExpandedSegmentsId(null);
+                    } else {
+                      setExpandedSegmentsId(route.id);
+                      setSegName('');
+                      setSegStartKm('0');
+                      setSegEndKm(String(Math.min(route.distanceKm, 3)));
+                    }
+                  }}
+                >
+                  {segsOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                  <Flag size={12} color="#fb923c" />
+                  Segmente ({segments.length} {segments.length === 1 ? 'Anstieg' : 'Anstiege'})
+                </button>
+
+                {!segsOpen && segments.length > 0 && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
+                    {segments.slice(0, 3).map((seg) => {
+                      const col = getCategoryColors(seg.category);
+                      return (
+                        <span
+                          key={seg.id}
+                          className="mono"
+                          style={{
+                            fontSize: 10.5,
+                            padding: '2px 7px',
+                            borderRadius: 999,
+                            background: col.bg,
+                            color: col.fg,
+                            border: `1px solid ${col.border}`,
+                          }}
+                        >
+                          {seg.category} · {seg.lengthKm} km ({seg.avgGradePct}%)
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {segsOpen && (
+                  <div
+                    style={{
+                      marginTop: 6,
+                      padding: 8,
+                      borderRadius: 8,
+                      background: 'rgba(255,255,255,0.03)',
+                      border: '1px solid var(--border-subtle)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                    }}
+                  >
+                    {segments.length === 0 ? (
+                      <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
+                        Kein automatischer Anstieg (&ge; 500 m, &ge; 3 %) erkannt. Du kannst unten ein eigenes Segment anlegen.
+                      </div>
+                    ) : (
+                      segments.map((seg) => {
+                        const col = getCategoryColors(seg.category);
+                        const { pr: segPr } = getSegmentPrAttempt(segmentAttempts, seg.id);
+                        return (
+                          <div
+                            key={seg.id}
+                            className="mono"
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              gap: 6,
+                              flexWrap: 'wrap',
+                              padding: '5px 7px',
+                              borderRadius: 6,
+                              background: 'rgba(11, 13, 16, 0.55)',
+                              fontSize: 11,
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                              <span
+                                style={{
+                                  fontSize: 10,
+                                  fontWeight: 700,
+                                  padding: '1px 6px',
+                                  borderRadius: 999,
+                                  background: col.bg,
+                                  color: col.fg,
+                                  border: `1px solid ${col.border}`,
+                                }}
+                              >
+                                {seg.category}
+                              </span>
+                              <strong style={{ color: 'var(--text-primary)' }}>{seg.name}</strong>
+                              <span style={{ color: 'var(--text-tertiary)' }}>
+                                km {seg.startKm}–{seg.endKm} · {seg.elevationGainM} hm · Ø {seg.avgGradePct}%
+                              </span>
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                              {segPr && (
+                                <span style={{ color: '#fbbf24', fontWeight: 700 }}>
+                                  ★ {formatTimeClock(segPr.durationSec)} ({segPr.avgPower} W)
+                                </span>
+                              )}
+                              {seg.source === 'manual' && (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-sm"
+                                  style={{ padding: 2 }}
+                                  title="Eigenes Segment löschen"
+                                  onClick={() => onDeleteCustomSegment(seg.id)}
+                                >
+                                  <Trash2 size={12} color="#ef4444" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+
+                    {/* Inline Manual Segment Creator */}
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const s = parseFloat(segStartKm);
+                        const end = parseFloat(segEndKm);
+                        if (Number.isNaN(s) || Number.isNaN(end) || Math.abs(end - s) < 0.2) return;
+                        const created = buildManualSegment(route, segName, s, end);
+                        if (created) {
+                          onAddCustomSegment(created);
+                          setSegName('');
+                          setStatusMessage(
+                            `Segment "${created.name}" (${created.category} · ${created.lengthKm} km · Ø ${created.avgGradePct} %) gespeichert!`
+                          );
+                        }
+                      }}
+                      style={{
+                        display: 'flex',
+                        gap: 6,
+                        flexWrap: 'wrap',
+                        alignItems: 'center',
+                        paddingTop: 6,
+                        borderTop: '1px solid var(--border-subtle)',
+                      }}
+                    >
+                      <input
+                        type="text"
+                        className="text-input"
+                        style={{ flex: '1 1 110px', padding: '4px 8px', fontSize: 11.5 }}
+                        placeholder="Name (z. B. Albis Süd)"
+                        value={segName}
+                        onChange={(e) => setSegName(e.target.value)}
+                      />
+                      <input
+                        type="number"
+                        step="0.1"
+                        min="0"
+                        max={route.distanceKm}
+                        className="text-input mono"
+                        style={{ width: 64, padding: '4px 6px', fontSize: 11.5 }}
+                        placeholder="Start"
+                        title="Start-Kilometer"
+                        value={segStartKm}
+                        onChange={(e) => setSegStartKm(e.target.value)}
+                      />
+                      <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>–</span>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min="0.2"
+                        max={route.distanceKm}
+                        className="text-input mono"
+                        style={{ width: 64, padding: '4px 6px', fontSize: 11.5 }}
+                        placeholder="Ziel"
+                        title="Ziel-Kilometer"
+                        value={segEndKm}
+                        onChange={(e) => setSegEndKm(e.target.value)}
+                      />
+                      <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>km</span>
+                      <button type="submit" className="btn btn-accent btn-sm" style={{ padding: '4px 8px', fontSize: 11 }}>
+                        <Plus size={12} />
+                        Segment
+                      </button>
+                    </form>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
 
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginTop: 4 }}>
@@ -1142,16 +1370,35 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
 
       {/* Interactive Pro Rennvelo Google Maps Route Planner */}
       {plannerOpen && (
-        <section className="surface-card" style={{ padding: 0, overflow: 'hidden' }}>
+        <section
+          className="surface-card"
+          style={
+            plannerFullscreen
+              ? {
+                  position: 'fixed',
+                  inset: 0,
+                  zIndex: 1100,
+                  borderRadius: 0,
+                  padding: 0,
+                  overflow: 'hidden',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  background: '#0b0d10',
+                  border: 'none',
+                }
+              : { padding: 0, overflow: 'hidden' }
+          }
+        >
           {/* Top Pro Toolbar */}
           <div
             style={{
-              padding: '14px 16px',
-              background: 'rgba(56, 189, 248, 0.06)',
+              padding: plannerFullscreen ? '10px 16px' : '14px 16px',
+              background: 'rgba(15, 23, 34, 0.96)',
               borderBottom: '1px solid var(--border-subtle)',
               display: 'flex',
               flexDirection: 'column',
-              gap: 10,
+              gap: 8,
+              flexShrink: 0,
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
@@ -1189,8 +1436,8 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
                 </div>
               </div>
 
-              {/* Map Style Switcher */}
-              <div style={{ display: 'inline-flex', gap: 4 }}>
+              {/* Map Style Switcher + Fullscreen Toggle */}
+              <div style={{ display: 'inline-flex', gap: 4, alignItems: 'center', flexWrap: 'wrap' }}>
                 {(
                   [
                     { id: 'terrain', label: 'Topografie' },
@@ -1208,6 +1455,16 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
                     {s.label}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  className={`btn btn-sm ${plannerFullscreen ? 'btn-accent' : 'btn-secondary'}`}
+                  style={{ fontSize: 11.5, padding: '4px 10px', marginLeft: 4 }}
+                  onClick={() => setPlannerFullscreen((f) => !f)}
+                  title={plannerFullscreen ? 'Vollbild verlassen' : 'Planer im Vollbild öffnen'}
+                >
+                  {plannerFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                  {plannerFullscreen ? 'Normal' : 'Vollbild'}
+                </button>
               </div>
             </div>
 
@@ -1331,8 +1588,21 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
           ) : mapsError ? (
             <div style={{ padding: 24, textAlign: 'center', color: '#fca5a5', fontSize: 13 }}>{mapsError}</div>
           ) : (
-            <div style={{ position: 'relative' }}>
-              <div ref={mapContainerRef} style={{ width: '100%', height: 480, background: '#0b0d10' }} />
+            <div
+              style={{
+                position: 'relative',
+                flex: plannerFullscreen ? '1 1 0%' : undefined,
+                minHeight: plannerFullscreen ? 0 : undefined,
+              }}
+            >
+              <div
+                ref={mapContainerRef}
+                style={{
+                  width: '100%',
+                  height: plannerFullscreen ? '100%' : 'clamp(560px, 66vh, 780px)',
+                  background: '#0b0d10',
+                }}
+              />
 
               {/* Floating Live Calculation Badge */}
               {building && (
