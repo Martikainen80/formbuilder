@@ -58,10 +58,19 @@ import type {
   LiveTelemetry,
   RideActivity,
   RiderProfile,
+  RouteAttempt,
+  RouteSplit,
   StructuredWorkout,
   TrainerControlMode,
   VirtualRoute,
 } from '../types/cycling';
+import {
+  buildPacerSplits,
+  computeGhostDelta,
+  formatTimeClock,
+  getPrAndLastAttempts,
+  interpolateSplitsDistanceKm,
+} from '../services/routes/ghostEngine';
 import { getEndlessRoutePosition } from '../services/routes/routeMath';
 import { GoogleRouteStage, type MapVisualMode } from './GoogleRouteStage';
 import { WorkoutBars } from './WorkoutBars';
@@ -118,8 +127,12 @@ interface CockpitPageProps {
   todayKey?: string;
   googleMapsApiKey: string;
   customRoutes: VirtualRoute[];
+  routeAttempts: RouteAttempt[];
+  routeProgress: Record<string, number>;
   selectedRouteId: string | null;
   onSelectRouteId: (routeId: string | null) => void;
+  onSaveRouteAttempt: (attempt: RouteAttempt) => void;
+  onSaveRouteProgress: (routeId: string, km: number) => void;
   onOpenRoutesPage?: () => void;
   trainerLabel: string;
   trainerConnected: boolean;
@@ -144,8 +157,12 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   todayKey,
   googleMapsApiKey,
   customRoutes,
+  routeAttempts,
+  routeProgress,
   selectedRouteId,
   onSelectRouteId,
+  onSaveRouteAttempt,
+  onSaveRouteProgress,
   onOpenRoutesPage,
   trainerLabel,
   trainerConnected,
@@ -158,6 +175,9 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   const btSupport = useMemo(() => getBluetoothSupport(), []);
   const [mode, setMode] = useState<TrainerControlMode>('erg');
   const [mapViewMode, setMapViewMode] = useState<MapVisualMode>('satellite');
+  const [pacerWkg, setPacerWkg] = useState<number | null>(null);
+  const [coachBannerText, setCoachBannerText] = useState<string | null>(null);
+  const [snappedRouteMap, setSnappedRouteMap] = useState<Record<string, VirtualRoute>>({});
   const routes = useMemo(() => [...customRoutes, ...VIRTUAL_ROUTES], [customRoutes]);
 
   const autoRouteId = useMemo(() => {
@@ -170,10 +190,31 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     return 'route-gotthard';
   }, [activeWorkout.category]);
 
-  const selectedRoute = useMemo(() => {
+  const baseSelectedRoute = useMemo(() => {
     const targetId = selectedRouteId ?? autoRouteId;
     return routes.find((r) => r.id === targetId) ?? routes[0];
   }, [routes, selectedRouteId, autoRouteId]);
+
+  const selectedRoute = snappedRouteMap[baseSelectedRoute.id] ?? baseSelectedRoute;
+
+  const { pr: routePrAttempt, last: routeLastAttempt } = useMemo(
+    () => getPrAndLastAttempts(routeAttempts, selectedRoute.id),
+    [routeAttempts, selectedRoute.id]
+  );
+
+  const pacerData = useMemo(
+    () =>
+      pacerWkg
+        ? buildPacerSplits(selectedRoute, pacerWkg, profile.weightKg, profile.heightCm)
+        : null,
+    [pacerWkg, selectedRoute, profile.weightKg, profile.heightCm]
+  );
+
+  const savedEtappeKm = routeProgress[selectedRoute.id] ?? 0;
+  const routeSplitsRef = useRef<RouteSplit[]>([{ distKm: 0, sec: 0 }]);
+  const completedAttemptRef = useRef(false);
+  const resumedFromKmRef = useRef(0);
+  const announcedMilestonesRef = useRef<Set<string>>(new Set());
 
   const [focusMode, setFocusMode] = useState(false);
   const [audioCoachEnabled, setAudioCoachEnabled] = useState(true);
@@ -580,6 +621,155 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     }
   }, [telemetry.elapsedSec, telemetry.powerWatts, isRunning, autoPauseEnabled, trainerConnected, isSimulator]);
 
+  // Show a Coach text toast (always visible!) and speak aloud ONLY when audioCoachEnabled is true
+  const triggerCoachMilestone = useCallback(
+    (text: string) => {
+      setCoachBannerText(text);
+      if (audioCoachEnabled) {
+        speakCoachText(text);
+      }
+      window.setTimeout(() => {
+        setCoachBannerText((prev) => (prev === text ? null : prev));
+      }, 9000);
+    },
+    [audioCoachEnabled]
+  );
+
+  // Record 0.5 km splits, fire mountain/PR Coach milestones, and auto-save Pass/Lap Best Time
+  useEffect(() => {
+    if (!isRunning || telemetry.elapsedSec <= 0) return;
+
+    const totalLen = selectedRoute.distanceKm;
+    const dist = telemetry.distanceKm;
+
+    // 1. Record split every 0.5 km for accurate Ghost replay
+    const lastSplit = routeSplitsRef.current[routeSplitsRef.current.length - 1];
+    if (dist <= totalLen + 0.1 && dist - (lastSplit?.distKm ?? 0) >= 0.5) {
+      routeSplitsRef.current.push({
+        distKm: Number(Math.min(totalLen, dist).toFixed(2)),
+        sec: telemetry.elapsedSec,
+      });
+    }
+
+    // 2. Mountain / Summit countdown Coach milestones (5 km, 3 km, 1 km remaining)
+    const remainingKm = totalLen - dist;
+    if (remainingKm > 0) {
+      for (const mk of [5, 3, 1]) {
+        const key = `${selectedRoute.id}-rem-${mk}`;
+        if (totalLen > mk + 0.5 && remainingKm <= mk && !announcedMilestonesRef.current.has(key)) {
+          announcedMilestonesRef.current.add(key);
+          let prNote = '';
+          if (routePrAttempt && resumedFromKmRef.current === 0) {
+            const prDist = interpolateSplitsDistanceKm(
+              routePrAttempt.splits,
+              routePrAttempt.distanceKm,
+              routePrAttempt.durationSec,
+              telemetry.elapsedSec
+            );
+            const delta = computeGhostDelta(dist, prDist, telemetry.speedKmh);
+            prNote = delta.ahead
+              ? ` — du liegst ${Math.abs(delta.secDiff)} Sekunden vor deiner Bestzeit!`
+              : ` — noch ${Math.abs(delta.secDiff)} Sekunden bis zur Bestzeit, bleib dran!`;
+          }
+          triggerCoachMilestone(
+            `Noch ${mk} Kilometer bis zum Ziel auf ${selectedRoute.name}${prNote}`
+          );
+        }
+      }
+    }
+
+    // 3. Summit / Lap completion -> automatically save Pass/Lap RouteAttempt with Watt, Puls, Gewicht & VAM!
+    if (dist >= totalLen && !completedAttemptRef.current && resumedFromKmRef.current === 0 && telemetry.elapsedSec >= 60) {
+      completedAttemptRef.current = true;
+      const count = Math.max(1, sampleCountRef.current);
+      const avgPower = Math.round(powerSumRef.current / count);
+      const avgHr = Math.round(hrSumRef.current / count);
+      const wkg = Number((avgPower / Math.max(40, profile.weightKg)).toFixed(2));
+      const vam = Math.round((selectedRoute.elevationGainM / Math.max(1, telemetry.elapsedSec)) * 3600);
+      const finalSplits: RouteSplit[] = [
+        ...routeSplitsRef.current,
+        { distKm: totalLen, sec: telemetry.elapsedSec },
+      ];
+
+      const attempt: RouteAttempt = {
+        id: `att-${Date.now()}`,
+        routeId: selectedRoute.id,
+        routeName: selectedRoute.name,
+        date: new Date().toLocaleDateString('de-CH'),
+        isoDate: new Date().toISOString().slice(0, 10),
+        durationSec: telemetry.elapsedSec,
+        distanceKm: totalLen,
+        elevationGainM: selectedRoute.elevationGainM,
+        avgPower,
+        wkg,
+        avgHr,
+        weightKg: profile.weightKg,
+        vam,
+        splits: finalSplits,
+      };
+      onSaveRouteAttempt(attempt);
+      onSaveRouteProgress(selectedRoute.id, 0);
+
+      const isNewPr = !routePrAttempt || telemetry.elapsedSec < routePrAttempt.durationSec;
+      const clockStr = formatTimeClock(telemetry.elapsedSec);
+      triggerCoachMilestone(
+        isNewPr
+          ? `🏆 Ziel erreicht auf ${selectedRoute.name} in ${clockStr} — neuer persönlicher Rekord! (${avgPower} W · ${wkg} W/kg · VAM ${vam})`
+          : `Ziel erreicht auf ${selectedRoute.name} in ${clockStr}! (${avgPower} W · ${wkg} W/kg · Ø ${avgHr} bpm)`
+      );
+    }
+  }, [
+    isRunning,
+    telemetry.elapsedSec,
+    telemetry.distanceKm,
+    telemetry.speedKmh,
+    selectedRoute,
+    routePrAttempt,
+    profile.weightKg,
+    onSaveRouteAttempt,
+    onSaveRouteProgress,
+    triggerCoachMilestone,
+  ]);
+
+  // Live Ghost positions (PR, Last Ride, Ziel-Pacer) for Google Maps & ClimbPro
+  const liveGhosts = useMemo(() => {
+    if (resumedFromKmRef.current > 0) {
+      return undefined;
+    }
+    const prDistKm = routePrAttempt
+      ? interpolateSplitsDistanceKm(
+          routePrAttempt.splits,
+          routePrAttempt.distanceKm,
+          routePrAttempt.durationSec,
+          telemetry.elapsedSec
+        )
+      : null;
+    const lastDistKm = routeLastAttempt
+      ? interpolateSplitsDistanceKm(
+          routeLastAttempt.splits,
+          routeLastAttempt.distanceKm,
+          routeLastAttempt.durationSec,
+          telemetry.elapsedSec
+        )
+      : null;
+    const pacerDistKm = pacerData
+      ? interpolateSplitsDistanceKm(
+          pacerData.splits,
+          selectedRoute.distanceKm,
+          pacerData.totalSec,
+          telemetry.elapsedSec
+        )
+      : null;
+
+    if (prDistKm == null && lastDistKm == null && pacerDistKm == null) return undefined;
+    return {
+      prDistKm,
+      lastDistKm,
+      pacerDistKm,
+      pacerWkg,
+    };
+  }, [routePrAttempt, routeLastAttempt, pacerData, pacerWkg, selectedRoute.distanceKm, telemetry.elapsedSec]);
+
   const handleRestoreRide = () => {
     if (!recoverableRide) return;
     setMode(recoverableRide.mode);
@@ -884,6 +1074,11 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       mode === 'sim' ? selectedRoute.points : undefined
     );
     onSaveActivity(activity);
+    if (telemetry.distanceKm > 0.5 && telemetry.distanceKm < selectedRoute.distanceKm - 0.3) {
+      onSaveRouteProgress(selectedRoute.id, telemetry.distanceKm);
+    } else if (telemetry.distanceKm >= selectedRoute.distanceKm - 0.3) {
+      onSaveRouteProgress(selectedRoute.id, 0);
+    }
     setLastSavedRide({
       activity,
       tcx,
@@ -1091,6 +1286,22 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
               ))}
             </select>
 
+            <select
+              aria-label="Ziel-Pacer-Bot wählen"
+              className="text-input"
+              style={{ width: 'auto', padding: '7px 10px', fontSize: 12.5 }}
+              value={pacerWkg ?? ''}
+              onChange={(e) => setPacerWkg(e.target.value ? Number(e.target.value) : null)}
+              title="Optionaler Ziel-Pacer-Ghost mit konstantem W/kg-Tempo"
+            >
+              <option value="">Pacer: Aus</option>
+              <option value="2.5">Pacer: 2.5 W/kg</option>
+              <option value="3.0">Pacer: 3.0 W/kg</option>
+              <option value="3.5">Pacer: 3.5 W/kg</option>
+              <option value="4.0">Pacer: 4.0 W/kg</option>
+              <option value="4.5">Pacer: 4.5 W/kg</option>
+            </select>
+
             {onOpenRoutesPage && (
               <button
                 type="button"
@@ -1107,6 +1318,42 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       )}
 
       {statusMessage && <div className="notice-banner">{statusMessage}</div>}
+
+      {/* Multi-Day Etappen-Tour Resume Banner */}
+      {!focusMode && savedEtappeKm > 0.5 && telemetry.elapsedSec === 0 && (
+        <div
+          className="notice-banner"
+          style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, fontSize: 12.5 }}
+        >
+          <span>
+            <strong>Etappen-Fortschritt auf {selectedRoute.name}:</strong> Du hast beim letzten Mal bei{' '}
+            <span className="mono">{savedEtappeKm.toFixed(1)} km</span> (von {selectedRoute.distanceKm} km) pausiert.
+          </span>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              className="btn btn-accent btn-sm"
+              onClick={() => {
+                resumedFromKmRef.current = savedEtappeKm;
+                setTelemetry((p) => ({ ...p, distanceKm: savedEtappeKm }));
+                setStatusMessage(`Etappe ab km ${savedEtappeKm.toFixed(1)} geladen — drücke Start zum Weiterfahren!`);
+              }}
+            >
+              Ab km {savedEtappeKm.toFixed(1)} weiterfahren
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                resumedFromKmRef.current = 0;
+                onSaveRouteProgress(selectedRoute.id, 0);
+              }}
+            >
+              Neu bei 0 km
+            </button>
+          </div>
+        </div>
+      )}
 
       {!focusMode && isTodayRestDay && mode === 'erg' && telemetry.elapsedSec === 0 && activeWorkout.id !== 'wo-free-ride-z2' && (
         <div
@@ -1429,6 +1676,40 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         viewMode={mapViewMode}
         onChangeViewMode={setMapViewMode}
         compact={mode === 'erg'}
+        ghosts={liveGhosts}
+        coachBannerText={coachBannerText}
+        onResolvedRoute={(snapped) =>
+          setSnappedRouteMap((prev) => ({ ...prev, [snapped.id]: snapped }))
+        }
+        hudTelemetry={{
+          powerWatts: telemetry.powerWatts,
+          targetWatts,
+          heartRateBpm: telemetry.heartRateBpm,
+          cadenceRpm: telemetry.cadenceRpm,
+          speedKmh: telemetry.speedKmh,
+          elapsedSec: telemetry.elapsedSec,
+          isRunning,
+          audioEnabled: audioCoachEnabled,
+          onTogglePlay: () => {
+            autoPausedRef.current = false;
+            zeroPowerSecRef.current = 0;
+            setIsRunning((r) => !r);
+          },
+          onToggleAudio: () => {
+            if (audioCoachEnabled) stopCoachSpeech();
+            setAudioCoachEnabled((v) => !v);
+          },
+        }}
+        hudWorkoutSlot={
+          mode === 'erg' ? (
+            <WorkoutBars
+              intervals={activeWorkout.intervals}
+              height={48}
+              elapsedSec={telemetry.elapsedSec}
+              activeIntervalIndex={currentIntervalIndex}
+            />
+          ) : undefined
+        }
       />
 
       {/* ERG Workout Interval Bars (right below Google Maps/Street View) */}

@@ -496,3 +496,92 @@ export async function buildGoogleCyclingRoute(
     points: smoothedPoints,
   };
 }
+
+const SNAPPED_CACHE_KEY = 'fb_snapped_classics_v1';
+
+/**
+ * Snaps a coarse classic Swiss pass (e.g. Gotthard, Susten, Furka, Zürichsee) onto the exact
+ * real road geometry via Google Routes API once and caches it locally so every hairpin matches.
+ */
+export async function snapClassicRouteToRoads(
+  route: VirtualRoute,
+  apiKey: string
+): Promise<VirtualRoute> {
+  if (!apiKey || route.points.length >= 25) return route;
+
+  try {
+    const raw = localStorage.getItem(SNAPPED_CACHE_KEY);
+    const cache = raw ? (JSON.parse(raw) as Record<string, VirtualRoute>) : {};
+    if (cache[route.id]?.points?.length >= 20) {
+      return cache[route.id];
+    }
+
+    await loadGoogleMapsApi(apiKey);
+    const waypoints: MapWaypoint[] = route.points.map((p) => ({ lat: p.lat, lng: p.lng }));
+    const snapped = await buildGoogleCyclingRoute(waypoints, route.name, apiKey);
+    const merged: VirtualRoute = {
+      ...snapped,
+      id: route.id,
+      name: route.name,
+      region: route.region,
+      difficulty: route.difficulty,
+    };
+
+    cache[route.id] = merged;
+    localStorage.setItem(SNAPPED_CACHE_KEY, JSON.stringify(cache));
+    return merged;
+  } catch {
+    return route;
+  }
+}
+
+export interface LiveLocationWeather {
+  tempC: number;
+  label: string;
+  icon: string;
+}
+
+const weatherCache = new Map<string, { ts: number; data: LiveLocationWeather }>();
+
+function decodeWmoWeather(code: number): { label: string; icon: string } {
+  if (code === 0) return { label: 'Sonnig', icon: '☀️' };
+  if (code <= 3) return { label: 'Leicht bewölkt', icon: '⛅' };
+  if (code === 45 || code === 48) return { label: 'Nebel', icon: '🌫️' };
+  if (code >= 51 && code <= 67) return { label: 'Regen', icon: '🌧️' };
+  if (code >= 71 && code <= 77) return { label: 'Schnee', icon: '❄️' };
+  if (code >= 80 && code <= 82) return { label: 'Schauer', icon: '🌦️' };
+  if (code >= 95) return { label: 'Gewitter', icon: '⛈️' };
+  return { label: 'Bewölkt', icon: '☁️' };
+}
+
+/**
+ * Purely informational live weather at the pass/route location (Open-Meteo, free, no API key).
+ * Intentionally does NOT affect cycling physics or resistance.
+ */
+export async function fetchLiveLocationWeather(
+  lat: number,
+  lng: number
+): Promise<LiveLocationWeather | null> {
+  const key = `${lat.toFixed(2)},${lng.toFixed(2)}`;
+  const cached = weatherCache.get(key);
+  if (cached && Date.now() - cached.ts < 20 * 60 * 1000) {
+    return cached.data;
+  }
+  try {
+    const res = await fetch(
+      `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lng.toFixed(4)}&current=temperature_2m,weather_code`
+    );
+    if (!res.ok) return null;
+    const json = await res.json();
+    const tempC = Math.round(Number(json?.current?.temperature_2m));
+    const code = Number(json?.current?.weather_code ?? 1);
+    if (Number.isNaN(tempC)) return null;
+    const decoded = decodeWmoWeather(code);
+    const data: LiveLocationWeather = { tempC, label: decoded.label, icon: decoded.icon };
+    weatherCache.set(key, { ts: Date.now(), data });
+    return data;
+  } catch {
+    return null;
+  }
+}
+

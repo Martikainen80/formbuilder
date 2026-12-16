@@ -1,13 +1,53 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Columns2, Eye, EyeOff, Globe2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  Columns2,
+  Eye,
+  EyeOff,
+  Globe2,
+  Maximize2,
+  Minimize2,
+  Pause,
+  Play,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import {
   computeBearingDeg,
+  fetchLiveLocationWeather,
   loadGoogleMapsApi,
+  snapClassicRouteToRoads,
+  type LiveLocationWeather,
 } from '../services/maps/googleMapsLoader';
+import {
+  computeGhostDelta,
+  scanUpcomingClimb,
+} from '../services/routes/ghostEngine';
 import { getEndlessRoutePosition } from '../services/routes/routeMath';
 import type { VirtualRoute } from '../types/cycling';
 
 export type MapVisualMode = 'satellite' | 'streetview' | 'split' | 'off';
+
+export interface LiveHudTelemetry {
+  powerWatts: number;
+  targetWatts: number;
+  heartRateBpm: number;
+  cadenceRpm: number;
+  speedKmh: number;
+  elapsedSec: number;
+  isRunning: boolean;
+  audioEnabled: boolean;
+  onTogglePlay: () => void;
+  onToggleAudio: () => void;
+}
+
+export interface ActiveGhostState {
+  prDistKm: number | null;
+  prLabel?: string;
+  lastDistKm: number | null;
+  pacerDistKm: number | null;
+  pacerWkg: number | null;
+}
 
 interface GoogleRouteStageProps {
   route: VirtualRoute;
@@ -19,14 +59,25 @@ interface GoogleRouteStageProps {
   viewMode: MapVisualMode;
   onChangeViewMode: (mode: MapVisualMode) => void;
   compact?: boolean;
+  ghosts?: ActiveGhostState;
+  coachBannerText?: string | null;
+  hudTelemetry?: LiveHudTelemetry;
+  hudWorkoutSlot?: React.ReactNode;
+  onResolvedRoute?: (snapped: VirtualRoute) => void;
 }
 
 function getGradeColor(gradePct: number): string {
   if (gradePct >= 10) return '#ef4444';
   if (gradePct >= 7) return '#f97316';
-  if (gradePct >= 4) return '#eab308';
-  if (gradePct >= 1.5) return '#22c55e';
+  if (gradePct >= 5) return '#eab308';
+  if (gradePct >= 3) return '#22c55e';
   return '#38bdf8';
+}
+
+function formatClock(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
 export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
@@ -39,6 +90,11 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
   viewMode,
   onChangeViewMode,
   compact = false,
+  ghosts,
+  coachBannerText,
+  hudTelemetry,
+  hudWorkoutSlot,
+  onResolvedRoute,
 }) => {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const svContainerRef = useRef<HTMLDivElement | null>(null);
@@ -47,16 +103,55 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
   const svServiceRef = useRef<any>(null);
   const polylineRef = useRef<any>(null);
   const riderMarkerRef = useRef<any>(null);
+  const prMarkerRef = useRef<any>(null);
+  const lastMarkerRef = useRef<any>(null);
+  const pacerMarkerRef = useRef<any>(null);
   const lastSvDistRef = useRef<number>(-999);
 
   const [mapsReady, setMapsReady] = useState(false);
   const [mapsError, setMapsError] = useState<string | null>(null);
   const [svAvailable, setSvAvailable] = useState(true);
+  const [kinoHud, setKinoHud] = useState(false);
+  const [snappedRoute, setSnappedRoute] = useState<VirtualRoute>(route);
+  const [weather, setWeather] = useState<LiveLocationWeather | null>(null);
+
+  // Snap coarse classic Swiss routes onto exact real Google Maps roads once
+  useEffect(() => {
+    let cancelled = false;
+    setSnappedRoute(route);
+    if (!apiKey || route.points.length >= 25) {
+      return;
+    }
+    snapClassicRouteToRoads(route, apiKey).then((resolved) => {
+      if (!cancelled && resolved.points.length >= 20) {
+        setSnappedRoute(resolved);
+        onResolvedRoute?.(resolved);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [route, apiKey, onResolvedRoute]);
+
+  const activeRoute = snappedRoute.id === route.id ? snappedRoute : route;
+
+  // Fetch purely informational live weather at route summit/midpoint (NO physics effect!)
+  useEffect(() => {
+    const midPt = activeRoute.points[Math.floor(activeRoute.points.length * 0.7)] ?? activeRoute.points[0];
+    if (!midPt) return;
+    let cancelled = false;
+    fetchLiveLocationWeather(midPt.lat, midPt.lng).then((w) => {
+      if (!cancelled) setWeather(w);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRoute.id, activeRoute.points]);
 
   // Endless Zwift-style progression (loops seamlessly or reverses smoothly at summit)
   const endlessPos = useMemo(
-    () => getEndlessRoutePosition(route.points, currentDistanceKm),
-    [route.points, currentDistanceKm]
+    () => getEndlessRoutePosition(activeRoute.points, currentDistanceKm),
+    [activeRoute.points, currentDistanceKm]
   );
 
   const currentPoint = endlessPos.point;
@@ -71,12 +166,68 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     [endlessPos]
   );
 
-  const showMap = viewMode === 'satellite' || viewMode === 'split';
-  const showStreetView = viewMode === 'streetview' || viewMode === 'split';
+  // Garmin ClimbPro upcoming steep ramp radar
+  const climbAlert = useMemo(
+    () =>
+      endlessPos.direction === 'forward'
+        ? scanUpcomingClimb(activeRoute.points, endlessPos.routeDistKm)
+        : null,
+    [activeRoute.points, endlessPos.direction, endlessPos.routeDistKm]
+  );
+
+  // Compute Ghost positions & live deltas
+  const prGhostPos = useMemo(
+    () =>
+      ghosts?.prDistKm != null
+        ? getEndlessRoutePosition(activeRoute.points, ghosts.prDistKm)
+        : null,
+    [activeRoute.points, ghosts?.prDistKm]
+  );
+  const lastGhostPos = useMemo(
+    () =>
+      ghosts?.lastDistKm != null
+        ? getEndlessRoutePosition(activeRoute.points, ghosts.lastDistKm)
+        : null,
+    [activeRoute.points, ghosts?.lastDistKm]
+  );
+  const pacerGhostPos = useMemo(
+    () =>
+      ghosts?.pacerDistKm != null
+        ? getEndlessRoutePosition(activeRoute.points, ghosts.pacerDistKm)
+        : null,
+    [activeRoute.points, ghosts?.pacerDistKm]
+  );
+
+  const riderSpeed = hudTelemetry?.speedKmh ?? 22;
+  const prDelta = useMemo(
+    () =>
+      ghosts?.prDistKm != null
+        ? computeGhostDelta(currentDistanceKm, ghosts.prDistKm, riderSpeed)
+        : null,
+    [currentDistanceKm, ghosts?.prDistKm, riderSpeed]
+  );
+  const lastDelta = useMemo(
+    () =>
+      ghosts?.lastDistKm != null
+        ? computeGhostDelta(currentDistanceKm, ghosts.lastDistKm, riderSpeed)
+        : null,
+    [currentDistanceKm, ghosts?.lastDistKm, riderSpeed]
+  );
+  const pacerDelta = useMemo(
+    () =>
+      ghosts?.pacerDistKm != null
+        ? computeGhostDelta(currentDistanceKm, ghosts.pacerDistKm, riderSpeed)
+        : null,
+    [currentDistanceKm, ghosts?.pacerDistKm, riderSpeed]
+  );
+
+  const effectiveView: MapVisualMode = kinoHud && viewMode === 'off' ? 'satellite' : viewMode;
+  const showMap = effectiveView === 'satellite' || effectiveView === 'split';
+  const showStreetView = effectiveView === 'streetview' || effectiveView === 'split';
 
   // Load Google Maps JavaScript API once
   useEffect(() => {
-    if (!apiKey || viewMode === 'off') return;
+    if (!apiKey || effectiveView === 'off') return;
     let cancelled = false;
     loadGoogleMapsApi(apiKey)
       .then(() => {
@@ -94,15 +245,15 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [apiKey, viewMode]);
+  }, [apiKey, effectiveView]);
 
-  // Initialize / update Google Map instance when route or visibility changes
+  // Initialize / update Google Map instance
   useEffect(() => {
     if (!mapsReady || !showMap || !mapContainerRef.current) return;
     const gmaps = (window as any).google?.maps;
     if (!gmaps) return;
 
-    const start = route.points[0] ?? { lat: 46.556, lng: 8.567 };
+    const start = activeRoute.points[0] ?? { lat: 46.556, lng: 8.567 };
 
     if (!mapInstanceRef.current) {
       mapInstanceRef.current = new gmaps.Map(mapContainerRef.current, {
@@ -114,7 +265,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
         disableDefaultUI: false,
         streetViewControl: false,
         fullscreenControl: false,
-        mapTypeControl: true,
+        mapTypeControl: !kinoHud,
         mapTypeControlOptions: {
           position: gmaps.ControlPosition.TOP_LEFT,
         },
@@ -127,7 +278,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
       polylineRef.current.setMap(null);
     }
     polylineRef.current = new gmaps.Polyline({
-      path: route.points.map((p) => ({ lat: p.lat, lng: p.lng })),
+      path: activeRoute.points.map((p) => ({ lat: p.lat, lng: p.lng })),
       geodesic: true,
       strokeColor: '#38bdf8',
       strokeOpacity: 0.92,
@@ -139,10 +290,11 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
       riderMarkerRef.current = new gmaps.Marker({
         position: { lat: start.lat, lng: start.lng },
         map,
-        title: 'Aktuelle Position',
+        zIndex: 30,
+        title: 'Du (Live)',
         icon: {
           path: gmaps.SymbolPath.CIRCLE,
-          scale: 8,
+          scale: 8.5,
           fillColor: '#38bdf8',
           fillOpacity: 1,
           strokeColor: '#ffffff',
@@ -155,19 +307,21 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
 
     map.setCenter({ lat: start.lat, lng: start.lng });
     map.setTilt(45);
-  }, [mapsReady, showMap, route]);
+  }, [mapsReady, showMap, activeRoute, kinoHud]);
 
-  // Clean up map instance when container unmounts
+  // Clean up map instance when hidden
   useEffect(() => {
     if (!showMap) {
-      if (polylineRef.current) {
-        polylineRef.current.setMap(null);
-        polylineRef.current = null;
-      }
-      if (riderMarkerRef.current) {
-        riderMarkerRef.current.setMap(null);
-        riderMarkerRef.current = null;
-      }
+      polylineRef.current?.setMap(null);
+      polylineRef.current = null;
+      riderMarkerRef.current?.setMap(null);
+      riderMarkerRef.current = null;
+      prMarkerRef.current?.setMap(null);
+      prMarkerRef.current = null;
+      lastMarkerRef.current?.setMap(null);
+      lastMarkerRef.current = null;
+      pacerMarkerRef.current?.setMap(null);
+      pacerMarkerRef.current = null;
       mapInstanceRef.current = null;
     }
   }, [showMap]);
@@ -182,6 +336,66 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
       mapInstanceRef.current.setHeading(currentHeading);
     }
   }, [showMap, currentPoint.lat, currentPoint.lng, currentHeading]);
+
+  // Update PR / Last / Pacer Ghost markers on Google Map
+  useEffect(() => {
+    const gmaps = (window as any).google?.maps;
+    const map = mapInstanceRef.current;
+    if (!gmaps || !map || !showMap) return;
+
+    const syncGhostMarker = (
+      ref: React.MutableRefObject<any>,
+      pos: { lat: number; lng: number } | null,
+      color: string,
+      title: string
+    ) => {
+      if (!pos) {
+        if (ref.current) {
+          ref.current.setMap(null);
+          ref.current = null;
+        }
+        return;
+      }
+      if (!ref.current) {
+        ref.current = new gmaps.Marker({
+          position: pos,
+          map,
+          zIndex: 20,
+          title,
+          icon: {
+            path: gmaps.SymbolPath.CIRCLE,
+            scale: 7,
+            fillColor: color,
+            fillOpacity: 0.92,
+            strokeColor: '#0b0d10',
+            strokeWeight: 2,
+          },
+        });
+      } else {
+        ref.current.setPosition(pos);
+        ref.current.setMap(map);
+      }
+    };
+
+    syncGhostMarker(
+      prMarkerRef,
+      prGhostPos ? { lat: prGhostPos.point.lat, lng: prGhostPos.point.lng } : null,
+      '#fbbf24',
+      'PR-Ghost (Bestzeit)'
+    );
+    syncGhostMarker(
+      lastMarkerRef,
+      lastGhostPos ? { lat: lastGhostPos.point.lat, lng: lastGhostPos.point.lng } : null,
+      '#a78bfa',
+      'Letzte Fahrt (Ghost)'
+    );
+    syncGhostMarker(
+      pacerMarkerRef,
+      pacerGhostPos ? { lat: pacerGhostPos.point.lat, lng: pacerGhostPos.point.lng } : null,
+      '#4ade80',
+      'Ziel-Pacer-Bot'
+    );
+  }, [showMap, prGhostPos, lastGhostPos, pacerGhostPos]);
 
   // Initialize single StreetViewPanorama instance (stays in Google Maps free tier!)
   useEffect(() => {
@@ -249,32 +463,64 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     );
   }, [mapsReady, showStreetView, currentDistanceKm, currentPoint.lat, currentPoint.lng, currentHeading, currentGradePct]);
 
-  // Elevation profile SVG
-  const minEle = Math.min(...route.points.map((p) => p.eleM));
-  const maxEle = Math.max(...route.points.map((p) => p.eleM));
+  // ClimbPro Grade-Colored Elevation Profile SVG
+  const minEle = Math.min(...activeRoute.points.map((p) => p.eleM));
+  const maxEle = Math.max(...activeRoute.points.map((p) => p.eleM));
   const eleSpan = Math.max(40, maxEle - minEle);
-  const maxDist = Math.max(1, route.points[route.points.length - 1]?.distKm ?? 1);
+  const maxDist = Math.max(1, activeRoute.points[activeRoute.points.length - 1]?.distKm ?? 1);
   const W = 600;
-  const H = compact ? 50 : 66;
+  const H = kinoHud ? 58 : compact ? 52 : 68;
 
-  const profileCoords = route.points.map((p) => {
-    const x = (p.distKm / maxDist) * W;
-    const y = H - 6 - ((p.eleM - minEle) / eleSpan) * (H - 14);
-    return { x, y };
+  const toSvgPt = (distKm: number, eleM: number) => ({
+    x: Math.min(W, Math.max(0, (distKm / maxDist) * W)),
+    y: H - 6 - ((eleM - minEle) / eleSpan) * (H - 14),
   });
-  const profileLine = profileCoords
-    .map((pt, i) => `${i === 0 ? 'M' : 'L'} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`)
-    .join(' ');
-  const profileArea = `${profileLine} L ${W} ${H} L 0 ${H} Z`;
-  const riderX = Math.min(W, Math.max(0, (endlessPos.routeDistKm / maxDist) * W));
-  const riderY = H - 6 - ((currentPoint.eleM - minEle) / eleSpan) * (H - 14);
+
+  const coloredSegments = useMemo(() => {
+    const segs: Array<{ poly: string; line: string; color: string }> = [];
+    for (let i = 0; i < activeRoute.points.length - 1; i++) {
+      const a = activeRoute.points[i];
+      const b = activeRoute.points[i + 1];
+      const pa = toSvgPt(a.distKm, a.eleM);
+      const pb = toSvgPt(b.distKm, b.eleM);
+      const color = getGradeColor(b.gradePct);
+      segs.push({
+        poly: `M ${pa.x.toFixed(1)} ${pa.y.toFixed(1)} L ${pb.x.toFixed(1)} ${pb.y.toFixed(1)} L ${pb.x.toFixed(
+          1
+        )} ${H} L ${pa.x.toFixed(1)} ${H} Z`,
+        line: `M ${pa.x.toFixed(1)} ${pa.y.toFixed(1)} L ${pb.x.toFixed(1)} ${pb.y.toFixed(1)}`,
+        color,
+      });
+    }
+    return segs;
+  }, [activeRoute.points, maxDist, minEle, eleSpan, H]);
+
+  const riderSvg = toSvgPt(endlessPos.routeDistKm, currentPoint.eleM);
+  const prSvg = prGhostPos ? toSvgPt(prGhostPos.routeDistKm, prGhostPos.point.eleM) : null;
+  const lastSvg = lastGhostPos ? toSvgPt(lastGhostPos.routeDistKm, lastGhostPos.point.eleM) : null;
+  const pacerSvg = pacerGhostPos ? toSvgPt(pacerGhostPos.routeDistKm, pacerGhostPos.point.eleM) : null;
   const gradeColor = getGradeColor(currentGradePct);
 
-  const stageHeight = compact ? 245 : 320;
+  const stageHeight = kinoHud ? 'calc(100vh - 150px)' : compact ? 255 : 330;
 
   return (
-    <div className="route-stage-shell">
-      {/* Top Route Info & View Switcher */}
+    <div
+      className="route-stage-shell"
+      style={
+        kinoHud
+          ? {
+              position: 'fixed',
+              inset: 0,
+              zIndex: 950,
+              borderRadius: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              background: '#0b0d10',
+            }
+          : undefined
+      }
+    >
+      {/* Top Route Info, Live Weather, ClimbPro Radar & View Switcher */}
       <div
         style={{
           display: 'flex',
@@ -284,11 +530,11 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
           gap: 8,
           padding: '10px 14px',
           borderBottom: '1px solid var(--border-subtle)',
-          background: 'rgba(13, 16, 22, 0.85)',
+          background: 'rgba(13, 16, 22, 0.92)',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <strong style={{ fontSize: 13.5 }}>{route.name}</strong>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <strong style={{ fontSize: 13.5 }}>{activeRoute.name}</strong>
           <span
             className="mono"
             style={{
@@ -303,8 +549,8 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
             {endlessPos.isLoop
               ? `∞ Runde ${endlessPos.lapNumber}`
               : endlessPos.direction === 'return'
-              ? `⇄ Rückweg (Runde ${endlessPos.lapNumber})`
-              : `⇄ Hinweg (Runde ${endlessPos.lapNumber})`}
+              ? `⇄ Rückweg (R${endlessPos.lapNumber})`
+              : `⇄ Hinweg (R${endlessPos.lapNumber})`}
           </span>
           <span
             className="mono"
@@ -327,151 +573,385 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
           <span className="mono" style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
             {currentPoint.eleM} m ü. M.
           </span>
+          {weather && (
+            <span
+              style={{
+                fontSize: 11,
+                color: 'var(--text-secondary)',
+                padding: '2px 7px',
+                borderRadius: 999,
+                background: 'rgba(255,255,255,0.05)',
+              }}
+              title="Aktuelles Wetter vor Ort (rein informativ, kein Einfluss auf Widerstand)"
+            >
+              {weather.icon} {weather.tempC} °C · {weather.label}
+            </span>
+          )}
+          {climbAlert && (
+            <span
+              className="mono"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                fontSize: 11,
+                fontWeight: 600,
+                padding: '2px 8px',
+                borderRadius: 999,
+                background: 'rgba(249, 115, 22, 0.16)',
+                color: '#fb923c',
+              }}
+            >
+              <AlertTriangle size={11} />
+              {climbAlert.label}
+            </span>
+          )}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           <button
             type="button"
-            className={`btn btn-sm ${viewMode === 'satellite' ? 'btn-accent' : 'btn-secondary'}`}
+            className={`btn btn-sm ${effectiveView === 'satellite' ? 'btn-accent' : 'btn-secondary'}`}
             onClick={() => onChangeViewMode('satellite')}
-            title="Google Maps 3D-Satellit"
           >
             <Globe2 size={13} />
             3D-Satellit
           </button>
           <button
             type="button"
-            className={`btn btn-sm ${viewMode === 'streetview' ? 'btn-accent' : 'btn-secondary'}`}
+            className={`btn btn-sm ${effectiveView === 'streetview' ? 'btn-accent' : 'btn-secondary'}`}
             onClick={() => onChangeViewMode('streetview')}
-            title="Google Street View Ego-Perspektive"
           >
             <Eye size={13} />
             Street View
           </button>
           <button
             type="button"
-            className={`btn btn-sm ${viewMode === 'split' ? 'btn-accent' : 'btn-secondary'}`}
+            className={`btn btn-sm ${effectiveView === 'split' ? 'btn-accent' : 'btn-secondary'}`}
             onClick={() => onChangeViewMode('split')}
-            title="Split-Screen: Street View & 3D-Satellit"
           >
             <Columns2 size={13} />
             Split
           </button>
           <button
             type="button"
-            className={`btn btn-sm ${viewMode === 'off' ? 'btn-accent' : 'btn-ghost'}`}
-            onClick={() => onChangeViewMode(viewMode === 'off' ? 'satellite' : 'off')}
-            title="Karte ein-/ausblenden"
+            className={`btn btn-sm ${kinoHud ? 'btn-danger' : 'btn-secondary'}`}
+            onClick={() => setKinoHud((k) => !k)}
+            title="Vollbild Kino-HUD mit transparenten Live-Werten"
           >
-            <EyeOff size={13} />
-            {viewMode === 'off' ? 'Einblenden' : 'Aus'}
+            {kinoHud ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+            {kinoHud ? 'HUD schliessen' : 'Kino-HUD'}
           </button>
+          {!kinoHud && (
+            <button
+              type="button"
+              className={`btn btn-sm ${viewMode === 'off' ? 'btn-accent' : 'btn-ghost'}`}
+              onClick={() => onChangeViewMode(viewMode === 'off' ? 'satellite' : 'off')}
+            >
+              <EyeOff size={13} />
+              {viewMode === 'off' ? 'Einblenden' : 'Aus'}
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Map / Street View Canvas Area */}
-      {viewMode !== 'off' && (
+      {/* Live Ghost Delta Strip (Gold = PR, Purple = Last Ride, Green = Pacer) */}
+      {(prDelta || lastDelta || pacerDelta) && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            flexWrap: 'wrap',
+            padding: '6px 14px',
+            background: 'rgba(11, 13, 16, 0.9)',
+            borderBottom: '1px solid var(--border-subtle)',
+            fontSize: 11.5,
+          }}
+        >
+          {prDelta && (
+            <span className="mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <span style={{ width: 8, height: 8, borderRadius: 99, background: '#fbbf24' }} />
+              <strong style={{ color: '#fbbf24' }}>PR:</strong>
+              <span style={{ color: prDelta.ahead ? '#4ade80' : '#fb923c', fontWeight: 700 }}>
+                {prDelta.label}
+              </span>
+            </span>
+          )}
+          {lastDelta && (
+            <span className="mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <span style={{ width: 8, height: 8, borderRadius: 99, background: '#a78bfa' }} />
+              <strong style={{ color: '#a78bfa' }}>Letzte:</strong>
+              <span style={{ color: lastDelta.ahead ? '#4ade80' : '#fb923c', fontWeight: 600 }}>
+                {lastDelta.label}
+              </span>
+            </span>
+          )}
+          {pacerDelta && ghosts?.pacerWkg && (
+            <span className="mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <span style={{ width: 8, height: 8, borderRadius: 99, background: '#4ade80' }} />
+              <strong style={{ color: '#4ade80' }}>Pacer ({ghosts.pacerWkg.toFixed(1)} W/kg):</strong>
+              <span style={{ color: pacerDelta.ahead ? '#4ade80' : '#fb923c', fontWeight: 600 }}>
+                {pacerDelta.label}
+              </span>
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Map / Street View Canvas Area + Floating Kino-HUD Overlays */}
+      {effectiveView !== 'off' && (
         <>
-          {!apiKey ? (
-            <div
-              style={{
-                padding: '26px 20px',
-                textAlign: 'center',
-                background: 'rgba(15, 20, 28, 0.9)',
-                color: 'var(--text-secondary)',
-                fontSize: 13,
-              }}
-            >
-              <strong style={{ color: 'var(--text-primary)', display: 'block', marginBottom: 6 }}>
-                Google Maps API-Key noch nicht hinterlegt
-              </strong>
-              Hinterlege deinen Google Maps Key unter <strong>Einstellungen → Google Maps Platform</strong>.
-            </div>
-          ) : mapsError ? (
-            <div
-              style={{
-                padding: '22px 18px',
-                textAlign: 'center',
-                background: 'rgba(239, 68, 68, 0.08)',
-                color: '#fca5a5',
-                fontSize: 12.5,
-              }}
-            >
-              {mapsError}
-            </div>
-          ) : (
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns:
-                  viewMode === 'split' ? 'repeat(auto-fit, minmax(280px, 1fr))' : '1fr',
-                gap: 2,
-                background: 'var(--border-subtle)',
-              }}
-            >
-              {showStreetView && (
-                <div style={{ position: 'relative', height: stageHeight, background: '#0b0d10' }}>
-                  <div ref={svContainerRef} style={{ width: '100%', height: '100%' }} />
-                  {!svAvailable && (
-                    <div
-                      style={{
-                        position: 'absolute',
-                        inset: 0,
-                        display: 'flex',
-                        flexDirection: 'column',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        gap: 8,
-                        background: 'rgba(11, 13, 16, 0.82)',
-                        color: 'var(--text-secondary)',
-                        fontSize: 12.5,
-                        padding: 16,
-                        textAlign: 'center',
-                      }}
-                    >
-                      <span>Auf diesem kurzen Streckenabschnitt gibt es kein Google Street View.</span>
-                      {viewMode === 'streetview' && (
-                        <button
-                          type="button"
-                          className="btn btn-accent btn-sm"
-                          onClick={() => onChangeViewMode('satellite')}
-                        >
-                          Auf 3D-Satellit wechseln
-                        </button>
+          <div style={{ position: 'relative', flex: kinoHud ? 1 : undefined }}>
+            {!apiKey ? (
+              <div
+                style={{
+                  padding: '26px 20px',
+                  textAlign: 'center',
+                  background: 'rgba(15, 20, 28, 0.9)',
+                  color: 'var(--text-secondary)',
+                  fontSize: 13,
+                }}
+              >
+                <strong style={{ color: 'var(--text-primary)', display: 'block', marginBottom: 6 }}>
+                  Google Maps API-Key noch nicht hinterlegt
+                </strong>
+                Hinterlege deinen Google Maps Key unter <strong>Einstellungen → Google Maps Platform</strong>.
+              </div>
+            ) : mapsError ? (
+              <div
+                style={{
+                  padding: '22px 18px',
+                  textAlign: 'center',
+                  background: 'rgba(239, 68, 68, 0.08)',
+                  color: '#fca5a5',
+                  fontSize: 12.5,
+                }}
+              >
+                {mapsError}
+              </div>
+            ) : (
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns:
+                    effectiveView === 'split' ? 'repeat(auto-fit, minmax(280px, 1fr))' : '1fr',
+                  gap: 2,
+                  background: 'var(--border-subtle)',
+                  height: kinoHud ? '100%' : undefined,
+                }}
+              >
+                {showStreetView && (
+                  <div style={{ position: 'relative', height: stageHeight, background: '#0b0d10' }}>
+                    <div ref={svContainerRef} style={{ width: '100%', height: '100%' }} />
+                    {!svAvailable && (
+                      <div
+                        style={{
+                          position: 'absolute',
+                          inset: 0,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: 8,
+                          background: 'rgba(11, 13, 16, 0.82)',
+                          color: 'var(--text-secondary)',
+                          fontSize: 12.5,
+                          padding: 16,
+                          textAlign: 'center',
+                        }}
+                      >
+                        <span>Auf diesem kurzen Streckenabschnitt gibt es kein Google Street View.</span>
+                        {effectiveView === 'streetview' && (
+                          <button
+                            type="button"
+                            className="btn btn-accent btn-sm"
+                            onClick={() => onChangeViewMode('satellite')}
+                          >
+                            Auf 3D-Satellit wechseln
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {showMap && (
+                  <div style={{ position: 'relative', height: stageHeight, background: '#0b0d10' }}>
+                    <div ref={mapContainerRef} style={{ width: '100%', height: '100%' }} />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Coach Milestone Text Toast (ALWAYS visible as text, even when audio is muted!) */}
+            {coachBannerText && (
+              <div
+                style={{
+                  position: 'absolute',
+                  top: kinoHud ? 78 : 12,
+                  left: '50%',
+                  transform: 'translateX(-50%)',
+                  zIndex: 25,
+                  maxWidth: '90%',
+                  padding: '8px 16px',
+                  borderRadius: 999,
+                  background: 'rgba(11, 13, 16, 0.88)',
+                  border: '1px solid rgba(56, 189, 248, 0.5)',
+                  color: '#f8fafc',
+                  fontSize: 13,
+                  fontWeight: 600,
+                  boxShadow: '0 8px 24px rgba(0,0,0,0.45)',
+                  backdropFilter: 'blur(8px)',
+                  textAlign: 'center',
+                }}
+              >
+                {coachBannerText}
+              </div>
+            )}
+
+            {/* Floating Pro-HUD Telemetry Bar in Kino-HUD Fullscreen Mode */}
+            {kinoHud && hudTelemetry && (
+              <div
+                style={{
+                  position: 'absolute',
+                  top: 12,
+                  left: 12,
+                  right: 12,
+                  zIndex: 20,
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: 8,
+                  pointerEvents: 'none',
+                }}
+              >
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', pointerEvents: 'auto' }}>
+                  <div
+                    className="mono"
+                    style={{
+                      padding: '8px 14px',
+                      borderRadius: 12,
+                      background: 'rgba(11, 13, 16, 0.78)',
+                      backdropFilter: 'blur(10px)',
+                      border: '1px solid rgba(56, 189, 248, 0.4)',
+                    }}
+                  >
+                    <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>LEISTUNG</div>
+                    <div style={{ fontSize: 22, fontWeight: 800, color: '#38bdf8' }}>
+                      {hudTelemetry.powerWatts} <span style={{ fontSize: 12 }}>W</span>
+                      {controlMode === 'erg' && (
+                        <span style={{ fontSize: 11, color: 'var(--text-secondary)', marginLeft: 6 }}>
+                          Ziel {hudTelemetry.targetWatts} W
+                        </span>
                       )}
                     </div>
-                  )}
+                  </div>
+                  <div
+                    className="mono"
+                    style={{
+                      padding: '8px 14px',
+                      borderRadius: 12,
+                      background: 'rgba(11, 13, 16, 0.78)',
+                      backdropFilter: 'blur(10px)',
+                      border: '1px solid rgba(255,255,255,0.12)',
+                    }}
+                  >
+                    <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>PULS</div>
+                    <div style={{ fontSize: 22, fontWeight: 800, color: '#f87171' }}>
+                      {hudTelemetry.heartRateBpm} <span style={{ fontSize: 12 }}>bpm</span>
+                    </div>
+                  </div>
+                  <div
+                    className="mono"
+                    style={{
+                      padding: '8px 14px',
+                      borderRadius: 12,
+                      background: 'rgba(11, 13, 16, 0.78)',
+                      backdropFilter: 'blur(10px)',
+                      border: '1px solid rgba(255,255,255,0.12)',
+                    }}
+                  >
+                    <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>KADENZ · TEMPO</div>
+                    <div style={{ fontSize: 22, fontWeight: 800 }}>
+                      {hudTelemetry.cadenceRpm} <span style={{ fontSize: 12 }}>rpm</span>
+                      <span style={{ fontSize: 12, color: 'var(--text-secondary)', marginLeft: 8 }}>
+                        {hudTelemetry.speedKmh.toFixed(1)} km/h
+                      </span>
+                    </div>
+                  </div>
+                  <div
+                    className="mono"
+                    style={{
+                      padding: '8px 14px',
+                      borderRadius: 12,
+                      background: 'rgba(11, 13, 16, 0.78)',
+                      backdropFilter: 'blur(10px)',
+                      border: '1px solid rgba(255,255,255,0.12)',
+                    }}
+                  >
+                    <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>ZEIT · DISTANZ</div>
+                    <div style={{ fontSize: 22, fontWeight: 800 }}>
+                      {formatClock(hudTelemetry.elapsedSec)}
+                      <span style={{ fontSize: 12, color: 'var(--text-secondary)', marginLeft: 8 }}>
+                        {currentDistanceKm.toFixed(2)} km
+                      </span>
+                    </div>
+                  </div>
                 </div>
-              )}
 
-              {showMap && (
-                <div style={{ position: 'relative', height: stageHeight, background: '#0b0d10' }}>
-                  <div ref={mapContainerRef} style={{ width: '100%', height: '100%' }} />
+                <div style={{ display: 'flex', gap: 6, pointerEvents: 'auto' }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={hudTelemetry.onTogglePlay}
+                  >
+                    {hudTelemetry.isRunning ? <Pause size={14} /> : <Play size={14} />}
+                    {hudTelemetry.isRunning ? 'Pause' : 'Start'}
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${hudTelemetry.audioEnabled ? 'btn-secondary' : 'btn-ghost'}`}
+                    onClick={hudTelemetry.onToggleAudio}
+                    title="Coach-Sprachausgabe stummschalten"
+                  >
+                    {hudTelemetry.audioEnabled ? <Volume2 size={14} color="#38bdf8" /> : <VolumeX size={14} />}
+                    {hudTelemetry.audioEnabled ? 'Ton AN' : 'Stumm'}
+                  </button>
                 </div>
-              )}
-            </div>
-          )}
+              </div>
+            )}
+          </div>
 
-          {/* Elevation Profile Bar */}
-          <div style={{ padding: '8px 14px 10px', background: 'rgba(11, 13, 16, 0.92)' }}>
+          {/* ClimbPro Grade-Colored Elevation Profile + Optional Kino-HUD Workout Bars */}
+          <div style={{ padding: '8px 14px 10px', background: 'rgba(11, 13, 16, 0.94)' }}>
+            {kinoHud && hudWorkoutSlot && <div style={{ marginBottom: 8 }}>{hudWorkoutSlot}</div>}
             <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: H, display: 'block' }}>
-              <defs>
-                <linearGradient id="gmapsEleGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.32" />
-                  <stop offset="100%" stopColor="#38bdf8" stopOpacity="0.02" />
-                </linearGradient>
-              </defs>
-              <path d={profileArea} fill="url(#gmapsEleGrad)" />
-              <path d={profileLine} fill="none" stroke="#38bdf8" strokeWidth="2.2" />
+              {coloredSegments.map((seg, idx) => (
+                <g key={idx}>
+                  <path d={seg.poly} fill={seg.color} fillOpacity="0.24" />
+                  <path d={seg.line} fill="none" stroke={seg.color} strokeWidth="2.2" />
+                </g>
+              ))}
+              {pacerSvg && (
+                <circle cx={pacerSvg.x} cy={pacerSvg.y} r="4" fill="#4ade80" stroke="#0b0d10" strokeWidth="1.5" />
+              )}
+              {lastSvg && (
+                <circle cx={lastSvg.x} cy={lastSvg.y} r="4" fill="#a78bfa" stroke="#0b0d10" strokeWidth="1.5" />
+              )}
+              {prSvg && (
+                <circle cx={prSvg.x} cy={prSvg.y} r="4.5" fill="#fbbf24" stroke="#0b0d10" strokeWidth="1.5" />
+              )}
               <line
-                x1={riderX}
+                x1={riderSvg.x}
                 y1={0}
-                x2={riderX}
+                x2={riderSvg.x}
                 y2={H}
-                stroke="rgba(255,255,255,0.28)"
+                stroke="rgba(255,255,255,0.32)"
                 strokeDasharray="3 3"
               />
-              <circle cx={riderX} cy={riderY} r="4.5" fill="#38bdf8" stroke="#ffffff" strokeWidth="2" />
+              <circle cx={riderSvg.x} cy={riderSvg.y} r="5" fill="#38bdf8" stroke="#ffffff" strokeWidth="2" />
             </svg>
             <div
               className="mono"
@@ -483,13 +963,13 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                 marginTop: 2,
               }}
             >
-              <span>0 km · {route.points[0]?.eleM ?? minEle} m</span>
+              <span>0 km · {activeRoute.points[0]?.eleM ?? minEle} m</span>
               <span>
-                Strecke: {endlessPos.routeDistKm.toFixed(2)} / {route.distanceKm} km · Gesamt:{' '}
+                Strecke: {endlessPos.routeDistKm.toFixed(2)} / {activeRoute.distanceKm} km · Gesamt:{' '}
                 {currentDistanceKm.toFixed(2)} km
               </span>
               <span>
-                {route.distanceKm} km · {route.points[route.points.length - 1]?.eleM ?? maxEle} m
+                {activeRoute.distanceKm} km · {activeRoute.points[activeRoute.points.length - 1]?.eleM ?? maxEle} m
               </span>
             </div>
           </div>

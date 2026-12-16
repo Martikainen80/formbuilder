@@ -76,6 +76,7 @@ import type {
   RebalanceSuggestion,
   RideActivity,
   RiderProfile,
+  RouteAttempt,
   SeasonEvent,
   SeasonPlan,
   StructuredWorkout,
@@ -200,6 +201,12 @@ export default function App() {
   const [customRoutes, setCustomRoutes] = useState<VirtualRoute[]>(() =>
     loadSaved<VirtualRoute[]>('fb_custom_routes', [])
   );
+  const [routeAttempts, setRouteAttempts] = useState<RouteAttempt[]>(() =>
+    loadSaved<RouteAttempt[]>('fb_route_attempts', [])
+  );
+  const [routeProgress, setRouteProgress] = useState<Record<string, number>>(() =>
+    loadSaved<Record<string, number>>('fb_route_progress', {})
+  );
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
   const [trainerLabel, setTrainerLabel] = useState<string>('Nicht verbunden');
   const [trainerConnected, setTrainerConnected] = useState<boolean>(false);
@@ -315,6 +322,8 @@ export default function App() {
           if (Array.isArray(remote.pauseWeeks)) setPauseWeeks(remote.pauseWeeks);
           if (remote.workoutVariantOverrides) setWorkoutVariantOverrides(remote.workoutVariantOverrides);
           if (Array.isArray(remote.customRoutes)) setCustomRoutes(remote.customRoutes);
+          if (Array.isArray(remote.routeAttempts)) setRouteAttempts(remote.routeAttempts);
+          if (remote.routeProgress) setRouteProgress(remote.routeProgress);
           if (remote.activities) setActivities(stripDemoActivities(remote.activities));
           if (remote.coachMessages) setCoachMessages(stripDemoMessages(remote.coachMessages));
           if (Array.isArray(remote.coachMemory)) setCoachMemory(remote.coachMemory);
@@ -364,7 +373,7 @@ export default function App() {
     return unsub;
   }, []);
 
-  // Persist custom routes & optional manual Google Maps API key locally
+  // Persist custom routes, attempts, Etappen progress & optional manual Google Maps API key locally
   useEffect(() => {
     try {
       localStorage.setItem('fb_custom_routes', JSON.stringify(customRoutes));
@@ -372,6 +381,22 @@ export default function App() {
       // ignore storage quota errors
     }
   }, [customRoutes]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('fb_route_attempts', JSON.stringify(routeAttempts));
+    } catch {
+      // ignore
+    }
+  }, [routeAttempts]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('fb_route_progress', JSON.stringify(routeProgress));
+    } catch {
+      // ignore
+    }
+  }, [routeProgress]);
 
   useEffect(() => {
     try {
@@ -398,6 +423,8 @@ export default function App() {
           pauseWeeks,
           workoutVariantOverrides,
           customRoutes,
+          routeAttempts,
+          routeProgress,
           activities,
           coachMessages,
           coachMemory,
@@ -422,6 +449,8 @@ export default function App() {
     pauseWeeks,
     workoutVariantOverrides,
     customRoutes,
+    routeAttempts,
+    routeProgress,
     activities,
     coachMessages,
     coachMemory,
@@ -1024,8 +1053,21 @@ export default function App() {
                   todayKey={todayKey}
                   googleMapsApiKey={integrations.googleMapsApiKey}
                   customRoutes={customRoutes}
+                  routeAttempts={routeAttempts}
+                  routeProgress={routeProgress}
                   selectedRouteId={selectedRouteId}
                   onSelectRouteId={setSelectedRouteId}
+                  onSaveRouteAttempt={(attempt) =>
+                    setRouteAttempts((prev) => [attempt, ...prev])
+                  }
+                  onSaveRouteProgress={(routeId, km) =>
+                    setRouteProgress((prev) => {
+                      const next = { ...prev };
+                      if (km <= 0.1) delete next[routeId];
+                      else next[routeId] = Number(km.toFixed(2));
+                      return next;
+                    })
+                  }
                   onOpenRoutesPage={() => setActiveTab('routes')}
                   trainerLabel={trainerLabel}
                   trainerConnected={trainerConnected}
@@ -1051,6 +1093,8 @@ export default function App() {
               <RoutesPage
                 googleMapsApiKey={integrations.googleMapsApiKey}
                 customRoutes={customRoutes}
+                routeAttempts={routeAttempts}
+                routeProgress={routeProgress}
                 selectedRouteId={selectedRouteId}
                 onAddCustomRoute={(route) => {
                   setCustomRoutes((prev) => [route, ...prev]);

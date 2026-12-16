@@ -1,6 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Award,
   Check,
+  ChevronDown,
+  ChevronUp,
   MapPin,
   Mountain,
   Play,
@@ -9,6 +12,7 @@ import {
   RotateCcw,
   Search,
   Trash2,
+  Trophy,
   Upload,
 } from 'lucide-react';
 import { VIRTUAL_ROUTES } from '../data/mockData';
@@ -19,16 +23,27 @@ import {
   type GooglePlaceSuggestion,
   type MapWaypoint,
 } from '../services/maps/googleMapsLoader';
+import { formatTimeClock, getPrAndLastAttempts } from '../services/routes/ghostEngine';
 import { isLoopRoute } from '../services/routes/routeMath';
-import type { RoutePoint, VirtualRoute } from '../types/cycling';
+import type { RouteAttempt, RoutePoint, VirtualRoute } from '../types/cycling';
 
 interface RoutesPageProps {
   googleMapsApiKey: string;
   customRoutes: VirtualRoute[];
+  routeAttempts: RouteAttempt[];
+  routeProgress: Record<string, number>;
   selectedRouteId: string | null;
   onAddCustomRoute: (route: VirtualRoute) => void;
   onDeleteCustomRoute: (routeId: string) => void;
   onRideRoute: (routeId: string) => void;
+}
+
+function getGradeColor(gradePct: number): string {
+  if (gradePct >= 10) return '#ef4444';
+  if (gradePct >= 7) return '#f97316';
+  if (gradePct >= 5) return '#eab308';
+  if (gradePct >= 3) return '#22c55e';
+  return '#38bdf8';
 }
 
 function parseSimpleGpx(xmlText: string, fileName: string): VirtualRoute | null {
@@ -92,7 +107,7 @@ function parseSimpleGpx(xmlText: string, fileName: string): VirtualRoute | null 
   }
 }
 
-const MiniElevationSvg: React.FC<{ points: RoutePoint[] }> = ({ points }) => {
+const MiniClimbProSvg: React.FC<{ points: RoutePoint[] }> = ({ points }) => {
   if (points.length < 2) return null;
   const minEle = Math.min(...points.map((p) => p.eleM));
   const maxEle = Math.max(...points.map((p) => p.eleM));
@@ -100,18 +115,35 @@ const MiniElevationSvg: React.FC<{ points: RoutePoint[] }> = ({ points }) => {
   const maxDist = Math.max(0.5, points[points.length - 1]?.distKm ?? 1);
   const W = 260;
   const H = 46;
-  const line = points
-    .map((p, i) => {
-      const x = (p.distKm / maxDist) * W;
-      const y = H - 4 - ((p.eleM - minEle) / span) * (H - 10);
-      return `${i === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`;
-    })
-    .join(' ');
-  const area = `${line} L ${W} ${H} L 0 ${H} Z`;
+
+  const toPt = (p: RoutePoint) => ({
+    x: (p.distKm / maxDist) * W,
+    y: H - 4 - ((p.eleM - minEle) / span) * (H - 10),
+  });
+
   return (
     <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: H, display: 'block', marginTop: 8 }}>
-      <path d={area} fill="rgba(56, 189, 248, 0.14)" />
-      <path d={line} fill="none" stroke="#38bdf8" strokeWidth="1.8" />
+      {points.slice(0, -1).map((a, i) => {
+        const b = points[i + 1];
+        const pa = toPt(a);
+        const pb = toPt(b);
+        const color = getGradeColor(b.gradePct);
+        return (
+          <g key={i}>
+            <path
+              d={`M ${pa.x.toFixed(1)} ${pa.y.toFixed(1)} L ${pb.x.toFixed(1)} ${pb.y.toFixed(1)} L ${pb.x.toFixed(1)} ${H} L ${pa.x.toFixed(1)} ${H} Z`}
+              fill={color}
+              fillOpacity="0.22"
+            />
+            <path
+              d={`M ${pa.x.toFixed(1)} ${pa.y.toFixed(1)} L ${pb.x.toFixed(1)} ${pb.y.toFixed(1)}`}
+              fill="none"
+              stroke={color}
+              strokeWidth="2"
+            />
+          </g>
+        );
+      })}
     </svg>
   );
 };
@@ -119,16 +151,24 @@ const MiniElevationSvg: React.FC<{ points: RoutePoint[] }> = ({ points }) => {
 export const RoutesPage: React.FC<RoutesPageProps> = ({
   googleMapsApiKey,
   customRoutes,
+  routeAttempts,
+  routeProgress,
   selectedRouteId,
   onAddCustomRoute,
   onDeleteCustomRoute,
   onRideRoute,
 }) => {
   const [plannerOpen, setPlannerOpen] = useState(false);
+  const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
   const [mapsReady, setMapsReady] = useState(false);
   const [mapsError, setMapsError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
+  // Trophy Overview Map refs
+  const trophyMapContainerRef = useRef<HTMLDivElement | null>(null);
+  const trophyMapRef = useRef<any>(null);
+
+  // Interactive Planner Map refs
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<any>(null);
   const markersRef = useRef<any[]>([]);
@@ -142,9 +182,19 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
   const [building, setBuilding] = useState(false);
   const [builderError, setBuilderError] = useState<string | null>(null);
 
-  // Load Google Maps when planner opens
+  const allRoutes = useMemo(() => [...customRoutes, ...VIRTUAL_ROUTES], [customRoutes]);
+  const conqueredRouteIds = useMemo(
+    () => new Set(routeAttempts.map((a) => a.routeId)),
+    [routeAttempts]
+  );
+  const conqueredClassicsCount = useMemo(
+    () => VIRTUAL_ROUTES.filter((r) => conqueredRouteIds.has(r.id)).length,
+    [conqueredRouteIds]
+  );
+
+  // Load Google Maps API once when key is present
   useEffect(() => {
-    if (!plannerOpen || !googleMapsApiKey) return;
+    if (!googleMapsApiKey) return;
     let cancelled = false;
     loadGoogleMapsApi(googleMapsApiKey)
       .then(() => {
@@ -162,7 +212,68 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [plannerOpen, googleMapsApiKey]);
+  }, [googleMapsApiKey]);
+
+  // Swiss Pass Trophy Overview Map (conquered routes glow GOLD!)
+  useEffect(() => {
+    if (!mapsReady || !trophyMapContainerRef.current) return;
+    const gmaps = (window as any).google?.maps;
+    if (!gmaps) return;
+
+    const map = new gmaps.Map(trophyMapContainerRef.current, {
+      center: { lat: 46.85, lng: 8.45 },
+      zoom: 8,
+      mapTypeId: 'terrain',
+      streetViewControl: false,
+      fullscreenControl: false,
+      mapTypeControl: false,
+    });
+    trophyMapRef.current = map;
+
+    const overlays: any[] = [];
+    allRoutes.forEach((r) => {
+      const conquered = conqueredRouteIds.has(r.id);
+      const { pr } = getPrAndLastAttempts(routeAttempts, r.id);
+      const color = conquered ? '#fbbf24' : '#38bdf8';
+
+      const poly = new gmaps.Polyline({
+        path: r.points.map((p) => ({ lat: p.lat, lng: p.lng })),
+        geodesic: true,
+        strokeColor: color,
+        strokeOpacity: conquered ? 0.95 : 0.72,
+        strokeWeight: conquered ? 5 : 3.5,
+        map,
+      });
+      overlays.push(poly);
+
+      const summitPt = r.points[r.points.length - 1] ?? r.points[0];
+      if (summitPt) {
+        const marker = new gmaps.Marker({
+          position: { lat: summitPt.lat, lng: summitPt.lng },
+          map,
+          title: pr ? `${r.name} · PR ${formatTimeClock(pr.durationSec)}` : r.name,
+          label: conquered
+            ? { text: '★', color: '#0b0d10', fontWeight: '800', fontSize: '12px' }
+            : undefined,
+          icon: {
+            path: gmaps.SymbolPath.CIRCLE,
+            scale: conquered ? 10 : 7,
+            fillColor: color,
+            fillOpacity: 1,
+            strokeColor: '#ffffff',
+            strokeWeight: 2,
+          },
+        });
+        marker.addListener('click', () => onRideRoute(r.id));
+        overlays.push(marker);
+      }
+    });
+
+    return () => {
+      overlays.forEach((o) => o.setMap(null));
+      trophyMapRef.current = null;
+    };
+  }, [mapsReady, allRoutes, conqueredRouteIds, routeAttempts, onRideRoute]);
 
   // Initialize interactive planner map
   useEffect(() => {
@@ -172,7 +283,7 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
 
     if (!mapInstanceRef.current) {
       const map = new gmaps.Map(mapContainerRef.current, {
-        center: { lat: 46.8182, lng: 8.2275 }, // Switzerland center
+        center: { lat: 46.8182, lng: 8.2275 },
         zoom: 9,
         mapTypeId: 'hybrid',
         tilt: 0,
@@ -201,7 +312,7 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
     };
   }, [plannerOpen, mapsReady]);
 
-  // Render waypoint markers & dashed connecting line
+  // Render waypoint markers in planner
   useEffect(() => {
     const gmaps = (window as any).google?.maps;
     const map = mapInstanceRef.current;
@@ -320,6 +431,13 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
   const renderRouteCard = (route: VirtualRoute, isCustom: boolean) => {
     const loop = isLoopRoute(route.points);
     const isSelected = selectedRouteId === route.id;
+    const { pr, count } = getPrAndLastAttempts(routeAttempts, route.id);
+    const attemptsForRoute = routeAttempts
+      .filter((a) => a.routeId === route.id)
+      .sort((a, b) => b.isoDate.localeCompare(a.isoDate));
+    const etappeKm = routeProgress[route.id] ?? 0;
+    const historyOpen = expandedHistoryId === route.id;
+
     return (
       <div
         key={route.id}
@@ -329,13 +447,20 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
           flexDirection: 'column',
           justifyContent: 'space-between',
           gap: 10,
-          borderColor: isSelected ? 'rgba(56, 189, 248, 0.55)' : undefined,
+          borderColor: pr
+            ? 'rgba(251, 191, 36, 0.45)'
+            : isSelected
+            ? 'rgba(56, 189, 248, 0.55)'
+            : undefined,
         }}
       >
         <div>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
             <div>
-              <div style={{ fontWeight: 700, fontSize: 14.5 }}>{route.name}</div>
+              <div style={{ fontWeight: 700, fontSize: 14.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+                {pr && <Trophy size={14} color="#fbbf24" />}
+                {route.name}
+              </div>
               <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 2 }}>{route.region}</div>
             </div>
             <span
@@ -349,23 +474,18 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
                 background: loop ? 'rgba(34, 197, 94, 0.14)' : 'rgba(56, 189, 248, 0.14)',
                 color: loop ? '#4ade80' : '#38bdf8',
               }}
-              title={
-                loop
-                  ? 'Rundkurs: fährt nahtlos unendlich im Kreis (Runde 1, 2, 3...)'
-                  : 'Punkt-zu-Punkt: dreht am Ziel automatisch um (Hin & Zurück)'
-              }
             >
               {loop ? '∞ Rundkurs' : '⇄ Hin & Zurück'}
             </span>
           </div>
 
-          <MiniElevationSvg points={route.points} />
+          <MiniClimbProSvg points={route.points} />
 
           <div
             className="mono"
             style={{
               display: 'flex',
-              gap: 14,
+              gap: 12,
               flexWrap: 'wrap',
               fontSize: 12,
               color: 'var(--text-secondary)',
@@ -377,6 +497,96 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
             <span>Ø {route.avgGradePct} %</span>
             <span>Max {route.maxGradePct} %</span>
           </div>
+
+          {/* PR Best Time Pill */}
+          {pr && (
+            <div
+              className="mono"
+              style={{
+                marginTop: 8,
+                padding: '6px 10px',
+                borderRadius: 8,
+                background: 'rgba(251, 191, 36, 0.10)',
+                border: '1px solid rgba(251, 191, 36, 0.30)',
+                fontSize: 11.5,
+                color: '#fde68a',
+              }}
+            >
+              <strong>PR {formatTimeClock(pr.durationSec)}</strong> · {pr.avgPower} W ({pr.wkg} W/kg) · Ø{' '}
+              {pr.avgHr} bpm · {pr.weightKg} kg
+            </div>
+          )}
+
+          {/* Multi-day Etappe Progress Pill */}
+          {etappeKm > 0.5 && (
+            <div
+              className="mono"
+              style={{
+                marginTop: 6,
+                fontSize: 11.5,
+                color: '#38bdf8',
+              }}
+            >
+              Etappe pausiert bei {etappeKm.toFixed(1)} / {route.distanceKm} km
+            </div>
+          )}
+
+          {/* Expandable Pass / Lap History Table */}
+          {count > 0 && (
+            <div style={{ marginTop: 8 }}>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                style={{ padding: '4px 6px', fontSize: 11.5 }}
+                onClick={() => setExpandedHistoryId(historyOpen ? null : route.id)}
+              >
+                {historyOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                Verlauf ({count} {count === 1 ? 'Fahrt' : 'Fahrten'})
+              </button>
+
+              {historyOpen && (
+                <div
+                  style={{
+                    marginTop: 6,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                    fontSize: 11,
+                  }}
+                >
+                  {attemptsForRoute.slice(0, 6).map((att) => (
+                    <div
+                      key={att.id}
+                      className="mono"
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        flexWrap: 'wrap',
+                        gap: 6,
+                        padding: '5px 8px',
+                        borderRadius: 6,
+                        background:
+                          att.id === pr?.id ? 'rgba(251, 191, 36, 0.12)' : 'rgba(255,255,255,0.03)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      <span>
+                        {att.id === pr?.id ? '★ ' : ''}
+                        {att.date}
+                      </span>
+                      <strong style={{ color: 'var(--text-primary)' }}>{formatTimeClock(att.durationSec)}</strong>
+                      <span>
+                        {att.avgPower} W ({att.wkg} W/kg)
+                      </span>
+                      <span>{att.avgHr} bpm</span>
+                      <span>{att.weightKg} kg</span>
+                      {att.vam > 0 && <span>VAM {att.vam}</span>}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginTop: 4 }}>
@@ -387,7 +597,7 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
             onClick={() => onRideRoute(route.id)}
           >
             <Play size={13} />
-            Auf dieser Strecke fahren
+            {etappeKm > 0.5 ? `Ab km ${etappeKm.toFixed(1)} fahren` : 'Auf dieser Strecke fahren'}
           </button>
           {isCustom && (
             <button
@@ -408,10 +618,9 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
     <>
       <header className="page-header">
         <div>
-          <h1 className="page-title">Strecken & Routenplaner</h1>
+          <h1 className="page-title">Strecken, Pässe & Bestzeiten</h1>
           <p className="page-subtitle">
-            Plane eigene Velorouten mit Google Maps & Höhenprofil, importiere GPX oder wähle Schweizer Klassiker — alle
-            Strecken laufen endlos (Rundkurs oder Hin & Zurück).
+            Schweizer Pass-Sammelkarte, Google Maps Velorouten-Planer, PR-Historie mit Watt/Puls/Gewicht & Live-Ghosts.
           </p>
         </div>
 
@@ -549,14 +758,51 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
         </section>
       )}
 
+      {/* Swiss Pass Trophy Map */}
+      {!plannerOpen && googleMapsApiKey && (
+        <section className="surface-card" style={{ padding: 0, overflow: 'hidden' }}>
+          <div
+            style={{
+              padding: '12px 16px',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: 8,
+              borderBottom: '1px solid var(--border-subtle)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Award size={16} color="#fbbf24" />
+              <strong style={{ fontSize: 14 }}>Schweizer Pass-Sammelkarte</strong>
+              <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
+                Bezwungene Pässe & Strecken leuchten golden · Klicke einen Marker zum Starten
+              </span>
+            </div>
+            <span
+              className="mono"
+              style={{
+                fontSize: 12,
+                fontWeight: 700,
+                padding: '3px 10px',
+                borderRadius: 999,
+                background: 'rgba(251, 191, 36, 0.14)',
+                color: '#fbbf24',
+              }}
+            >
+              ★ {conqueredClassicsCount} / {VIRTUAL_ROUTES.length} Klassiker bezwungen
+            </span>
+          </div>
+          <div ref={trophyMapContainerRef} style={{ width: '100%', height: 260, background: '#0b0d10' }} />
+        </section>
+      )}
+
       {/* User's Saved Cloud Routes */}
       <section style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <h2 style={{ fontSize: 16, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
-            <MapPin size={16} color="#38bdf8" />
-            Deine gespeicherten Strecken ({customRoutes.length})
-          </h2>
-        </div>
+        <h2 style={{ fontSize: 16, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
+          <MapPin size={16} color="#38bdf8" />
+          Deine gespeicherten Strecken ({customRoutes.length})
+        </h2>
 
         {customRoutes.length === 0 ? (
           <div className="surface-card" style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
@@ -567,7 +813,7 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fill, minmax(285px, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(295px, 1fr))',
               gap: 14,
             }}
           >
@@ -585,7 +831,7 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fill, minmax(285px, 1fr))',
+            gridTemplateColumns: 'repeat(auto-fill, minmax(295px, 1fr))',
             gap: 14,
           }}
         >

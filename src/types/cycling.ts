@@ -170,6 +170,28 @@ export interface VirtualRoute {
   points: RoutePoint[];
 }
 
+export interface RouteSplit {
+  distKm: number;
+  sec: number;
+}
+
+export interface RouteAttempt {
+  id: string;
+  routeId: string;
+  routeName: string;
+  date: string; // DD.MM.YYYY
+  isoDate: string; // YYYY-MM-DD
+  durationSec: number;
+  distanceKm: number;
+  elevationGainM: number;
+  avgPower: number;
+  wkg: number;
+  avgHr: number;
+  weightKg: number;
+  vam: number; // Vertical Ascent Meters per hour
+  splits: RouteSplit[];
+}
+
 export interface WhoopDayMetric {
   date: string; // e.g., '01.12'
   recoveryPct: number; // 0-100
