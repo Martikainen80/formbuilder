@@ -124,6 +124,15 @@ export interface WorkoutInterval {
   coachCue?: string;
 }
 
+export interface WorkoutOptionPreview {
+  optionIndex: number; // 0, 1, 2
+  title: string;
+  focusTag: string;
+  durationMin: number;
+  tss: number;
+  selected: boolean;
+}
+
 export interface StructuredWorkout {
   id: string;
   title: string;
@@ -136,6 +145,7 @@ export interface StructuredWorkout {
   completed?: boolean;
   intervals: WorkoutInterval[];
   rationale?: string;
+  options?: WorkoutOptionPreview[];
 }
 
 export interface RoutePoint {

@@ -942,10 +942,10 @@ export default function App() {
                   prev.includes(weekIdx) ? prev.filter((w) => w !== weekIdx) : [...prev, weekIdx]
                 )
               }
-              onCycleWorkoutVariant={(workoutId) =>
+              onSelectWorkoutVariant={(workoutId, optionIndex) =>
                 setWorkoutVariantOverrides((prev) => ({
                   ...prev,
-                  [workoutId]: ((prev[workoutId] ?? 0) + 1) % 4,
+                  [workoutId]: optionIndex,
                 }))
               }
               onResetPlan={() => {

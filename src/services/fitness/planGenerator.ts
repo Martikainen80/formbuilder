@@ -139,9 +139,31 @@ export function getWorkoutScienceBrief(workout: StructuredWorkout): WorkoutScien
     };
   }
 
-  if (t.includes('crisscross') || t.includes('tempo-zu-schwelle') || workout.category === 'Sweet Spot') {
+  if (t.includes('tempo-zu-schwelle')) {
     return {
-      principle: 'Sweet-Spot- & Schwellen-Ökonomie (88–94 % FTP)',
+      principle: 'Progressive Schwellen-Steigerung (82 % → 90 % → 97 % FTP)',
+      physiologicalBenefit:
+        'Steigert die Belastung stufenweise von Tempo über Sweet Spot bis direkt an die Schwelle (97 %) — schult sauberes Pacing, Laktat-Toleranz und Ermüdungsresistenz.',
+      whyScheduled:
+        'Hochwertiger Schwellen-Aufbaureiz, der sich kontrolliert aufbaut und dich optimal auf lange, gleichmässige Anstiege vorbereitet.',
+      executionCue: 'In den ersten 5 Min (82 %) bewusst zurückhalten, damit du die letzten 5 Min bei 97 % FTP sauber und rund durchziehst.',
+    };
+  }
+
+  if (t.includes('crisscross')) {
+    return {
+      principle: 'Sweet Spot Crisscross (88 % FTP + 30s-Spitzen @ 106 %)',
+      physiologicalBenefit:
+        'Die kurzen 30s-Spitzen erzeugen kleine Laktat-Wellen, die dein Muskel in den 88-%-Phasen unter voller Last wieder verstoffwechselt — ein Turbo für die Laktat-Clearance.',
+      whyScheduled:
+        'Besonders kurzweilige Schwellen-Einheit: gleicher aerobe Nutzen wie klassischer Sweet Spot, aber mental viel abwechslungsreicher.',
+      executionCue: 'Die 30s-Spitzen sauber beschleunigen (96 rpm) und danach sofort wieder flüssig auf 88 % einpendeln.',
+    };
+  }
+
+  if (workout.category === 'Sweet Spot') {
+    return {
+      principle: 'Sweet-Spot- & Schwellen-Ökonomie (89–92 % FTP)',
       physiologicalBenefit:
         'Baut in kompakter Zeit enorm viel aerobe Kapazität, Muskel-Ausdauer und Glykogen-Speicher auf — bei moderatem Erschöpfungsgrad.',
       whyScheduled:
@@ -841,11 +863,12 @@ function buildAdaptiveWorkout(
     Math.round(intervals.reduce((s, iv) => s + iv.durationSec, 0) / 60)
   );
   const tss = Math.max(12, Math.round((actualDurationMin / 60) * intensityFactor * intensityFactor * 100));
+  const syncedSubtitle = subtitle.replace(/^\d+\s*min/, `${actualDurationMin} min`);
 
   return {
     id,
     title,
-    subtitle,
+    subtitle: syncedSubtitle,
     category,
     durationMin: actualDurationMin,
     tss,
@@ -1080,6 +1103,38 @@ export function generateMultiWeekPlan(
     let lastDayWasHard = false;
     let ftpTestAssigned = false;
 
+    const buildSlotWithOptions = (
+      slotId: string,
+      day: WeekdayKey,
+      slotType: 'key_vo2' | 'key_sweetspot' | 'key_climb' | 'endurance' | 'recovery' | 'taper_opener',
+      mins: number,
+      baseVariant: number,
+      selectedOffset: number
+    ): StructuredWorkout => {
+      const optionCount = slotType === 'taper_opener' ? 1 : slotType === 'recovery' ? 2 : 3;
+      const safeSelected = ((selectedOffset % optionCount) + optionCount) % optionCount;
+      const active = buildAdaptiveWorkout(slotId, day, slotType, mins, phase, baseVariant + safeSelected);
+      if (optionCount <= 1) return active;
+
+      const options = Array.from({ length: optionCount }, (_, optIdx) => {
+        const preview =
+          optIdx === safeSelected
+            ? active
+            : buildAdaptiveWorkout(`${slotId}-opt-${optIdx}`, day, slotType, mins, phase, baseVariant + optIdx);
+        const sci = getWorkoutScienceBrief(preview);
+        return {
+          optionIndex: optIdx,
+          title: preview.title,
+          focusTag: sci.principle,
+          durationMin: preview.durationMin,
+          tss: preview.tss,
+          selected: optIdx === safeSelected,
+        };
+      });
+
+      return { ...active, options };
+    };
+
     const workouts: StructuredWorkout[] = activeDays.map((day, idx) => {
       let mins = avail[day];
       if (phase === 'Taper') {
@@ -1101,26 +1156,26 @@ export function generateMultiWeekPlan(
       // If current week was rebalanced after a spontaneous heavy ride, convert first key session to recovery/Z2
       if (w === 0 && rebalanceCurrentWeekEasy && idx === 0) {
         lastDayWasHard = false;
-        return buildAdaptiveWorkout(slotId, day, 'recovery', Math.min(45, mins), phase, w + idx + seed + variantOffset);
+        return buildSlotWithOptions(slotId, day, 'recovery', Math.min(45, mins), w + idx + seed, variantOffset);
       }
 
       // Long weekend rides (>= 105 min) default to Z2 Endurance
       if (mins >= 105) {
         lastDayWasHard = false;
-        return buildAdaptiveWorkout(slotId, day, 'endurance', mins, phase, w + idx + 1 + seed + variantOffset);
+        return buildSlotWithOptions(slotId, day, 'endurance', mins, w + idx + 1 + seed, variantOffset);
       }
 
       // Assign up to 2 key sessions per week, avoiding back-to-back hard days
       if (!lastDayWasHard && keyAssigned < keySlots.length) {
         const slot = keySlots[keyAssigned];
-        const variant = w + keyAssigned + seed + variantOffset;
+        const baseVariant = w + keyAssigned + seed;
         keyAssigned += 1;
         lastDayWasHard = slot === 'key_vo2' || slot === 'key_sweetspot' || slot === 'key_climb';
-        return buildAdaptiveWorkout(slotId, day, slot, mins, phase, variant);
+        return buildSlotWithOptions(slotId, day, slot, mins, baseVariant, variantOffset);
       }
 
       lastDayWasHard = false;
-      return buildAdaptiveWorkout(slotId, day, 'endurance', mins, phase, w + idx + seed + variantOffset);
+      return buildSlotWithOptions(slotId, day, 'endurance', mins, w + idx + seed, variantOffset);
     });
 
     const totalMin = workouts.reduce((s, wo) => s + wo.durationMin, 0);

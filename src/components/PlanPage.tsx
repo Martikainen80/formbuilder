@@ -64,7 +64,7 @@ interface PlanPageProps {
   onUpdateDefaultAvailability: (next: WeeklyAvailability) => void;
   onUpdateWeekOverride: (weekIndex: number, next: WeeklyAvailability | null) => void;
   onTogglePauseWeek: (weekIndex: number) => void;
-  onCycleWorkoutVariant: (workoutId: string) => void;
+  onSelectWorkoutVariant: (workoutId: string, optionIndex: number) => void;
   onResetPlan: () => void;
   onAcceptRebalance: () => void;
   onDismissRebalance: () => void;
@@ -90,7 +90,7 @@ export const PlanPage: React.FC<PlanPageProps> = ({
   onUpdateDefaultAvailability,
   onUpdateWeekOverride,
   onTogglePauseWeek,
-  onCycleWorkoutVariant,
+  onSelectWorkoutVariant,
   onResetPlan,
   onAcceptRebalance,
   onDismissRebalance,
@@ -112,6 +112,7 @@ export const PlanPage: React.FC<PlanPageProps> = ({
   const [editingScope, setEditingScope] = useState<'default' | number>('default');
   const [expandedWeek, setExpandedWeek] = useState<number>(0);
   const [openScienceId, setOpenScienceId] = useState<string | null>(null);
+  const [openOptionsId, setOpenOptionsId] = useState<string | null>(null);
   const [openWeekGoalIdx, setOpenWeekGoalIdx] = useState<number | null>(null);
 
   const activeAvail: WeeklyAvailability =
@@ -831,8 +832,10 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                       <div className="list-stack" style={{ marginTop: 12 }}>
                         {week.workouts.map((wo) => {
                           const sciOpen = openScienceId === wo.id;
+                          const optOpen = openOptionsId === wo.id;
                           const sci = sciOpen ? getWorkoutScienceBrief(wo) : null;
                           const isFtpTest = wo.id.includes('-ftp');
+                          const hasOptions = Array.isArray(wo.options) && wo.options.length > 1;
                           return (
                             <div
                               key={wo.id}
@@ -866,22 +869,22 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                                   <button
                                     type="button"
-                                    className="btn btn-ghost btn-sm"
+                                    className={`btn btn-sm ${sciOpen ? 'btn-secondary' : 'btn-ghost'}`}
                                     onClick={() => setOpenScienceId(sciOpen ? null : wo.id)}
                                     title="Sportwissenschaftlicher Detail-Beschrieb"
                                   >
                                     <Info size={13} color="#38bdf8" />
                                     {sciOpen ? 'Schliessen' : 'Warum?'}
                                   </button>
-                                  {!isFtpTest && (
+                                  {hasOptions && !isFtpTest && (
                                     <button
                                       type="button"
-                                      className="btn btn-secondary btn-sm"
-                                      onClick={() => onCycleWorkoutVariant(wo.id)}
-                                      title="Alternative Option für genau dasselbe Wochenziel wählen"
+                                      className={`btn btn-sm ${optOpen ? 'btn-accent' : 'btn-secondary'}`}
+                                      onClick={() => setOpenOptionsId(optOpen ? null : wo.id)}
+                                      title="Wähle aus 3 Optionen für dasselbe Wochenziel"
                                     >
                                       <Shuffle size={12} />
-                                      Alternative
+                                      Optionen ({wo.options!.length})
                                     </button>
                                   )}
                                   {wo.durationMin < 110 && !isFtpTest && (
@@ -910,6 +913,92 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                               </div>
 
                               <WorkoutBars intervals={wo.intervals} height={46} />
+
+                              {optOpen && wo.options && (
+                                <div
+                                  style={{
+                                    marginTop: 10,
+                                    padding: 11,
+                                    borderRadius: 9,
+                                    background: 'var(--bg-canvas)',
+                                    border: '1px solid var(--border-default)',
+                                  }}
+                                >
+                                  <div
+                                    style={{
+                                      fontSize: 11.5,
+                                      fontWeight: 600,
+                                      color: 'var(--text-secondary)',
+                                      marginBottom: 8,
+                                    }}
+                                  >
+                                    Wähle 1 von {wo.options.length} Optionen — alle zahlen auf genau dasselbe Wochenziel ein:
+                                  </div>
+                                  <div
+                                    style={{
+                                      display: 'grid',
+                                      gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))',
+                                      gap: 8,
+                                    }}
+                                  >
+                                    {wo.options.map((opt) => (
+                                      <button
+                                        key={opt.optionIndex}
+                                        type="button"
+                                        onClick={() => onSelectWorkoutVariant(wo.id, opt.optionIndex)}
+                                        style={{
+                                          textAlign: 'left',
+                                          padding: '10px 11px',
+                                          borderRadius: 9,
+                                          background: opt.selected
+                                            ? 'rgba(56, 189, 248, 0.12)'
+                                            : 'var(--bg-surface)',
+                                          border: opt.selected
+                                            ? '1px solid #38bdf8'
+                                            : '1px solid var(--border-subtle)',
+                                          cursor: 'pointer',
+                                        }}
+                                      >
+                                        <div
+                                          style={{
+                                            display: 'flex',
+                                            justifyContent: 'space-between',
+                                            alignItems: 'center',
+                                            gap: 6,
+                                            marginBottom: 4,
+                                          }}
+                                        >
+                                          <span
+                                            style={{
+                                              fontSize: 10.5,
+                                              fontWeight: 700,
+                                              color: opt.selected ? '#4ade80' : 'var(--text-tertiary)',
+                                            }}
+                                          >
+                                            {opt.selected ? '✓ Gewählt' : `Option ${opt.optionIndex + 1}`}
+                                          </span>
+                                          <span className="mono" style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
+                                            {opt.durationMin}m · {opt.tss} TSS
+                                          </span>
+                                        </div>
+                                        <div
+                                          style={{
+                                            fontSize: 12.5,
+                                            fontWeight: 600,
+                                            color: opt.selected ? '#38bdf8' : 'var(--text-primary)',
+                                            marginBottom: 3,
+                                          }}
+                                        >
+                                          {opt.title}
+                                        </div>
+                                        <div style={{ fontSize: 11, color: 'var(--text-tertiary)', lineHeight: 1.35 }}>
+                                          {opt.focusTag}
+                                        </div>
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
 
                               {sci && (
                                 <div
