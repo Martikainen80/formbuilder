@@ -64,7 +64,7 @@ const TrendChart: React.FC<{
             {latest.value} {unit}
           </div>
           <div className="card-meta" style={{ color: isGood ? '#4ade80' : '#f59e0b' }}>
-            {delta >= 0 ? `+${delta}` : delta} {unit} im Verlauf
+            {delta >= 0 ? `+${delta}` : delta} {unit} seit {first.label}
           </div>
         </div>
       </div>
@@ -118,10 +118,25 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
 
   // Power-based rides (oldest -> newest) for Motor Efficiency (Watt per heartbeat)
   const efficiencySeries = useMemo(() => {
+    const parseDateMs = (a: { isoDate?: string; date: string }) => {
+      if (a.isoDate) {
+        const ms = Date.parse(a.isoDate);
+        if (!Number.isNaN(ms)) return ms;
+      }
+      const p = a.date.split('.');
+      if (p.length === 3) {
+        const ms = Date.parse(`${p[2]}-${p[1]}-${p[0]}`);
+        if (!Number.isNaN(ms)) return ms;
+      }
+      return 0;
+    };
+
     const withPower = activities
       .filter((a) => a.normalizedPower > 40 && a.avgHr > 60)
       .map((a) => ({
         label: a.date.slice(0, 5),
+        fullDate: a.date,
+        dateMs: parseDateMs(a),
         title: a.title,
         value: Number((a.efficiencyFactor ?? a.normalizedPower / a.avgHr).toFixed(2)),
       }))
@@ -131,8 +146,10 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
 
   // Simple 3-Pillar Progress Assessment
   const progress = useMemo(() => {
-    // 1. Motor Efficiency (W/bpm)
-    const latestEf = efficiencySeries[efficiencySeries.length - 1]?.value ?? null;
+    // 1. Motor Efficiency (W/bpm) + exact timeframe
+    const firstEfItem = efficiencySeries[0];
+    const latestEfItem = efficiencySeries[efficiencySeries.length - 1];
+    const latestEf = latestEfItem?.value ?? null;
     const baselineEf =
       efficiencySeries.length >= 2
         ? efficiencySeries.slice(0, Math.max(1, Math.floor(efficiencySeries.length / 2))).reduce((s, d) => s + d.value, 0) /
@@ -142,6 +159,18 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
       latestEf && baselineEf && baselineEf > 0
         ? Number((((latestEf - baselineEf) / baselineEf) * 100).toFixed(1))
         : 0;
+
+    const spanDays =
+      firstEfItem && latestEfItem && firstEfItem.dateMs > 0 && latestEfItem.dateMs >= firstEfItem.dateMs
+        ? Math.max(1, Math.round((latestEfItem.dateMs - firstEfItem.dateMs) / 86_400_000))
+        : null;
+    const efSinceLabel = firstEfItem
+      ? spanDays !== null && spanDays >= 14
+        ? `seit ${firstEfItem.fullDate} (${Math.round(spanDays / 7)} Wochen · ${efficiencySeries.length} Fahrten)`
+        : spanDays !== null
+        ? `seit ${firstEfItem.fullDate} (${spanDays} Tage · ${efficiencySeries.length} Fahrten)`
+        : `seit ${firstEfItem.fullDate} (${efficiencySeries.length} Fahrten)`
+      : '';
 
     // 2. WHOOP Body Trend (7d avg vs prior 7d avg)
     const recent7 = whoopHistory.slice(-7);
@@ -176,10 +205,11 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
         headline: 'Aufwärtstrend — du wirst spürbar stärker',
         summary:
           efPctChange > 0
-            ? `Dein Motor liefert ${efPctChange >= 0 ? `+${efPctChange}` : efPctChange} % mehr Watt pro Herzschlag und deine WHOOP-Erholung (${avgRecovery} %) trägt den Aufbau sauber mit.`
-            : `Deine Fitness steigt stabil (Form-Score ${formSummary.formScore}/100) und dein Körper erholt sich zuverlässig (Ø ${avgRecovery} % Recovery).`,
+            ? `Dein Motor liefert ${efPctChange >= 0 ? `+${efPctChange}` : efPctChange} % mehr Watt pro Herzschlag ${efSinceLabel} und deine WHOOP-Erholung (${avgRecovery} % · 7-Tage-Schnitt) trägt den Aufbau sauber mit.`
+            : `Deine Fitness steigt stabil (Form-Score ${formSummary.formScore}/100) und dein Körper erholt sich zuverlässig (Ø ${avgRecovery} % Recovery in den letzten 7 Tagen).`,
         latestEf,
         efPctChange,
+        efSinceLabel,
         r7Rhr,
         rhrDiff,
         r7Hrv,
@@ -191,9 +221,10 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
       return {
         tier: 'recover' as const,
         headline: 'Erholung priorisieren — Körper zeigt Ermüdung',
-        summary: `Dein WHOOP-Schnitt liegt bei ${avgRecovery} % Recovery (Ruhepuls ${r7Rhr} bpm, HRV ${r7Hrv} ms). 2–3 ruhige Tage machen dich jetzt schneller als noch mehr Härte.`,
+        summary: `Dein WHOOP-7-Tage-Schnitt liegt bei ${avgRecovery} % Recovery (Ruhepuls ${r7Rhr} bpm, HRV ${r7Hrv} ms). 2–3 ruhige Tage machen dich jetzt schneller als noch mehr Härte.`,
         latestEf,
         efPctChange,
+        efSinceLabel,
         r7Rhr,
         rhrDiff,
         r7Hrv,
@@ -204,9 +235,12 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
     return {
       tier: 'steady' as const,
       headline: 'Stabiler Aufbau — solide auf Kurs',
-      summary: `Deine Motor-Effizienz (${latestEf ? `${latestEf} W/bpm` : 'wird aufgebaut'}) und deine WHOOP-Werte (${avgRecovery} % Ø Recovery) sind im Gleichgewicht — dranbleiben zahlt sich aus.`,
+      summary: `Deine Motor-Effizienz (${
+        latestEf ? `${latestEf} W/bpm ${efSinceLabel}` : 'wird aufgebaut'
+      }) und deine WHOOP-Werte (${avgRecovery} % Ø Recovery · 7 Tage) sind im Gleichgewicht — dranbleiben zahlt sich aus.`,
       latestEf,
       efPctChange,
+      efSinceLabel,
       r7Rhr,
       rhrDiff,
       r7Hrv,
@@ -309,7 +343,7 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
             </div>
             <div style={{ fontSize: 12, marginTop: 4, color: progress.efPctChange >= 0 ? '#4ade80' : '#f59e0b' }}>
               {progress.latestEf
-                ? `${progress.efPctChange >= 0 ? `+${progress.efPctChange}` : progress.efPctChange} % vs. Start · mehr Watt bei gleichem Puls`
+                ? `${progress.efPctChange >= 0 ? `+${progress.efPctChange}` : progress.efPctChange} % ${progress.efSinceLabel}`
                 : 'Nach 2 Fahrten mit Watt & Puls sichtbar'}
             </div>
           </div>
@@ -359,7 +393,7 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
               </span>
             </div>
             <div style={{ fontSize: 12, marginTop: 4, color: 'var(--text-secondary)' }}>
-              Ruhepuls {progress.rhrDiff <= 0 ? `${progress.rhrDiff}` : `+${progress.rhrDiff}`} bpm · Ø Recovery{' '}
+              Ruhepuls {progress.rhrDiff <= 0 ? `${progress.rhrDiff}` : `+${progress.rhrDiff}`} bpm vs. Vorwoche · Ø Recovery{' '}
               {progress.avgRecovery} %
             </div>
           </div>
