@@ -109,11 +109,16 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
   const svInstanceRef = useRef<any>(null);
   const svServiceRef = useRef<any>(null);
   const polylineRef = useRef<any>(null);
+  const completedPolylineRef = useRef<any>(null);
   const riderMarkerRef = useRef<any>(null);
   const prMarkerRef = useRef<any>(null);
   const lastMarkerRef = useRef<any>(null);
   const pacerMarkerRef = useRef<any>(null);
   const lastSvDistRef = useRef<number>(-999);
+  const lastPanoIdRef = useRef<string | null>(null);
+  const lastSmartZoomRef = useRef<number | null>(null);
+  const manualPanUntilRef = useRef<number>(0);
+  const kmCardRefs = useRef<Record<number, HTMLDivElement | null>>({});
 
   const [mapsReady, setMapsReady] = useState(false);
   const [mapsError, setMapsError] = useState<string | null>(null);
@@ -122,6 +127,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
   const [showKmStrip, setShowKmStrip] = useState(true);
   const [snappedRoute, setSnappedRoute] = useState<VirtualRoute>(route);
   const [weather, setWeather] = useState<LiveLocationWeather | null>(null);
+  const [cameraPaused, setCameraPaused] = useState(false);
 
   // Snap classic Swiss routes (route-*) onto exact real curvy roads once
   useEffect(() => {
@@ -255,7 +261,37 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     };
   }, [apiKey, effectiveView]);
 
-  // Initialize / update Google Map instance
+  // Keep screen awake during active rides or Kino-HUD (hands-free tablet/laptop mode)
+  useEffect(() => {
+    const active = Boolean(hudTelemetry?.isRunning || kinoHud);
+    if (!active || typeof navigator === 'undefined' || !('wakeLock' in navigator)) return;
+    let sentinel: any = null;
+    let cancelled = false;
+
+    const requestLock = async () => {
+      try {
+        sentinel = await (navigator as any).wakeLock.request('screen');
+      } catch {
+        // Ignore browser policy rejections
+      }
+    };
+
+    const handleVisibility = () => {
+      if (!cancelled && document.visibilityState === 'visible') {
+        requestLock();
+      }
+    };
+
+    requestLock();
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', handleVisibility);
+      sentinel?.release?.().catch?.(() => {});
+    };
+  }, [hudTelemetry?.isRunning, kinoHud]);
+
+  // Initialize / update Google Map instance (without resetting center on kinoHud toggle)
   useEffect(() => {
     if (!mapsReady || !showMap || !mapContainerRef.current) return;
     const gmaps = (window as any).google?.maps;
@@ -266,17 +302,24 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     if (!mapInstanceRef.current) {
       mapInstanceRef.current = new gmaps.Map(mapContainerRef.current, {
         center: { lat: start.lat, lng: start.lng },
-        zoom: 15,
+        zoom: 16,
         mapTypeId: 'hybrid',
         tilt: 45,
         heading: 0,
-        disableDefaultUI: false,
+        disableDefaultUI: kinoHud,
         streetViewControl: false,
         fullscreenControl: false,
         mapTypeControl: !kinoHud,
         mapTypeControlOptions: {
           position: gmaps.ControlPosition.TOP_LEFT,
         },
+      });
+      lastSmartZoomRef.current = 16;
+
+      // If user manually drags the map, pause auto-follow for 8s then smoothly resume
+      mapInstanceRef.current.addListener('dragstart', () => {
+        manualPanUntilRef.current = Date.now() + 8000;
+        setCameraPaused(true);
       });
     }
 
@@ -289,8 +332,22 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
       path: activeRoute.points.map((p) => ({ lat: p.lat, lng: p.lng })),
       geodesic: true,
       strokeColor: '#38bdf8',
-      strokeOpacity: 0.92,
+      strokeOpacity: 0.85,
       strokeWeight: 5,
+      zIndex: 2,
+      map,
+    });
+
+    if (completedPolylineRef.current) {
+      completedPolylineRef.current.setMap(null);
+    }
+    completedPolylineRef.current = new gmaps.Polyline({
+      path: [],
+      geodesic: true,
+      strokeColor: '#22c55e',
+      strokeOpacity: 0.96,
+      strokeWeight: 6,
+      zIndex: 5,
       map,
     });
 
@@ -301,12 +358,13 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
         zIndex: 30,
         title: 'Du (Live)',
         icon: {
-          path: gmaps.SymbolPath.CIRCLE,
-          scale: 8.5,
+          path: gmaps.SymbolPath.FORWARD_CLOSED_ARROW,
+          scale: 6.5,
+          rotation: 0,
           fillColor: '#38bdf8',
           fillOpacity: 1,
           strokeColor: '#ffffff',
-          strokeWeight: 3,
+          strokeWeight: 2.5,
         },
       });
     } else {
@@ -315,13 +373,28 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
 
     map.setCenter({ lat: start.lat, lng: start.lng });
     map.setTilt(45);
-  }, [mapsReady, showMap, activeRoute, kinoHud]);
+    manualPanUntilRef.current = 0;
+    setCameraPaused(false);
+  }, [mapsReady, showMap, activeRoute]);
+
+  // Toggle clean distraction-free UI when entering/leaving Kino-HUD without resetting camera position
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+    map.setOptions({
+      disableDefaultUI: kinoHud,
+      mapTypeControl: !kinoHud,
+      zoomControl: !kinoHud,
+    });
+  }, [kinoHud]);
 
   // Clean up map instance when hidden
   useEffect(() => {
     if (!showMap) {
       polylineRef.current?.setMap(null);
       polylineRef.current = null;
+      completedPolylineRef.current?.setMap(null);
+      completedPolylineRef.current = null;
       riderMarkerRef.current?.setMap(null);
       riderMarkerRef.current = null;
       prMarkerRef.current?.setMap(null);
@@ -331,19 +404,75 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
       pacerMarkerRef.current?.setMap(null);
       pacerMarkerRef.current = null;
       mapInstanceRef.current = null;
+      lastSmartZoomRef.current = null;
     }
   }, [showMap]);
 
-  // Move live rider marker smoothly along the endless route
+  // Hands-free Navi camera: directional arrow, completed green track, look-ahead pan & dynamic smart zoom
   useEffect(() => {
     if (!showMap || !mapInstanceRef.current || !riderMarkerRef.current) return;
+    const gmaps = (window as any).google?.maps;
+    const map = mapInstanceRef.current;
     const pos = { lat: currentPoint.lat, lng: currentPoint.lng };
+
     riderMarkerRef.current.setPosition(pos);
-    mapInstanceRef.current.panTo(pos);
-    if (typeof mapInstanceRef.current.setHeading === 'function') {
-      mapInstanceRef.current.setHeading(currentHeading);
+    if (gmaps) {
+      riderMarkerRef.current.setIcon({
+        path: gmaps.SymbolPath.FORWARD_CLOSED_ARROW,
+        scale: 6.5,
+        rotation: currentHeading,
+        fillColor: '#38bdf8',
+        fillOpacity: 1,
+        strokeColor: '#ffffff',
+        strokeWeight: 2.5,
+      });
     }
-  }, [showMap, currentPoint.lat, currentPoint.lng, currentHeading]);
+
+    // Update emerald green conquered-road polyline behind the rider
+    if (completedPolylineRef.current && activeRoute.points.length > 1) {
+      const donePts = activeRoute.points
+        .filter((p) => p.distKm <= endlessPos.routeDistKm)
+        .map((p) => ({ lat: p.lat, lng: p.lng }));
+      donePts.push(pos);
+      completedPolylineRef.current.setPath(donePts);
+    }
+
+    const now = Date.now();
+    if (now < manualPanUntilRef.current) {
+      return;
+    }
+    if (cameraPaused) {
+      setCameraPaused(false);
+    }
+
+    // Look-ahead Navi target: look ~90m ahead on climbs, ~180m ahead on fast flats
+    const lookAheadKm = currentGradePct >= 5 || riderSpeed < 18 ? 0.09 : riderSpeed >= 32 ? 0.18 : 0.13;
+    const aheadPos = getEndlessRoutePosition(activeRoute.points, currentDistanceKm + lookAheadKm).point;
+    map.panTo({ lat: aheadPos.lat, lng: aheadPos.lng });
+
+    // Dynamic smart zoom: closer on Alpine climbs/hairpins, wider on fast flats
+    const targetZoom =
+      currentGradePct >= 6 || riderSpeed < 16 ? 17 : riderSpeed >= 32 && currentGradePct < 2 ? 15 : 16;
+    if (lastSmartZoomRef.current !== targetZoom) {
+      lastSmartZoomRef.current = targetZoom;
+      map.setZoom(targetZoom);
+    }
+
+    if (typeof map.setHeading === 'function') {
+      map.setHeading(currentHeading);
+    }
+  }, [
+    showMap,
+    activeRoute.points,
+    currentDistanceKm,
+    endlessPos.routeDistKm,
+    currentPoint.lat,
+    currentPoint.lng,
+    currentHeading,
+    currentGradePct,
+    riderSpeed,
+    cameraPaused,
+  ]);
 
   // Update PR / Last / Pacer Ghost markers on Google Map
   useEffect(() => {
@@ -429,6 +558,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
         motionTrackingControl: false,
       });
       lastSvDistRef.current = -999;
+      lastPanoIdRef.current = null;
     }
   }, [mapsReady, showStreetView, currentPoint.lat, currentPoint.lng, currentHeading]);
 
@@ -436,14 +566,24 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     if (!showStreetView) {
       svInstanceRef.current = null;
       lastSvDistRef.current = -999;
+      lastPanoIdRef.current = null;
     }
   }, [showStreetView]);
 
-  // Advance Street View position every ~30m along the endless route
+  // Smoothly turn Street View camera into hairpins even between panorama steps
+  useEffect(() => {
+    if (!mapsReady || !showStreetView || !svInstanceRef.current || !svAvailable) return;
+    svInstanceRef.current.setPov({
+      heading: currentHeading,
+      pitch: Math.max(-5, Math.min(10, Math.round(currentGradePct * 0.65))),
+    });
+  }, [mapsReady, showStreetView, svAvailable, currentHeading, currentGradePct]);
+
+  // Advance Street View position every ~20m along the route (zero-flicker pano deduplication)
   useEffect(() => {
     if (!mapsReady || !showStreetView || !svInstanceRef.current || !svServiceRef.current) return;
     const distDeltaKm = Math.abs(currentDistanceKm - lastSvDistRef.current);
-    if (distDeltaKm < 0.03 && lastSvDistRef.current >= 0) return;
+    if (distDeltaKm < 0.02 && lastSvDistRef.current >= 0) return;
 
     lastSvDistRef.current = currentDistanceKm;
     const gmaps = (window as any).google?.maps;
@@ -459,10 +599,14 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
         if (!svInstanceRef.current) return;
         if (status === 'OK' && data?.location?.pano) {
           setSvAvailable(true);
-          svInstanceRef.current.setPano(data.location.pano);
+          const panoId = data.location.pano;
+          if (lastPanoIdRef.current !== panoId) {
+            lastPanoIdRef.current = panoId;
+            svInstanceRef.current.setPano(panoId);
+          }
           svInstanceRef.current.setPov({
             heading: currentHeading,
-            pitch: Math.max(-5, Math.min(10, Math.round(currentGradePct * 0.6))),
+            pitch: Math.max(-5, Math.min(10, Math.round(currentGradePct * 0.65))),
           });
         } else {
           setSvAvailable(false);
@@ -506,6 +650,15 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
   const summitEleM = activeRoute.points[activeRoute.points.length - 1]?.eleM ?? maxEle;
   const remainingEleM = Math.max(0, Math.round(summitEleM - currentPoint.eleM));
   const currentKmIndex = Math.max(1, Math.floor(endlessPos.routeDistKm) + 1);
+
+  // Hands-free auto-scroll of the active KM-Split card into center view
+  useEffect(() => {
+    if (!showKmStrip) return;
+    const card = kmCardRefs.current[currentKmIndex];
+    if (card && typeof card.scrollIntoView === 'function') {
+      card.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    }
+  }, [currentKmIndex, showKmStrip, kinoHud]);
 
   const toSvgPt = (distKm: number, eleM: number) => ({
     x: Math.min(W, Math.max(0, (distKm / maxDist) * W)),
@@ -831,6 +984,34 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                 {showMap && (
                   <div style={{ position: 'relative', height: stageHeight, background: '#0b0d10' }}>
                     <div ref={mapContainerRef} style={{ width: '100%', height: '100%' }} />
+                    {cameraPaused && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        style={{
+                          position: 'absolute',
+                          bottom: 14,
+                          right: 14,
+                          zIndex: 18,
+                          boxShadow: '0 6px 18px rgba(0,0,0,0.45)',
+                        }}
+                        onClick={() => {
+                          manualPanUntilRef.current = 0;
+                          setCameraPaused(false);
+                          if (mapInstanceRef.current) {
+                            const lookAheadKm =
+                              currentGradePct >= 5 || riderSpeed < 18 ? 0.09 : riderSpeed >= 32 ? 0.18 : 0.13;
+                            const aheadPos = getEndlessRoutePosition(
+                              activeRoute.points,
+                              currentDistanceKm + lookAheadKm
+                            ).point;
+                            mapInstanceRef.current.panTo({ lat: aheadPos.lat, lng: aheadPos.lng });
+                          }
+                        }}
+                      >
+                        Kamera zentrieren
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -1050,6 +1231,9 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                   return (
                     <div
                       key={seg.km}
+                      ref={(el) => {
+                        kmCardRefs.current[seg.km] = el;
+                      }}
                       className="mono"
                       style={{
                         flex: '0 0 auto',
