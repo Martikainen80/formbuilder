@@ -57,7 +57,22 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   const tier = getRecoveryTier(latestWhoop.recoveryPct);
   const ringColor = tier === 'green' ? '#22c55e' : tier === 'amber' ? '#f59e0b' : '#ef4444';
 
-  const todayWorkout = workouts[0];
+  const dayKeys = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'] as const;
+  const weekOrder = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'] as const;
+  const todayKey = dayKeys[new Date().getDay()];
+  const todayOrderIdx = weekOrder.indexOf(todayKey);
+
+  const scheduledToday = workouts.find(
+    (w) => w.scheduledDay === todayKey || w.scheduledDay === 'Heute'
+  );
+  const nextScheduledWorkout =
+    workouts.find((w) => {
+      if (!w.scheduledDay) return false;
+      const idx = weekOrder.indexOf(w.scheduledDay as (typeof weekOrder)[number]);
+      return idx > todayOrderIdx;
+    }) ?? workouts[0];
+  const fallbackWorkout = scheduledToday ?? nextScheduledWorkout;
+
   const totalSessions = activities.length;
   const weeklyHours = Number(
     (activities.reduce((sum, a) => sum + a.durationMin, 0) / 60).toFixed(1)
@@ -76,7 +91,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
         <div>
           <h1 className="page-title">Trainingsübersicht</h1>
           <p className="page-subtitle">
-            Whoop-Readiness, live berechnete Form (PMC) und dein heutiges adaptives Training im Blick.
+            Whoop-Readiness, live berechnete Form (PMC) und dein heutiger Tagesplan im Blick.
           </p>
         </div>
         <div className="header-actions">
@@ -91,10 +106,10 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
           <button
             id="btn-overview-start-ride"
             className="btn btn-primary"
-            onClick={() => onStartWorkout(todayWorkout)}
+            onClick={() => onStartWorkout(fallbackWorkout)}
           >
             <Play size={15} />
-            Training starten
+            {scheduledToday ? 'Training starten' : 'Spontan fahren'}
           </button>
         </div>
       </header>
@@ -237,69 +252,146 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
 
       {/* Main Content Split */}
       <section className="grid-main-aside">
-        {/* Today's Recommended Workout */}
+        {/* Today's Recommended Workout OR Rest Day */}
         <div className="surface-card">
-          <div className="card-header">
-            <div>
-              <div className="card-title">Heutige Empfehlung · {todayWorkout.category}</div>
-              <div className="card-meta">{todayWorkout.subtitle}</div>
-            </div>
-            <span className="tag tag-green">Optimal für heute</span>
-          </div>
-
-          <h2 className="display" style={{ fontSize: 21, fontWeight: 700, marginBottom: 8 }}>
-            {todayWorkout.title}
-          </h2>
-
-          <p style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 14 }}>
-            {todayWorkout.rationale || formSummary.explanation}
-          </p>
-
-          <WorkoutBars intervals={todayWorkout.intervals} height={82} />
-
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              marginTop: 16,
-              paddingTop: 14,
-              borderTop: '1px solid var(--border-subtle)',
-              flexWrap: 'wrap',
-              gap: 12,
-            }}
-          >
-            <div style={{ display: 'flex', gap: 18 }}>
-              <div className="mini-stat">
-                <span className="mini-stat-label">Dauer</span>
-                <span className="mini-stat-val">{todayWorkout.durationMin} min</span>
+          {scheduledToday ? (
+            <>
+              <div className="card-header">
+                <div>
+                  <div className="card-title">
+                    Heutiges Training ({todayKey}) · {scheduledToday.category}
+                  </div>
+                  <div className="card-meta">{scheduledToday.subtitle}</div>
+                </div>
+                <span className="tag tag-green">Geplant für heute</span>
               </div>
-              <div className="mini-stat">
-                <span className="mini-stat-label">Belastung</span>
-                <span className="mini-stat-val">{todayWorkout.tss} TSS</span>
-              </div>
-              <div className="mini-stat">
-                <span className="mini-stat-label">Intensität</span>
-                <span className="mini-stat-val">IF {todayWorkout.intensityFactor}</span>
-              </div>
-            </div>
 
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <button
-                className="btn btn-secondary btn-sm"
-                onClick={() => onStartWorkout(buildSpontaneousExtendedWorkout(todayWorkout, 120))}
+              <h2 className="display" style={{ fontSize: 21, fontWeight: 700, marginBottom: 8 }}>
+                {scheduledToday.title}
+              </h2>
+
+              <p style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 14 }}>
+                {scheduledToday.rationale || formSummary.explanation}
+              </p>
+
+              <WorkoutBars intervals={scheduledToday.intervals} height={82} />
+
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  marginTop: 16,
+                  paddingTop: 14,
+                  borderTop: '1px solid var(--border-subtle)',
+                  flexWrap: 'wrap',
+                  gap: 12,
+                }}
               >
-                Spontan 120 min
-              </button>
-              <button className="btn btn-secondary btn-sm" onClick={() => onNavigate('coach')}>
-                Mit Gemini anpassen
-              </button>
-              <button className="btn btn-accent btn-sm" onClick={() => onStartWorkout(todayWorkout)}>
-                <Play size={14} />
-                Im Cockpit starten
-              </button>
-            </div>
-          </div>
+                <div style={{ display: 'flex', gap: 18 }}>
+                  <div className="mini-stat">
+                    <span className="mini-stat-label">Dauer</span>
+                    <span className="mini-stat-val">{scheduledToday.durationMin} min</span>
+                  </div>
+                  <div className="mini-stat">
+                    <span className="mini-stat-label">Belastung</span>
+                    <span className="mini-stat-val">{scheduledToday.tss} TSS</span>
+                  </div>
+                  <div className="mini-stat">
+                    <span className="mini-stat-label">Intensität</span>
+                    <span className="mini-stat-val">IF {scheduledToday.intensityFactor}</span>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => onStartWorkout(buildSpontaneousExtendedWorkout(scheduledToday, 120))}
+                  >
+                    Spontan 120 min
+                  </button>
+                  <button className="btn btn-secondary btn-sm" onClick={() => onNavigate('coach')}>
+                    Mit Gemini anpassen
+                  </button>
+                  <button className="btn btn-accent btn-sm" onClick={() => onStartWorkout(scheduledToday)}>
+                    <Play size={14} />
+                    Im Cockpit starten
+                  </button>
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="card-header">
+                <div>
+                  <div className="card-title">Heute ({todayKey}) · Ruhetag</div>
+                  <div className="card-meta">Laut deinem Wochenplan steht heute kein Training an</div>
+                </div>
+                <span className="tag tag-green">Regeneration</span>
+              </div>
+
+              <h2 className="display" style={{ fontSize: 21, fontWeight: 700, marginBottom: 8 }}>
+                Ruhetag — heute baust du Form auf
+              </h2>
+
+              <p style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 16, lineHeight: 1.55 }}>
+                Erholung ist der Moment, in dem dein Körper die letzten Trainingsreize in echte Leistungssteigerung
+                umwandelt. Gönn den Beinen Ruhe, achte auf Schlaf & Hydration.
+              </p>
+
+              {nextScheduledWorkout && (
+                <div
+                  style={{
+                    padding: 14,
+                    borderRadius: 12,
+                    background: 'var(--bg-canvas)',
+                    border: '1px solid var(--border-subtle)',
+                    marginBottom: 14,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 8,
+                      flexWrap: 'wrap',
+                      marginBottom: 6,
+                    }}
+                  >
+                    <span style={{ fontSize: 11.5, color: 'var(--text-tertiary)', fontWeight: 600 }}>
+                      NÄCHSTES GEPLANTES TRAINING ({nextScheduledWorkout.scheduledDay ?? 'Wochenplan'})
+                    </span>
+                    <span className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                      {nextScheduledWorkout.durationMin} min · {nextScheduledWorkout.tss} TSS
+                    </span>
+                  </div>
+                  <div style={{ fontWeight: 600, fontSize: 14.5, marginBottom: 8 }}>
+                    {nextScheduledWorkout.title}
+                  </div>
+                  <WorkoutBars intervals={nextScheduledWorkout.intervals} height={54} />
+                </div>
+              )}
+
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                <button className="btn btn-secondary btn-sm" onClick={() => onNavigate('plan')}>
+                  Wochenplan öffnen
+                </button>
+                <button className="btn btn-secondary btn-sm" onClick={() => onNavigate('coach')}>
+                  Mit Gemini umplanen
+                </button>
+                {nextScheduledWorkout && (
+                  <button
+                    className="btn btn-accent btn-sm"
+                    onClick={() => onStartWorkout(nextScheduledWorkout)}
+                  >
+                    <Play size={14} />
+                    Spontan vorziehen
+                  </button>
+                )}
+              </div>
+            </>
+          )}
         </div>
 
         {/* Whoop Readiness Card */}
