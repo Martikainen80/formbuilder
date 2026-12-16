@@ -1,19 +1,22 @@
 import React, { useState } from 'react';
 import {
-  Calendar,
+  Award,
   ChevronDown,
   ChevronRight,
   Clock,
   Flag,
   Mountain,
+  Palmtree,
   Play,
   Plus,
+  RefreshCw,
+  RotateCcw,
   Sparkles,
-  Target,
   Trash2,
   Zap,
 } from 'lucide-react';
 import { PHASE_META, SEASON_FOCUS_META } from '../services/fitness/pmcEngine';
+import { evaluateFitnessProfile } from '../services/fitness/physiologyEngine';
 import {
   AVAILABILITY_PRESETS,
   buildSpontaneousExtendedWorkout,
@@ -35,6 +38,7 @@ import type {
   WeekdayKey,
   WeeklyAvailability,
 } from '../types/cycling';
+import { NumberField } from './NumberField';
 import { PmcChart } from './PmcChart';
 import { WorkoutBars } from './WorkoutBars';
 
@@ -46,12 +50,16 @@ interface PlanPageProps {
   plannedWeeks: PlannedWeek[];
   defaultAvailability: WeeklyAvailability;
   weekOverrides: Record<number, WeeklyAvailability>;
+  pauseWeeks: number[];
   rebalanceSuggestion: RebalanceSuggestion | null;
   pmcSeries: PmcPoint[];
   formSummary: FormSummary;
   onUpdateSeasonPlan: (next: SeasonPlan) => void;
   onUpdateDefaultAvailability: (next: WeeklyAvailability) => void;
   onUpdateWeekOverride: (weekIndex: number, next: WeeklyAvailability | null) => void;
+  onTogglePauseWeek: (weekIndex: number) => void;
+  onRegeneratePlan: () => void;
+  onResetPlan: () => void;
   onAcceptRebalance: () => void;
   onDismissRebalance: () => void;
   onAddEvent: (event: SeasonEvent) => void;
@@ -70,12 +78,16 @@ export const PlanPage: React.FC<PlanPageProps> = ({
   plannedWeeks,
   defaultAvailability,
   weekOverrides,
+  pauseWeeks,
   rebalanceSuggestion,
   pmcSeries,
   formSummary,
   onUpdateSeasonPlan,
   onUpdateDefaultAvailability,
   onUpdateWeekOverride,
+  onTogglePauseWeek,
+  onRegeneratePlan,
+  onResetPlan,
   onAcceptRebalance,
   onDismissRebalance,
   onAddEvent,
@@ -84,6 +96,8 @@ export const PlanPage: React.FC<PlanPageProps> = ({
   onNavigate,
 }) => {
   const [showAddForm, setShowAddForm] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [showPmcForecast, setShowPmcForecast] = useState(false);
   const [newName, setNewName] = useState('');
   const [newDate, setNewDate] = useState('2027-07-18');
   const [newPriority, setNewPriority] = useState<EventPriority>('A');
@@ -91,7 +105,6 @@ export const PlanPage: React.FC<PlanPageProps> = ({
   const [newDist, setNewDist] = useState(125);
   const [newElev, setNewElev] = useState(3100);
 
-  // 'default' edits defaultAvailability; a number edits a specific week override
   const [editingScope, setEditingScope] = useState<'default' | number>('default');
   const [expandedWeek, setExpandedWeek] = useState<number>(0);
 
@@ -106,8 +119,32 @@ export const PlanPage: React.FC<PlanPageProps> = ({
 
   const totalTimelineWeeks = Math.max(1, timeline.reduce((s, b) => s + b.weeks, 0));
   const sortedEvents = [...events].sort((a, b) => a.date.localeCompare(b.date));
-  const currentWeek = plannedWeeks[0];
-  const firstWorkout = currentWeek?.workouts[0];
+  const pauseSet = new Set(pauseWeeks);
+
+  const fitEval = evaluateFitnessProfile(
+    profile.weightKg,
+    profile.heightCm || 179,
+    profile.sex || 'male',
+    profile.powerBests ?? { s5: 945, m1: 465, m5: 328, ftp: profile.ftp }
+  );
+
+  const goalMode = seasonPlan.goalMode ?? (events.some((e) => e.priority === 'A') ? 'event' : 'tier_upgrade');
+  const targetFtp = seasonPlan.targetFtp ?? fitEval.targetFtpForNext;
+  const tierProgressPct = Math.max(5, fitEval.progressToNextPct);
+
+  const handleSelectTierUpgradeGoal = () => {
+    const nextTarget = fitEval.nextTier ? profile.ftp + fitEval.wattsNeededForNext : profile.ftp + 15;
+    const goalText = fitEval.nextTier
+      ? `Aufstieg auf Stufe ${fitEval.nextTier.level} (${fitEval.nextTier.name} · ${nextTarget} W FTP)`
+      : `Top-Leistungsniveau weiter ausbauen (${nextTarget} W FTP)`;
+    onUpdateSeasonPlan({
+      ...seasonPlan,
+      goalMode: 'tier_upgrade',
+      focus: 'ftp',
+      targetFtp: nextTarget,
+      goalStatement: goalText,
+    });
+  };
 
   const handleDayMinutesChange = (day: WeekdayKey, mins: number) => {
     const next = { ...activeAvail, [day]: mins };
@@ -139,251 +176,232 @@ export const PlanPage: React.FC<PlanPageProps> = ({
       date: newDate,
       priority: newPriority,
       discipline: newDiscipline,
-      distanceKm: Math.max(5, Number(newDist) || 80),
-      elevationM: Math.max(0, Number(newElev) || 1000),
+      distanceKm: Math.max(5, newDist || 80),
+      elevationM: Math.max(0, newElev || 1000),
     });
+    onUpdateSeasonPlan({ ...seasonPlan, goalMode: 'event' });
     setNewName('');
     setShowAddForm(false);
   };
+
+  const stepBadge = (num: number, label: string) => (
+    <span
+      className="tag tag-blue"
+      style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.02em' }}
+    >
+      SCHRITT {num} · {label}
+    </span>
+  );
 
   return (
     <>
       <header className="page-header">
         <div>
-          <h1 className="page-title">Jahres- & Wochenplanung</h1>
+          <h1 className="page-title">Saison & Trainingsplan</h1>
           <p className="page-subtitle">
-            Flexible Mo–So Verfügbarkeit, spontane Langfahrten & alle geplanten Wochen bis zu deinem Saisonhighlight.
+            In 3 einfachen Schritten zu deinem adaptiven Plan — nach Norwegischer 80/20-Methode, inkl. Deloads, Pausenwochen & FTP-Tests.
           </p>
         </div>
         <div className="header-actions">
-          <button className="btn btn-secondary" onClick={() => setShowAddForm((v) => !v)}>
-            <Plus size={15} />
-            Saisonhighlight hinzufügen
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={onRegeneratePlan}
+            title="Rotiert frische WorldTour- & Norwegische Workout-Varianten bei gleichem Wochenfokus"
+          >
+            <RefreshCw size={14} />
+            Neu generieren
           </button>
-          <button className="btn btn-primary" onClick={() => onNavigate('coach')}>
-            <Sparkles size={15} />
-            Mit Gemini abstimmen
+
+          {!confirmReset ? (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => setConfirmReset(true)}
+              title="Saisonplan, Events und Pausenwochen sauber zurücksetzen"
+            >
+              <RotateCcw size={14} />
+              Plan löschen
+            </button>
+          ) : (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                onClick={() => {
+                  onResetPlan();
+                  setConfirmReset(false);
+                }}
+              >
+                Wirklich zurücksetzen
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setConfirmReset(false)}
+              >
+                Abbrechen
+              </button>
+            </div>
+          )}
+
+          <button type="button" className="btn btn-accent btn-sm" onClick={() => onNavigate('coach')}>
+            <Sparkles size={14} />
+            Coach fragen
           </button>
         </div>
       </header>
 
-      {/* Spontaneous Extra-Ride Rebalance Suggestion */}
+      {/* Spontaneous Ride Rebalance Notice */}
       {rebalanceSuggestion && !rebalanceSuggestion.applied && (
-        <div className="notice-banner warn" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
+        <div
+          className="notice-banner warn"
+          style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}
+        >
           <div>
-            <strong>Automatische Wochen-Anpassung empfohlen:</strong> {rebalanceSuggestion.message}
+            <strong>Spontane Langfahrt erkannt:</strong> {rebalanceSuggestion.message}
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             <button className="btn btn-accent btn-sm" onClick={onAcceptRebalance}>
-              Woche anpassen
+              Woche entlasten
             </button>
             <button className="btn btn-ghost btn-sm" onClick={onDismissRebalance}>
-              Plan behalten
+              Behalten
             </button>
           </div>
         </div>
       )}
 
-      {/* Weekly Availability Editor (Mo–So) + Spontaneous Long Ride */}
+      {/* ==================== SCHRITT 1: DEIN ZIEL ==================== */}
       <section className="surface-card">
         <div className="card-header" style={{ flexWrap: 'wrap', gap: 10 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Clock size={16} color="#38bdf8" />
-            <div>
-              <div className="card-title">Wann & wie lange kannst du trainieren? (Mo–So)</div>
-              <div className="card-meta">
-                Alle Workouts & Intervalle passen sich sofort an deine freien Tage, Minuten & aktuelle FTP ({profile.ftp} W) an.
+          <div>
+            <div style={{ marginBottom: 6 }}>{stepBadge(1, 'DEIN ZIEL')}</div>
+            <span className="card-title">Worauf trainierst du hin?</span>
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className={`btn btn-sm ${goalMode === 'event' ? 'btn-accent' : 'btn-secondary'}`}
+              onClick={() => onUpdateSeasonPlan({ ...seasonPlan, goalMode: 'event' })}
+            >
+              <Flag size={13} />
+              Saisonhighlight (Rennen / Pass)
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${goalMode === 'tier_upgrade' ? 'btn-accent' : 'btn-secondary'}`}
+              onClick={handleSelectTierUpgradeGoal}
+            >
+              <Award size={13} />
+              Um 1 Stufe verbessern
+            </button>
+          </div>
+        </div>
+
+        {/* Tier Upgrade Progress Banner when in tier_upgrade mode */}
+        {goalMode === 'tier_upgrade' && (
+          <div
+            style={{
+              padding: 14,
+              borderRadius: 12,
+              background: 'linear-gradient(135deg, rgba(167, 139, 250, 0.10), rgba(15, 23, 42, 0.5))',
+              border: '1px solid rgba(167, 139, 250, 0.3)',
+              marginBottom: 16,
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 10,
+                flexWrap: 'wrap',
+                marginBottom: 8,
+              }}
+            >
+              <div>
+                <div style={{ fontSize: 13.5, fontWeight: 700 }}>
+                  Stufe {fitEval.currentTier.level}: {fitEval.currentTier.name}
+                  {fitEval.nextTier ? ` → Stufe ${fitEval.nextTier.level}: ${fitEval.nextTier.name}` : ' (Top-Stufe!)'}
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
+                  3:1-Makrozyklus mit automatischem FTP-Test alle 5 Wochen · Aktuell {profile.ftp} W ({fitEval.ftpWkg} W/kg) → Ziel {targetFtp} W
+                </div>
               </div>
+              <span className="tag tag-blue mono">
+                {fitEval.nextTier ? `noch +${fitEval.wattsNeededForNext} W` : 'Max-Stufe ✓'}
+              </span>
+            </div>
+            <div
+              style={{
+                height: 8,
+                borderRadius: 999,
+                background: 'rgba(255,255,255,0.08)',
+                overflow: 'hidden',
+              }}
+            >
+              <div
+                style={{
+                  width: `${tierProgressPct}%`,
+                  height: '100%',
+                  background: 'linear-gradient(90deg, #38bdf8, #a78bfa)',
+                  borderRadius: 999,
+                }}
+              />
             </div>
           </div>
+        )}
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <select
-              aria-label="Woche für Zeitplan wählen"
-              className="text-input"
-              style={{ width: 'auto', padding: '6px 10px', fontSize: 12 }}
-              value={editingScope === 'default' ? 'default' : String(editingScope)}
-              onChange={(e) =>
-                setEditingScope(e.target.value === 'default' ? 'default' : Number(e.target.value))
-              }
-            >
-              <option value="default">Standard-Woche (alle Wochen)</option>
-              {plannedWeeks.map((pw) => (
-                <option key={pw.weekIndex} value={pw.weekIndex}>
-                  Nur {pw.label} ({pw.dateRange})
-                </option>
-              ))}
-            </select>
-
-            <span className="tag tag-blue mono">{activeTotalHours} h / Woche</span>
-          </div>
-        </div>
-
-        {/* Quick Presets */}
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 14, alignItems: 'center' }}>
-          <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>Schnellwahl:</span>
-          {AVAILABILITY_PRESETS.map((p) => (
-            <button
-              key={p.label}
-              type="button"
-              className="prompt-chip"
-              onClick={() => handleApplyPreset(p.values)}
-            >
-              {p.label} ({p.hours})
-            </button>
-          ))}
-          {editingScope !== 'default' && weekOverrides[editingScope] && (
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={() => onUpdateWeekOverride(editingScope, null)}
-            >
-              Zurück auf Standard
-            </button>
-          )}
-        </div>
-
-        {/* 7-Day Availability Grid */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', gap: 8 }}>
-          {WEEKDAYS.map((day) => {
-            const mins = activeAvail[day] ?? 0;
-            const isActive = mins > 0;
+        {/* Focus Selector + Goal Statement */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8, marginBottom: 14 }}>
+          {(Object.keys(SEASON_FOCUS_META) as SeasonFocus[]).map((fk) => {
+            const meta = SEASON_FOCUS_META[fk];
+            const active = seasonPlan.focus === fk;
             return (
-              <div
-                key={day}
+              <button
+                key={fk}
+                type="button"
+                onClick={() => onUpdateSeasonPlan({ ...seasonPlan, focus: fk })}
                 style={{
-                  padding: '10px 10px',
+                  textAlign: 'left',
+                  padding: '10px 12px',
                   borderRadius: 10,
-                  background: isActive ? 'var(--bg-surface-elevated)' : 'var(--bg-canvas)',
-                  border: `1px solid ${isActive ? 'rgba(56, 189, 248, 0.35)' : 'var(--border-subtle)'}`,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
+                  background: active ? 'rgba(56, 189, 248, 0.12)' : 'var(--bg-canvas)',
+                  border: active ? '1px solid #38bdf8' : '1px solid var(--border-subtle)',
+                  cursor: 'pointer',
                 }}
               >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <strong style={{ fontSize: 13 }}>{day}</strong>
-                  <span style={{ fontSize: 10.5, color: isActive ? '#38bdf8' : 'var(--text-tertiary)' }}>
-                    {isActive ? 'Training' : 'Ruhetag'}
-                  </span>
+                <div style={{ fontWeight: 600, fontSize: 13, color: active ? '#38bdf8' : 'var(--text-primary)' }}>
+                  {meta.short}
                 </div>
-
-                <select
-                  aria-label={`Trainingszeit ${day}`}
-                  className="text-input mono"
-                  style={{ padding: '5px 7px', fontSize: 12 }}
-                  value={mins}
-                  onChange={(e) => handleDayMinutesChange(day, Number(e.target.value))}
-                >
-                  {MINUTE_OPTIONS.map((m) => (
-                    <option key={m} value={m}>
-                      {m === 0 ? 'Ruhetag' : `${m} min`}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)', marginTop: 2 }}>
+                  {meta.keyWorkouts}
+                </div>
+              </button>
             );
           })}
         </div>
 
-        {/* Spontaneous Long Ride Quick Action */}
-        {firstWorkout && (
-          <div
-            style={{
-              marginTop: 14,
-              paddingTop: 14,
-              borderTop: '1px solid var(--border-subtle)',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              flexWrap: 'wrap',
-              gap: 10,
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Zap size={15} color="#22c55e" />
-              <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                <strong style={{ color: 'var(--text-primary)' }}>Heute spontan mehr Zeit?</strong> Verlängere dein
-                nächstes Training sauber mit Z2-Grundlage (ohne Übertraining):
-              </span>
+        {/* Events List (A / B / C) + Quick Add */}
+        <div
+          style={{
+            paddingTop: 12,
+            borderTop: '1px solid var(--border-subtle)',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
+            <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-secondary)' }}>
+              Saisonhighlights (A = Hauptziel mit Taper · B/C = Vorbereitung)
             </div>
-
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {[90, 120, 150].map((targetMin) => (
-                <button
-                  key={targetMin}
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => onStartWorkout(buildSpontaneousExtendedWorkout(firstWorkout, targetMin))}
-                >
-                  <Play size={12} />
-                  Spontan {targetMin} min
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-      </section>
-
-      {/* Level 1 & Level 2 Split */}
-      <section className="grid-2">
-        {/* Ebene 1: Jahresfokus */}
-        <div className="surface-card">
-          <div className="card-header">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Target size={16} color="#38bdf8" />
-              <span className="card-title">Ebene 1 · Jahresfokus {seasonPlan.year}</span>
-            </div>
-            <span className="tag tag-blue">{SEASON_FOCUS_META[seasonPlan.focus].short}</span>
-          </div>
-
-          <div className="field" style={{ marginBottom: 12 }}>
-            <label htmlFor="select-season-focus">Generelles Saisonziel</label>
-            <select
-              id="select-season-focus"
-              className="text-input"
-              value={seasonPlan.focus}
-              onChange={(e) =>
-                onUpdateSeasonPlan({ ...seasonPlan, focus: e.target.value as SeasonFocus })
-              }
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setShowAddForm((v) => !v)}
             >
-              {(Object.keys(SEASON_FOCUS_META) as SeasonFocus[]).map((k) => (
-                <option key={k} value={k}>
-                  {SEASON_FOCUS_META[k].label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="field" style={{ marginBottom: 10 }}>
-            <label htmlFor="input-goal-statement">Persönliches Saisonziel (Kontext für Gemini)</label>
-            <input
-              id="input-goal-statement"
-              type="text"
-              className="text-input"
-              placeholder="z.B. 2027 stärker am Berg werden (4.0 W/kg)"
-              value={seasonPlan.goalStatement}
-              onChange={(e) => onUpdateSeasonPlan({ ...seasonPlan, goalStatement: e.target.value })}
-            />
-          </div>
-
-          <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-            {SEASON_FOCUS_META[seasonPlan.focus].description}
-          </div>
-        </div>
-
-        {/* Ebene 2: Saisonhighlights (A/B/C Events) */}
-        <div className="surface-card">
-          <div className="card-header">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Flag size={16} color="#22c55e" />
-              <span className="card-title">Ebene 2 · Saisonhighlights (A / B / C)</span>
-            </div>
-            {formSummary.daysToNextAEvent !== undefined ? (
-              <span className="tag tag-green mono">Noch {formSummary.daysToNextAEvent} Tage bis Peak</span>
-            ) : (
-              <span className="tag">3:1 Block-Modus aktiv</span>
-            )}
+              <Plus size={13} />
+              {showAddForm ? 'Schliessen' : 'Ziel-Event hinzufügen'}
+            </button>
           </div>
 
           {showAddForm && (
@@ -395,19 +413,16 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                 background: 'var(--bg-canvas)',
                 border: '1px solid var(--border-default)',
                 marginBottom: 12,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 10,
               }}
             >
               <div className="form-grid">
                 <div className="field">
-                  <label htmlFor="evt-name">Event / Highlight</label>
+                  <label htmlFor="evt-name">Name des Events</label>
                   <input
                     id="evt-name"
                     type="text"
                     className="text-input"
-                    placeholder="z.B. Alpenbrevet / Ötztaler / Pässefahrt"
+                    placeholder="z. B. Alpenbrevet Silber / Gotthard"
                     value={newName}
                     onChange={(e) => setNewName(e.target.value)}
                     required
@@ -432,13 +447,13 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                     value={newPriority}
                     onChange={(e) => setNewPriority(e.target.value as EventPriority)}
                   >
-                    <option value="A">A-Highlight (Voller Peak & Taper)</option>
-                    <option value="B">B-Event (Zwischenziel / Mini-Taper)</option>
-                    <option value="C">C-Event (Trainingswettkampf)</option>
+                    <option value="A">A-Highlight (voller Form-Peak & Taper)</option>
+                    <option value="B">B-Rennen (wichtiger Test)</option>
+                    <option value="C">C-Event (aus dem Training)</option>
                   </select>
                 </div>
                 <div className="field">
-                  <label htmlFor="evt-disc">Typ</label>
+                  <label htmlFor="evt-disc">Disziplin</label>
                   <select
                     id="evt-disc"
                     className="text-input"
@@ -454,80 +469,52 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                 </div>
                 <div className="field">
                   <label htmlFor="evt-dist">Distanz (km)</label>
-                  <input
-                    id="evt-dist"
-                    type="number"
-                    className="text-input mono"
-                    value={newDist}
-                    onChange={(e) => setNewDist(Number(e.target.value))}
-                  />
+                  <NumberField id="evt-dist" value={newDist} min={5} max={400} onCommit={setNewDist} />
                 </div>
                 <div className="field">
                   <label htmlFor="evt-elev">Höhenmeter (hm)</label>
-                  <input
-                    id="evt-elev"
-                    type="number"
-                    className="text-input mono"
-                    value={newElev}
-                    onChange={(e) => setNewElev(Number(e.target.value))}
-                  />
+                  <NumberField id="evt-elev" value={newElev} min={0} max={9000} onCommit={setNewElev} />
                 </div>
               </div>
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
                 <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowAddForm(false)}>
                   Abbrechen
                 </button>
                 <button type="submit" className="btn btn-accent btn-sm">
-                  Highlight speichern
+                  Event speichern
                 </button>
               </div>
             </form>
           )}
 
           {sortedEvents.length === 0 ? (
-            <div style={{ fontSize: 13, color: 'var(--text-secondary)', padding: '12px 0' }}>
-              Kein Rennen eingetragen — FormBuilder plant automatisch strukturierte 3:1-Blöcke passend zu deinem
-              Jahresfokus.
+            <div style={{ fontSize: 12.5, color: 'var(--text-tertiary)', padding: '6px 0' }}>
+              Kein festes Rennen eingetragen — dein Plan läuft im konstanten <strong>3:1-Aufbauzyklus</strong> (inkl. FTP-Test alle 5 Wochen).
             </div>
           ) : (
             <div className="list-stack">
               {sortedEvents.map((evt) => (
-                <div key={evt.id} className="list-row" style={{ padding: '11px 13px' }}>
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <span
-                        className={`tag ${
-                          evt.priority === 'A' ? 'tag-green' : evt.priority === 'B' ? 'tag-amber' : ''
-                        }`}
-                      >
-                        {evt.priority}-Event
-                      </span>
-                      <strong style={{ fontSize: 13.5 }}>{evt.name}</strong>
-                    </div>
-                    <div
-                      style={{
-                        fontSize: 12,
-                        color: 'var(--text-tertiary)',
-                        marginTop: 4,
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 10,
-                        flexWrap: 'wrap',
-                      }}
+                <div key={evt.id} className="list-row" style={{ padding: '10px 12px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                    <span
+                      className={`tag ${
+                        evt.priority === 'A' ? 'tag-green' : evt.priority === 'B' ? 'tag-blue' : 'tag-amber'
+                      }`}
                     >
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                        <Calendar size={12} /> {evt.date.split('-').reverse().join('.')}
-                      </span>
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                        <Mountain size={12} /> {evt.distanceKm} km · {evt.elevationM} hm
-                      </span>
-                      <span>{evt.discipline}</span>
+                      {evt.priority}-Event
+                    </span>
+                    <div>
+                      <div style={{ fontWeight: 600, fontSize: 13.5 }}>{evt.name}</div>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
+                        {evt.date.split('-').reverse().join('.')} · {evt.distanceKm} km · {evt.elevationM} hm · {evt.discipline}
+                      </div>
                     </div>
                   </div>
                   <button
+                    type="button"
                     className="btn btn-ghost btn-sm"
                     onClick={() => onDeleteEvent(evt.id)}
-                    aria-label={`${evt.name} entfernen`}
+                    title="Event löschen"
                   >
                     <Trash2 size={14} />
                   </button>
@@ -536,168 +523,334 @@ export const PlanPage: React.FC<PlanPageProps> = ({
             </div>
           )}
         </div>
+
+        {/* Visual Periodization Blocks Bar (including multi-event transition blocks!) */}
+        <div style={{ marginTop: 16, paddingTop: 14, borderTop: '1px solid var(--border-subtle)' }}>
+          <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 8 }}>
+            Automatische Trainingsblöcke ({totalTimelineWeeks} Wochen)
+          </div>
+          <div style={{ display: 'flex', gap: 4, borderRadius: 10, overflow: 'hidden', marginBottom: 10 }}>
+            {timeline.map((blk, i) => {
+              const meta = PHASE_META[blk.phase];
+              const pct = Math.max(8, (blk.weeks / totalTimelineWeeks) * 100);
+              return (
+                <div
+                  key={`${blk.phase}-${i}`}
+                  title={`${blk.label}: ${blk.weeks} Wochen · ${blk.focusDescription}`}
+                  style={{
+                    width: `${pct}%`,
+                    padding: '8px 10px',
+                    background: meta.bg,
+                    borderBottom: `3px solid ${meta.color}`,
+                    minWidth: 0,
+                  }}
+                >
+                  <div
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 700,
+                      color: meta.color,
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                    }}
+                  >
+                    {blk.phase} · {blk.weeks}W
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
       </section>
 
-      {/* Multi-Week Roadmap up to Next Highlight */}
+      {/* ==================== SCHRITT 2: DEINE ZEIT ==================== */}
       <section className="surface-card">
-        <div className="card-header" style={{ flexWrap: 'wrap', gap: 8 }}>
+        <div className="card-header" style={{ flexWrap: 'wrap', gap: 10 }}>
           <div>
-            <div className="card-title">
-              Alle geplanten Trainings bis zum Ziel ({plannedWeeks.length} Wochen-Vorschau)
-            </div>
+            <div style={{ marginBottom: 6 }}>{stepBadge(2, 'DEINE ZEIT')}</div>
+            <span className="card-title">
+              Wann kannst du trainieren? ({activeTotalHours} h / Woche)
+            </span>
             <div className="card-meta">
-              Alle Ziel-Watt skalieren automatisch mit deiner aktuellen FTP ({profile.ftp} W ·{' '}
-              {(profile.ftp / profile.weightKg).toFixed(2)} W/kg).
+              Standard-Woche für alle Wochen — oder einzelne Woche gezielt anpassen (speichert automatisch)
             </div>
           </div>
-          <span className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-            {totalTimelineWeeks} Wo. Zyklus
-          </span>
+
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+            <select
+              aria-label="Woche zum Bearbeiten wählen"
+              className="text-input"
+              style={{ width: 'auto', padding: '6px 10px', fontSize: 12.5 }}
+              value={editingScope === 'default' ? 'default' : String(editingScope)}
+              onChange={(e) =>
+                setEditingScope(e.target.value === 'default' ? 'default' : Number(e.target.value))
+              }
+            >
+              <option value="default">Standard-Woche (alle Wochen)</option>
+              {plannedWeeks.map((w) => (
+                <option key={w.weekIndex} value={String(w.weekIndex)}>
+                  {w.label} ({w.dateRange}){weekOverrides[w.weekIndex] ? ' ★' : ''}
+                </option>
+              ))}
+            </select>
+
+            {editingScope !== 'default' && weekOverrides[editingScope] && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => onUpdateWeekOverride(editingScope, null)}
+              >
+                Auf Standard
+              </button>
+            )}
+          </div>
         </div>
 
-        {/* Visual Phase Bar */}
-        <div style={{ display: 'flex', gap: 4, width: '100%', height: 10, borderRadius: 8, overflow: 'hidden', marginBottom: 14 }}>
-          {timeline.map((block, idx) => (
-            <div
-              key={`${block.phase}-${idx}`}
-              title={`${block.label}: ${block.weeks} Wochen`}
-              style={{
-                width: `${(block.weeks / totalTimelineWeeks) * 100}%`,
-                background: PHASE_META[block.phase].color,
-                opacity: block.isCurrent ? 1 : 0.65,
-              }}
-            />
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 12 }}>
+          {AVAILABILITY_PRESETS.map((p) => (
+            <button
+              key={p.label}
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => handleApplyPreset(p.values)}
+            >
+              <Clock size={12} /> {p.label} ({p.hours})
+            </button>
           ))}
         </div>
 
-        {/* Expandable Weeks List */}
-        <div className="list-stack">
-          {plannedWeeks.map((pw) => {
-            const isOpen = expandedWeek === pw.weekIndex;
-            const phaseMeta = PHASE_META[pw.phase];
-            const hasOverride = Boolean(weekOverrides[pw.weekIndex]);
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(7, minmax(0, 1fr))',
+            gap: 8,
+          }}
+        >
+          {WEEKDAYS.map((day) => {
+            const mins = activeAvail[day] ?? 0;
             return (
               <div
-                key={pw.weekIndex}
+                key={day}
+                style={{
+                  padding: '10px 6px',
+                  borderRadius: 10,
+                  background: mins > 0 ? 'rgba(56, 189, 248, 0.08)' : 'var(--bg-canvas)',
+                  border: mins > 0 ? '1px solid rgba(56, 189, 248, 0.35)' : '1px solid var(--border-subtle)',
+                  textAlign: 'center',
+                }}
+              >
+                <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>{day}</div>
+                <select
+                  aria-label={`Trainingszeit am ${day}`}
+                  className="text-input mono"
+                  style={{ padding: '5px 4px', fontSize: 12, textAlign: 'center' }}
+                  value={mins}
+                  onChange={(e) => handleDayMinutesChange(day, Number(e.target.value))}
+                >
+                  {MINUTE_OPTIONS.map((m) => (
+                    <option key={m} value={m}>
+                      {m === 0 ? 'Ruhe' : m >= 120 ? `${m / 60}h` : `${m}m`}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* ==================== SCHRITT 3: DEIN FAHRPLAN ==================== */}
+      <section className="surface-card">
+        <div className="card-header" style={{ flexWrap: 'wrap', gap: 10 }}>
+          <div>
+            <div style={{ marginBottom: 6 }}>{stepBadge(3, 'DEIN FAHRPLAN')}</div>
+            <span className="card-title">
+              Wochenplan ({plannedWeeks.length} Wochen · inkl. Deloads, Pausen & FTP-Tests)
+            </span>
+            <div className="card-meta">
+              Klicke eine Woche an für alle Details — oder markiere einzelne Wochen als bewusste Ferien-/Pausenwoche
+            </div>
+          </div>
+          <span className="tag tag-green mono">
+            <Zap size={12} /> FTP {profile.ftp} W (alle Watt live skaliert)
+          </span>
+        </div>
+
+        <div className="list-stack">
+          {plannedWeeks.map((week) => {
+            const isOpen = expandedWeek === week.weekIndex;
+            const isPaused = Boolean(week.isPause) || pauseSet.has(week.weekIndex);
+            const phaseMeta = PHASE_META[week.phase];
+
+            return (
+              <div
+                key={week.weekIndex}
                 style={{
                   borderRadius: 12,
-                  background: 'var(--bg-surface-elevated)',
-                  border: `1px solid ${isOpen ? 'var(--border-default)' : 'var(--border-subtle)'}`,
+                  border: isPaused
+                    ? '1px solid rgba(245, 158, 11, 0.38)'
+                    : isOpen
+                    ? '1px solid var(--border-strong)'
+                    : '1px solid var(--border-subtle)',
+                  background: isPaused ? 'rgba(245, 158, 11, 0.05)' : 'var(--bg-canvas)',
                   overflow: 'hidden',
                 }}
               >
-                <button
-                  type="button"
-                  onClick={() => setExpandedWeek(isOpen ? -1 : pw.weekIndex)}
+                <div
                   style={{
-                    width: '100%',
-                    padding: '13px 15px',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
-                    gap: 12,
-                    textAlign: 'left',
+                    padding: '12px 14px',
+                    gap: 10,
                     flexWrap: 'wrap',
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={() => setExpandedWeek(isOpen ? -1 : week.weekIndex)}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 10,
+                      flex: 1,
+                      background: 'none',
+                      border: 'none',
+                      color: 'inherit',
+                      textAlign: 'left',
+                      cursor: 'pointer',
+                      padding: 0,
+                      flexWrap: 'wrap',
+                    }}
+                  >
                     {isOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-                    <strong style={{ fontSize: 14 }}>{pw.label}</strong>
-                    <span className="mono" style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
-                      {pw.dateRange}
-                    </span>
-                    <span
-                      className="tag"
-                      style={{ color: phaseMeta.color, background: phaseMeta.bg, borderColor: `${phaseMeta.color}44` }}
-                    >
-                      {pw.isDeload ? 'Entlastung (3:1)' : phaseMeta.label.split(' ')[0]}
-                    </span>
-                    {hasOverride && <span className="tag tag-blue">Individuell angepasst</span>}
-                  </div>
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <strong style={{ fontSize: 14 }}>{week.label}</strong>
+                        <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
+                          {week.dateRange}
+                        </span>
+                        <span
+                          className="tag"
+                          style={{
+                            fontSize: 10.5,
+                            color: phaseMeta.color,
+                            background: phaseMeta.bg,
+                            borderColor: `${phaseMeta.color}44`,
+                          }}
+                        >
+                          {isPaused ? 'Ferien / Pause' : week.isDeload ? 'Deload (3:1)' : week.phase}
+                        </span>
+                        {week.hasFtpTest && (
+                          <span className="tag tag-amber" style={{ fontSize: 10.5 }}>
+                            ⚡ FTP Ramp-Test
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </button>
 
-                  <div className="mono" style={{ fontSize: 12.5, color: 'var(--text-secondary)', display: 'flex', gap: 14 }}>
-                    <span>{pw.workouts.length} Einheiten</span>
-                    <span>{(pw.totalMin / 60).toFixed(1)} h</span>
-                    <strong>{pw.totalTss} TSS</strong>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                    <span className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                      {isPaused
+                        ? '0 h · Erholung'
+                        : `${(week.totalMin / 60).toFixed(1)} h · ${week.totalTss} TSS · ${week.workouts.length} Einh.`}
+                    </span>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${isPaused ? 'btn-accent' : 'btn-ghost'}`}
+                      onClick={() => onTogglePauseWeek(week.weekIndex)}
+                      title="Woche als bewusste Trainingspause / Ferien markieren"
+                    >
+                      <Palmtree size={13} />
+                      {isPaused ? 'Pause aktiv' : 'Pausenwoche'}
+                    </button>
                   </div>
-                </button>
+                </div>
 
                 {isOpen && (
-                  <div style={{ padding: '0 15px 15px', borderTop: '1px solid var(--border-subtle)', paddingTop: 14 }}>
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        marginBottom: 12,
-                        flexWrap: 'wrap',
-                        gap: 8,
-                      }}
-                    >
-                      <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                        {phaseMeta.description}
-                      </span>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => {
-                          setEditingScope(pw.weekIndex);
-                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                  <div style={{ padding: '0 14px 14px', borderTop: '1px solid var(--border-subtle)' }}>
+                    {isPaused ? (
+                      <div
+                        style={{
+                          marginTop: 12,
+                          padding: 12,
+                          borderRadius: 10,
+                          background: 'rgba(245, 158, 11, 0.08)',
+                          fontSize: 12.5,
+                          color: 'var(--text-secondary)',
+                          lineHeight: 1.5,
                         }}
                       >
-                        <Clock size={13} />
-                        Tage/Zeit für diese Woche anpassen
-                      </button>
-                    </div>
-
-                    {pw.workouts.length === 0 ? (
-                      <div style={{ fontSize: 13, color: 'var(--text-tertiary)' }}>
-                        Keine Trainingstage in dieser Woche ausgewählt (komplette Ruhewoche).
+                        <strong style={{ color: '#fbbf24' }}>Bewusste Trainingspause / Ferien:</strong> Diese Woche ist
+                        komplett trainingsfrei geplant. Dein Plan schaltet die Folgewoche automatisch auf{' '}
+                        <strong>sanften Wiedereinstieg</strong> (78 % Umfang) und dein Gemini Coach berücksichtigt die Pause!
+                      </div>
+                    ) : week.workouts.length === 0 ? (
+                      <div style={{ fontSize: 12.5, color: 'var(--text-tertiary)', marginTop: 12 }}>
+                        Keine Trainingstage in dieser Woche eingestellt.
                       </div>
                     ) : (
-                      <div className="grid-2">
-                        {pw.workouts.map((wo) => (
-                          <article
+                      <div className="list-stack" style={{ marginTop: 12 }}>
+                        {week.workouts.map((wo) => (
+                          <div
                             key={wo.id}
                             style={{
-                              padding: 14,
-                              borderRadius: 12,
-                              background: 'var(--bg-canvas)',
+                              padding: 12,
+                              borderRadius: 10,
+                              background: 'var(--bg-surface)',
                               border: '1px solid var(--border-subtle)',
-                              display: 'flex',
-                              flexDirection: 'column',
-                              gap: 10,
                             }}
                           >
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                              <span className="tag tag-blue">{wo.scheduledDay}</span>
-                              <span className="tag">{wo.category}</span>
-                            </div>
-                            <div>
-                              <div style={{ fontWeight: 700, fontSize: 15 }}>{wo.title}</div>
-                              <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
-                                {wo.subtitle}
-                              </div>
-                            </div>
-                            <WorkoutBars intervals={wo.intervals} height={54} />
                             <div
                               style={{
                                 display: 'flex',
                                 justifyContent: 'space-between',
                                 alignItems: 'center',
-                                paddingTop: 10,
-                                borderTop: '1px solid var(--border-subtle)',
+                                gap: 10,
+                                flexWrap: 'wrap',
+                                marginBottom: 6,
                               }}
                             >
-                              <span className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                                {wo.durationMin}m · {wo.tss} TSS · ~{Math.round(profile.ftp * wo.intensityFactor)} W
-                              </span>
-                              <button className="btn btn-accent btn-sm" onClick={() => onStartWorkout(wo)}>
-                                <Play size={13} />
-                                Starten
-                              </button>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                <span className="tag tag-blue mono" style={{ fontSize: 11 }}>
+                                  {wo.scheduledDay}
+                                </span>
+                                <strong style={{ fontSize: 13.5 }}>{wo.title}</strong>
+                                <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
+                                  {wo.durationMin} min · {wo.tss} TSS
+                                </span>
+                              </div>
+
+                              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                                {wo.durationMin < 110 && !wo.id.includes('-ftp') && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-ghost btn-sm"
+                                    onClick={() => onStartWorkout(buildSpontaneousExtendedWorkout(wo, 120))}
+                                    title="Spontan auf 2 Stunden Z2 verlängern"
+                                  >
+                                    +120m
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="btn btn-accent btn-sm"
+                                  onClick={() => onStartWorkout(wo)}
+                                >
+                                  <Play size={12} />
+                                  Starten
+                                </button>
+                              </div>
                             </div>
-                          </article>
+
+                            <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginBottom: 8 }}>
+                              {wo.subtitle}
+                            </div>
+
+                            <WorkoutBars intervals={wo.intervals} height={46} />
+                          </div>
                         ))}
                       </div>
                     )}
@@ -709,8 +862,30 @@ export const PlanPage: React.FC<PlanPageProps> = ({
         </div>
       </section>
 
-      {/* Live PMC & Peak Forecast Chart */}
-      <PmcChart series={pmcSeries} summary={formSummary} />
+      {/* Collapsible PMC Form Forecast */}
+      <section className="surface-card">
+        <div className="card-header" style={{ marginBottom: showPmcForecast ? 14 : 0 }}>
+          <div>
+            <span className="card-title">
+              <Mountain size={14} style={{ marginRight: 6, verticalAlign: -2 }} />
+              Form-Prognose (PMC Kurve bis zum Highlight)
+            </span>
+            <div className="card-meta">
+              Aktuell Form-Score {formSummary.formScore}/100 · CTL {formSummary.ctl} · TSB{' '}
+              {formSummary.tsb >= 0 ? `+${formSummary.tsb}` : formSummary.tsb}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => setShowPmcForecast((v) => !v)}
+          >
+            {showPmcForecast ? 'Kurve ausblenden' : 'Prognose anzeigen'}
+          </button>
+        </div>
+
+        {showPmcForecast && <PmcChart series={pmcSeries} summary={formSummary} />}
+      </section>
     </>
   );
 };

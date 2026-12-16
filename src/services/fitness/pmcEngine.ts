@@ -241,6 +241,39 @@ export function generatePeriodizationTimeline(
     )}`,
   });
 
+  // If a second A-Event follows later in the season, add Recovery Transition + Build 2 + Taper 2!
+  const upcomingAEvents = events
+    .filter((e) => e.priority === 'A' && e.date >= todayIso)
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const secondA = upcomingAEvents[1];
+  if (secondA) {
+    const gapDays = daysBetweenIso(nextA.date, secondA.date);
+    const gapWeeks = Math.max(0, Math.round(gapDays / 7));
+    if (gapWeeks >= 3) {
+      const recW = gapWeeks >= 6 ? 2 : 1;
+      const tap2W = gapWeeks >= 5 ? 2 : 1;
+      const build2W = Math.max(1, gapWeeks - recW - tap2W);
+      rawBlocks.push({
+        phase: 'Recovery',
+        weeks: recW,
+        mult: 0.55,
+        desc: `Übergangs- & Erholungsblock nach ${nextA.name} vor dem Aufbau zu ${secondA.name}`,
+      });
+      rawBlocks.push({
+        phase: 'Build',
+        weeks: build2W,
+        mult: 1.12,
+        desc: `Zwischen-Aufbaublock Richtung ${secondA.name} (${secondA.distanceKm} km / ${secondA.elevationM} hm)`,
+      });
+      rawBlocks.push({
+        phase: 'Taper',
+        weeks: tap2W,
+        mult: 0.55,
+        desc: `Zweiter Form-Peak für ${secondA.name} am ${formatShortDe(new Date(`${secondA.date}T12:00:00`))}`,
+      });
+    }
+  }
+
   let cursor = new Date(today);
   return rawBlocks.map((b, idx) => {
     const start = toIsoDate(cursor);

@@ -13,9 +13,11 @@ export type TrainingPhaseName = 'Base' | 'Build' | 'Peak' | 'Taper' | 'Recovery'
 export interface SeasonPlan {
   year: number;
   focus: SeasonFocus;
+  goalMode?: 'event' | 'tier_upgrade';
   goalStatement: string;
   targetFtp?: number;
   baselineWeeklyHours: number; // Used to seed realistic initial 42-day CTL
+  planSeed?: number; // Incremented on "Plan neu generieren" to rotate fresh workout variations
 }
 
 export interface SeasonEvent {
@@ -60,6 +62,8 @@ export interface PlannedWeek {
   dateRange: string; // e.g. "14.12 – 20.12"
   phase: TrainingPhaseName;
   isDeload: boolean;
+  isPause?: boolean;
+  hasFtpTest?: boolean;
   totalMin: number;
   totalTss: number;
   availability: WeeklyAvailability;

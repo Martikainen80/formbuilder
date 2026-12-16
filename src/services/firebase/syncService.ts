@@ -24,6 +24,7 @@ export interface CloudUserState {
   seasonEvents: SeasonEvent[];
   defaultAvailability: WeeklyAvailability;
   weekOverrides: Record<number, WeeklyAvailability>;
+  pauseWeeks?: number[];
   activities: RideActivity[];
   coachMessages: CoachMessage[];
   coachMemory?: CoachMemoryNote[];

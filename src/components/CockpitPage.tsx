@@ -1009,15 +1009,51 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         <div className="telemetry-tile">
           <div className="telemetry-label">
             <span>Trittfrequenz</span>
-            <span className="mono" style={{ color: 'var(--text-secondary)' }}>{telemetry.speedKmh.toFixed(1)} km/h</span>
+            {mode === 'erg' ? (
+              <span
+                className="mono"
+                style={{
+                  fontSize: 11,
+                  fontWeight: 700,
+                  padding: '1px 7px',
+                  borderRadius: 999,
+                  background:
+                    telemetry.cadenceRpm > 0 &&
+                    Math.abs(telemetry.cadenceRpm - (currentInterval?.cadenceTarget ?? 90)) <= 6
+                      ? 'rgba(34, 197, 94, 0.18)'
+                      : 'rgba(56, 189, 248, 0.16)',
+                  color:
+                    telemetry.cadenceRpm > 0 &&
+                    Math.abs(telemetry.cadenceRpm - (currentInterval?.cadenceTarget ?? 90)) <= 6
+                      ? '#4ade80'
+                      : '#38bdf8',
+                }}
+              >
+                Ziel {currentInterval?.cadenceTarget ?? 90} rpm
+              </span>
+            ) : (
+              <span className="mono" style={{ color: 'var(--text-secondary)' }}>
+                {telemetry.speedKmh.toFixed(1)} km/h
+              </span>
+            )}
           </div>
           <div className="telemetry-value">
             {telemetry.cadenceRpm}
             <span className="kpi-unit">rpm</span>
           </div>
           <div className="telemetry-sub">
-            <span>{mode === 'erg' ? `Ziel ${currentInterval?.cadenceTarget ?? 90} rpm` : `Steigung ${telemetry.currentGradePct.toFixed(1)} %`}</span>
-            <span>{mode === 'sim' ? `Rolle ${effectiveGradePct.toFixed(1)} %` : 'ERG aktiv'}</span>
+            <span>
+              {mode === 'erg'
+                ? telemetry.cadenceRpm === 0
+                  ? `${telemetry.speedKmh.toFixed(1)} km/h`
+                  : telemetry.cadenceRpm < (currentInterval?.cadenceTarget ?? 90) - 6
+                  ? '↑ Etwas schneller treten'
+                  : telemetry.cadenceRpm > (currentInterval?.cadenceTarget ?? 90) + 6
+                  ? '↓ Etwas ruhiger / kraftvoller'
+                  : '✓ Perfekte Kadenz'
+                : `Steigung ${telemetry.currentGradePct.toFixed(1)} %`}
+            </span>
+            <span>{mode === 'sim' ? `Rolle ${effectiveGradePct.toFixed(1)} %` : `${telemetry.speedKmh.toFixed(1)} km/h`}</span>
           </div>
         </div>
 

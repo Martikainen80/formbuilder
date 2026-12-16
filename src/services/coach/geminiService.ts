@@ -245,17 +245,20 @@ function summarizeFourWeeksTraining(activities: RideActivity[]): string {
 function summarizePlannedWeeks(plannedWeeks?: PlannedWeek[]): string {
   if (!plannedWeeks || plannedWeeks.length === 0) return 'Kein Wochenplan geladen.';
   return plannedWeeks
-    .slice(0, 2)
+    .slice(0, 4)
     .map((w) => {
+      if (w.isPause) {
+        return `- ${w.label} (${w.dateRange}): BEWUSSTE TRAININGSPAUSE / FERIEN (0 h, 0 TSS — Folgewoche sanfter Wiedereinstieg).`;
+      }
       const sessions =
         w.workouts.length > 0
           ? w.workouts
               .map((s) => `${s.scheduledDay}: ${s.title} (${s.durationMin}m, ${s.category}, ${s.tss} TSS)`)
               .join(' | ')
           : 'Ruhewoche / keine Tage geplant';
-      return `- ${w.label} (${w.dateRange}, Phase ${w.phase}${w.isDeload ? ' · Deload' : ''}, Gesamt ${(
-        w.totalMin / 60
-      ).toFixed(1)} h / ${w.totalTss} TSS): ${sessions}`;
+      return `- ${w.label} (${w.dateRange}, Phase ${w.phase}${w.isDeload ? ' · Deload' : ''}${
+        w.hasFtpTest ? ' · FTP-Test geplant' : ''
+      }, Gesamt ${(w.totalMin / 60).toFixed(1)} h / ${w.totalTss} TSS): ${sessions}`;
     })
     .join('\n');
 }

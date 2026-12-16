@@ -652,9 +652,58 @@ function buildAdaptiveWorkout(
   };
 }
 
+function buildScheduledFtpRampTest(id: string, day: WeekdayKey): StructuredWorkout {
+  const steps = [0.55, 0.65, 0.75, 0.85, 0.95, 1.05, 1.15, 1.25, 1.35];
+  return {
+    id,
+    title: 'FTP Ramp-Test (Leistungs-Check)',
+    subtitle: '38 min · Automatischer FTP-Test nach Entlastungswoche (75 % der besten Minute)',
+    category: 'Threshold',
+    durationMin: 38,
+    tss: 54,
+    intensityFactor: 0.88,
+    scheduledDay: day,
+    rationale:
+      'Direkt nach deiner Deload-Woche bist du frisch — optimaler Zeitpunkt, um deine FTP exakt neu zu kalibrieren.',
+    intervals: [
+      {
+        id: `${id}-wu`,
+        name: 'Warm-up',
+        durationSec: 480,
+        targetFtpPct: 0.54,
+        cadenceTarget: 90,
+        zone: 1,
+        coachCue: 'Locker einrollen, Beine wecken.',
+      },
+      ...steps.map((pct, i) => ({
+        id: `${id}-step-${i}`,
+        name: `Rampe ${i + 1} (${Math.round(pct * 100)}%)`,
+        durationSec: 120,
+        targetFtpPct: pct,
+        cadenceTarget: 92,
+        zone: (pct < 0.76 ? 2 : pct < 0.91 ? 3 : pct < 1.06 ? 4 : pct < 1.21 ? 5 : 6) as 1 | 2 | 3 | 4 | 5 | 6,
+        coachCue:
+          i === steps.length - 1
+            ? 'Bis zur Ausbelastung fahren — FormBuilder berechnet deine neue FTP automatisch!'
+            : undefined,
+      })),
+      {
+        id: `${id}-cd`,
+        name: 'Cool-down',
+        durationSec: 600,
+        targetFtpPct: 0.45,
+        cadenceTarget: 85,
+        zone: 1,
+        coachCue: 'Sehr locker ausfahren.',
+      },
+    ],
+  };
+}
+
 /**
  * Generates a full multi-week adaptive schedule from this week up to the A-Highlight
- * (up to 14 weeks), respecting each week's Mo–So availability, season focus, phase & 3:1 deloads.
+ * (up to 14 weeks), respecting each week's Mo–So availability, season focus, phase,
+ * 3:1 deloads, conscious Pause/Vacation weeks, automatic FTP Ramp-Tests & planSeed rotation.
  */
 export function generateMultiWeekPlan(
   seasonPlan: SeasonPlan,
@@ -662,11 +711,14 @@ export function generateMultiWeekPlan(
   defaultAvailability: WeeklyAvailability,
   weekOverrides: Record<number, WeeklyAvailability>,
   rebalanceCurrentWeekEasy = false,
+  pauseWeeks: number[] = [],
   today = new Date()
 ): PlannedWeek[] {
   const totalWeeksFromTimeline = timeline.reduce((s, b) => s + b.weeks, 0);
   const weekCount = Math.max(4, Math.min(14, totalWeeksFromTimeline));
   const monday0 = getMondayOfWeek(today);
+  const seed = seasonPlan.planSeed ?? 0;
+  const pauseSet = new Set(pauseWeeks);
 
   const pickKeyTypes = (
     focus: SeasonFocus,
@@ -688,7 +740,6 @@ export function generateMultiWeekPlan(
   };
 
   const weeks: PlannedWeek[] = [];
-  let blockCursorWeek = 0;
 
   for (let w = 0; w < weekCount; w++) {
     // Resolve which PeriodizationBlock week `w` belongs to
@@ -702,48 +753,82 @@ export function generateMultiWeekPlan(
       acc += blk.weeks;
     }
 
-    const isDeload = phase !== 'Taper' && phase !== 'Recovery' && w > 0 && w % 4 === 3;
+    const isPause = pauseSet.has(w);
+    const prevWasPause = w > 0 && pauseSet.has(w - 1);
+    const isDeload = !isPause && phase !== 'Taper' && phase !== 'Recovery' && w > 0 && w % 4 === 3;
     const avail = weekOverrides[w] ?? defaultAvailability;
 
     const weekStart = addDays(monday0, w * 7);
     const weekEnd = addDays(weekStart, 6);
+
+    if (isPause) {
+      weeks.push({
+        weekIndex: w,
+        label: w === 0 ? 'Diese Woche · Pause' : w === 1 ? 'Nächste Woche · Pause' : `Woche ${w + 1} · Pause`,
+        dateRange: `${formatShortDe(weekStart)} – ${formatShortDe(weekEnd)}`,
+        phase: 'Recovery',
+        isDeload: false,
+        isPause: true,
+        hasFtpTest: false,
+        totalMin: 0,
+        totalTss: 0,
+        availability: avail,
+        workouts: [],
+      });
+      continue;
+    }
+
     const activeDays = WEEKDAYS.filter((d) => (avail[d] ?? 0) >= 25);
 
-    const keySlots = pickKeyTypes(seasonPlan.focus, phase, isDeload);
+    // Schedule an automatic FTP Ramp-Test right after a Deload week (week index 4, 9, ...) when fresh!
+    const shouldScheduleFtpTest =
+      !isDeload && !prevWasPause && phase !== 'Taper' && phase !== 'Recovery' && w > 0 && w % 5 === 4 && activeDays.length > 0;
+
+    const keySlots = prevWasPause
+      ? (['endurance', 'key_sweetspot'] as const)
+      : pickKeyTypes(seasonPlan.focus, phase, isDeload);
     let keyAssigned = 0;
     let lastDayWasHard = false;
+    let ftpTestAssigned = false;
 
     const workouts: StructuredWorkout[] = activeDays.map((day, idx) => {
       let mins = avail[day];
       if (phase === 'Taper') {
         mins = Math.max(30, Math.round(mins * 0.65));
-      } else if (isDeload) {
+      } else if (isDeload || prevWasPause) {
         mins = Math.max(30, Math.round(mins * 0.78));
+      }
+
+      // Auto-place FTP Ramp-Test on the first training day of a post-deload week
+      if (shouldScheduleFtpTest && !ftpTestAssigned && idx === 0) {
+        ftpTestAssigned = true;
+        lastDayWasHard = true;
+        return buildScheduledFtpRampTest(`w${w}-${day}-ftp`, day);
       }
 
       // If current week was rebalanced after a spontaneous heavy ride, convert first key session to recovery/Z2
       if (w === 0 && rebalanceCurrentWeekEasy && idx === 0) {
         lastDayWasHard = false;
-        return buildAdaptiveWorkout(`w${w}-${day}`, day, 'recovery', Math.min(45, mins), phase, w + idx);
+        return buildAdaptiveWorkout(`w${w}-${day}`, day, 'recovery', Math.min(45, mins), phase, w + idx + seed);
       }
 
-      // Long weekend rides (>= 105 min) default to Z2 Endurance (rotates through Cadence, Waves, Sprints, Classic)
+      // Long weekend rides (>= 105 min) default to Z2 Endurance
       if (mins >= 105) {
         lastDayWasHard = false;
-        return buildAdaptiveWorkout(`w${w}-${day}`, day, 'endurance', mins, phase, w + idx + 1);
+        return buildAdaptiveWorkout(`w${w}-${day}`, day, 'endurance', mins, phase, w + idx + 1 + seed);
       }
 
       // Assign up to 2 key sessions per week, avoiding back-to-back hard days
       if (!lastDayWasHard && keyAssigned < keySlots.length) {
         const slot = keySlots[keyAssigned];
-        const variant = w + keyAssigned;
+        const variant = w + keyAssigned + seed;
         keyAssigned += 1;
         lastDayWasHard = slot === 'key_vo2' || slot === 'key_sweetspot' || slot === 'key_climb';
         return buildAdaptiveWorkout(`w${w}-${day}`, day, slot, mins, phase, variant);
       }
 
       lastDayWasHard = false;
-      return buildAdaptiveWorkout(`w${w}-${day}`, day, 'endurance', mins, phase, w + idx);
+      return buildAdaptiveWorkout(`w${w}-${day}`, day, 'endurance', mins, phase, w + idx + seed);
     });
 
     const totalMin = workouts.reduce((s, wo) => s + wo.durationMin, 0);
@@ -758,19 +843,21 @@ export function generateMultiWeekPlan(
           ? 'Nächste Woche'
           : w === weekCount - 1 && phase === 'Taper'
           ? `Woche ${w + 1} · Event-Woche`
+          : prevWasPause
+          ? `Woche ${w + 1} · Wiedereinstieg`
           : `Woche ${w + 1}`,
       dateRange: `${formatShortDe(weekStart)} – ${formatShortDe(weekEnd)}`,
       phase: isDeload ? 'Recovery' : phase,
       isDeload,
+      isPause: false,
+      hasFtpTest: ftpTestAssigned,
       totalMin,
       totalTss,
       availability: avail,
       workouts,
     });
-    blockCursorWeek += 1;
   }
 
-  void blockCursorWeek;
   return weeks;
 }
 
