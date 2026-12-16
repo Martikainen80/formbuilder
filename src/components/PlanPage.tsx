@@ -10,9 +10,10 @@ import {
   Palmtree,
   Play,
   Plus,
-  RefreshCw,
   RotateCcw,
+  Shuffle,
   Sparkles,
+  Target,
   Trash2,
   Zap,
 } from 'lucide-react';
@@ -22,6 +23,7 @@ import {
   AVAILABILITY_PRESETS,
   buildSpontaneousExtendedWorkout,
   formatMinutesLabel,
+  getWeekGoalBrief,
   getWorkoutScienceBrief,
   MINUTE_OPTIONS_5M,
   WEEKDAYS,
@@ -62,7 +64,7 @@ interface PlanPageProps {
   onUpdateDefaultAvailability: (next: WeeklyAvailability) => void;
   onUpdateWeekOverride: (weekIndex: number, next: WeeklyAvailability | null) => void;
   onTogglePauseWeek: (weekIndex: number) => void;
-  onRegeneratePlan: () => void;
+  onCycleWorkoutVariant: (workoutId: string) => void;
   onResetPlan: () => void;
   onAcceptRebalance: () => void;
   onDismissRebalance: () => void;
@@ -88,7 +90,7 @@ export const PlanPage: React.FC<PlanPageProps> = ({
   onUpdateDefaultAvailability,
   onUpdateWeekOverride,
   onTogglePauseWeek,
-  onRegeneratePlan,
+  onCycleWorkoutVariant,
   onResetPlan,
   onAcceptRebalance,
   onDismissRebalance,
@@ -110,6 +112,7 @@ export const PlanPage: React.FC<PlanPageProps> = ({
   const [editingScope, setEditingScope] = useState<'default' | number>('default');
   const [expandedWeek, setExpandedWeek] = useState<number>(0);
   const [openScienceId, setOpenScienceId] = useState<string | null>(null);
+  const [openWeekGoalIdx, setOpenWeekGoalIdx] = useState<number | null>(null);
 
   const activeAvail: WeeklyAvailability =
     editingScope === 'default'
@@ -206,16 +209,6 @@ export const PlanPage: React.FC<PlanPageProps> = ({
           </p>
         </div>
         <div className="header-actions">
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={onRegeneratePlan}
-            title="Rotiert frische WorldTour- & Norwegische Workout-Varianten bei gleichem Wochenfokus"
-          >
-            <RefreshCw size={14} />
-            Neu generieren
-          </button>
-
           {!confirmReset ? (
             <button
               type="button"
@@ -754,12 +747,23 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                     </div>
                   </button>
 
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                     <span className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
                       {isPaused
                         ? '0 h · Erholung'
                         : `${(week.totalMin / 60).toFixed(1)} h · ${week.totalTss} TSS · ${week.workouts.length} Einh.`}
                     </span>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${openWeekGoalIdx === week.weekIndex ? 'btn-secondary' : 'btn-ghost'}`}
+                      onClick={() =>
+                        setOpenWeekGoalIdx(openWeekGoalIdx === week.weekIndex ? null : week.weekIndex)
+                      }
+                      title="Wochenziel & sportwissenschaftlicher Fokus dieser Woche"
+                    >
+                      <Target size={13} color="#38bdf8" />
+                      Wochenziel
+                    </button>
                     <button
                       type="button"
                       className={`btn btn-sm ${isPaused ? 'btn-accent' : 'btn-ghost'}`}
@@ -771,6 +775,35 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                     </button>
                   </div>
                 </div>
+
+                {openWeekGoalIdx === week.weekIndex && (() => {
+                  const wg = getWeekGoalBrief(week, seasonPlan);
+                  return (
+                    <div
+                      style={{
+                        margin: '0 14px 12px',
+                        padding: 12,
+                        borderRadius: 10,
+                        background: 'rgba(56, 189, 248, 0.07)',
+                        border: '1px solid rgba(56, 189, 248, 0.24)',
+                        fontSize: 12.5,
+                        lineHeight: 1.5,
+                        display: 'grid',
+                        gap: 5,
+                      }}
+                    >
+                      <div>
+                        <strong style={{ color: '#38bdf8' }}>Wochenziel:</strong> {wg.headline}
+                      </div>
+                      <div>
+                        <strong>Was diese Woche passiert:</strong> {wg.physiologicalFocus}
+                      </div>
+                      <div>
+                        <strong>Schwerpunkt:</strong> {wg.keyContribution}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {isOpen && (
                   <div style={{ padding: '0 14px 14px', borderTop: '1px solid var(--border-subtle)' }}>
@@ -799,6 +832,7 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                         {week.workouts.map((wo) => {
                           const sciOpen = openScienceId === wo.id;
                           const sci = sciOpen ? getWorkoutScienceBrief(wo) : null;
+                          const isFtpTest = wo.id.includes('-ftp');
                           return (
                             <div
                               key={wo.id}
@@ -839,7 +873,18 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                                     <Info size={13} color="#38bdf8" />
                                     {sciOpen ? 'Schliessen' : 'Warum?'}
                                   </button>
-                                  {wo.durationMin < 110 && !wo.id.includes('-ftp') && (
+                                  {!isFtpTest && (
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary btn-sm"
+                                      onClick={() => onCycleWorkoutVariant(wo.id)}
+                                      title="Alternative Option für genau dasselbe Wochenziel wählen"
+                                    >
+                                      <Shuffle size={12} />
+                                      Alternative
+                                    </button>
+                                  )}
+                                  {wo.durationMin < 110 && !isFtpTest && (
                                     <button
                                       type="button"
                                       className="btn btn-ghost btn-sm"

@@ -129,6 +129,9 @@ export default function App() {
   const [pauseWeeks, setPauseWeeks] = useState<number[]>(() =>
     loadSaved<number[]>('fb_pause_weeks', [])
   );
+  const [workoutVariantOverrides, setWorkoutVariantOverrides] = useState<Record<string, number>>(() =>
+    loadSaved<Record<string, number>>('fb_workout_variants', {})
+  );
   const [rebalanceCurrentWeekEasy, setRebalanceCurrentWeekEasy] = useState(false);
   const [rebalanceSuggestion, setRebalanceSuggestion] = useState<RebalanceSuggestion | null>(null);
   const [ftpUpdateNotice, setFtpUpdateNotice] = useState<string | null>(null);
@@ -258,6 +261,7 @@ export default function App() {
           if (remote.defaultAvailability) setDefaultAvailability(remote.defaultAvailability);
           if (remote.weekOverrides) setWeekOverrides(remote.weekOverrides);
           if (Array.isArray(remote.pauseWeeks)) setPauseWeeks(remote.pauseWeeks);
+          if (remote.workoutVariantOverrides) setWorkoutVariantOverrides(remote.workoutVariantOverrides);
           if (remote.activities) setActivities(stripDemoActivities(remote.activities));
           if (remote.coachMessages) setCoachMessages(stripDemoMessages(remote.coachMessages));
           if (Array.isArray(remote.coachMemory)) setCoachMemory(remote.coachMemory);
@@ -320,6 +324,7 @@ export default function App() {
           defaultAvailability,
           weekOverrides,
           pauseWeeks,
+          workoutVariantOverrides,
           activities,
           coachMessages,
           coachMemory,
@@ -342,6 +347,7 @@ export default function App() {
     defaultAvailability,
     weekOverrides,
     pauseWeeks,
+    workoutVariantOverrides,
     activities,
     coachMessages,
     coachMemory,
@@ -358,6 +364,7 @@ export default function App() {
       localStorage.setItem('fb_default_avail', JSON.stringify(defaultAvailability));
       localStorage.setItem('fb_week_overrides', JSON.stringify(weekOverrides));
       localStorage.setItem('fb_pause_weeks', JSON.stringify(pauseWeeks));
+      localStorage.setItem('fb_workout_variants', JSON.stringify(workoutVariantOverrides));
       localStorage.setItem('fb_activities', JSON.stringify(activities));
       localStorage.setItem('fb_coach_memory', JSON.stringify(coachMemory));
       localStorage.setItem('fb_activity_feedback', JSON.stringify(activityFeedback));
@@ -374,6 +381,7 @@ export default function App() {
     defaultAvailability,
     weekOverrides,
     pauseWeeks,
+    workoutVariantOverrides,
     activities,
     coachMemory,
     savedWeeklyFocus,
@@ -460,9 +468,18 @@ export default function App() {
         defaultAvailability,
         weekOverrides,
         rebalanceCurrentWeekEasy,
-        pauseWeeks
+        pauseWeeks,
+        workoutVariantOverrides
       ),
-    [seasonPlan, timeline, defaultAvailability, weekOverrides, rebalanceCurrentWeekEasy, pauseWeeks]
+    [
+      seasonPlan,
+      timeline,
+      defaultAvailability,
+      weekOverrides,
+      rebalanceCurrentWeekEasy,
+      pauseWeeks,
+      workoutVariantOverrides,
+    ]
   );
 
   const currentWeekAvailability = weekOverrides[0] ?? defaultAvailability;
@@ -925,8 +942,11 @@ export default function App() {
                   prev.includes(weekIdx) ? prev.filter((w) => w !== weekIdx) : [...prev, weekIdx]
                 )
               }
-              onRegeneratePlan={() =>
-                setSeasonPlan((prev) => ({ ...prev, planSeed: (prev.planSeed ?? 0) + 1 }))
+              onCycleWorkoutVariant={(workoutId) =>
+                setWorkoutVariantOverrides((prev) => ({
+                  ...prev,
+                  [workoutId]: ((prev[workoutId] ?? 0) + 1) % 4,
+                }))
               }
               onResetPlan={() => {
                 setSeasonPlan({
@@ -936,6 +956,7 @@ export default function App() {
                 setSeasonEvents([]);
                 setWeekOverrides({});
                 setPauseWeeks([]);
+                setWorkoutVariantOverrides({});
                 setDefaultAvailability(DEFAULT_WEEKLY_AVAILABILITY);
                 setRebalanceCurrentWeekEasy(false);
                 setSavedWeeklyFocus(null);

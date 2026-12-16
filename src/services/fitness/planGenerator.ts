@@ -903,10 +903,95 @@ function buildScheduledFtpRampTest(id: string, day: WeekdayKey): StructuredWorko
   };
 }
 
+export interface WeekGoalBrief {
+  headline: string;
+  physiologicalFocus: string;
+  keyContribution: string;
+}
+
+/**
+ * Returns a concise, modern sports-science Weekly Goal brief for any PlannedWeek
+ * (analogous to getWorkoutScienceBrief for individual sessions).
+ */
+export function getWeekGoalBrief(week: PlannedWeek, seasonPlan: SeasonPlan): WeekGoalBrief {
+  if (week.isPause) {
+    return {
+      headline: 'Bewusste Trainingspause & komplette Regeneration',
+      physiologicalFocus:
+        'Volle körperliche und mentale Erholung. Muskeln, Sehnen und Hormonsystem regenerieren vollständig — die Folgewoche startet automatisch sanft.',
+      keyContribution: 'Kein geplanter Trainingsstress (0 TSS), um danach wieder frisch anzugreifen.',
+    };
+  }
+
+  if (week.isDeload) {
+    return {
+      headline: 'Superkompensation & Frische aufbauen (3:1 Deload)',
+      physiologicalFocus:
+        'Nach 3 harten Aufbauwochen senken wir das Volumen auf ~78 % und lassen harte Intervalle weg. Genau in dieser Entlastung wandelt dein Körper die Reize in echte FTP-Steigerung um.',
+      keyContribution: 'Lockere Z2- & Recovery-Einheiten halten den Kreislauf aktiv, ohne Ermüdung aufzubauen.',
+    };
+  }
+
+  if (week.hasFtpTest) {
+    return {
+      headline: 'FTP-Kalibrierung & frischer Aufbau-Start',
+      physiologicalFocus:
+        'Nach der Entlastungswoche bist du frisch: Mit dem FTP Ramp-Test messen wir deinen echten Leistungszuwachs und skalieren alle Watt-Zonen für den nächsten Block neu.',
+      keyContribution: 'FTP Ramp-Test als präziser Standort-Check + anschliessend saubere aerobe Grundlage.',
+    };
+  }
+
+  if (week.phase === 'Taper') {
+    return {
+      headline: 'Wettkampf-Taper: Maximale Frische am Event-Tag',
+      physiologicalFocus:
+        'Volumen runter auf ~65 %, dafür kurze, spritzige Opener bei 105 % FTP. So bleibt deine Fitness (CTL) oben, während Ermüdung (ATL) abfällt und dein Form-Score (TSB) peakt.',
+      keyContribution: 'Kurze Opener halten die Beine wach, ohne die Glykogenspeicher zu leeren.',
+    };
+  }
+
+  if (week.label.includes('Wiedereinstieg')) {
+    return {
+      headline: 'Sanfter Wiedereinstieg nach der Trainingspause',
+      physiologicalFocus:
+        'Wir bringen Herz-Kreislauf und Muskulatur mit ~78 % Volumen kontrolliert zurück in den Rhythmus — ohne Verletzungs- oder Überlastungsrisiko.',
+      keyContribution: 'Aerobe Z2-Basis plus maximal 1 kontrollierter Sweet-Spot-Reiz.',
+    };
+  }
+
+  const focusHeadline: Record<SeasonFocus, string> = {
+    climbing:
+      week.phase === 'Base'
+        ? 'Aerobes Fundament & Berg-Kraftausdauer'
+        : week.phase === 'Peak'
+        ? 'Rennspezifische Berg-Schärfe (W/kg Peak)'
+        : 'Schwellen-Power & Ermüdungsresistenz am Berg',
+    ftp: `FTP-Ausbau (${week.phase}-Block · Norwegische Schwellen- & VO2-Reize)`,
+    endurance: `Langdistanz-Ausdauer & Fettstoffwechsel (${week.phase}-Block)`,
+    allround: `Polarisierter 80/20 Formaufbau (${week.phase}-Block)`,
+  };
+
+  const keyNames = week.workouts
+    .filter((w) => w.category === 'VO2 Max' || w.category === 'Threshold' || w.category === 'Sweet Spot')
+    .map((w) => `${w.scheduledDay}: ${w.title}`);
+
+  return {
+    headline: focusHeadline[seasonPlan.focus],
+    physiologicalFocus:
+      week.phase === 'Base'
+        ? '80 % lockere Z2-Grundlage für Mitochondrien & Fettstoffwechsel, ergänzt durch gezielte Kraftausdauer-/Schwellen-Impulse.'
+        : 'Klare norwegische 80/20-Trennung: 1–2 hochwertige Schlüsseleinheiten setzen den Leistungsreiz, alle übrigen Tage bleiben strikt aerob in Z2.',
+    keyContribution:
+      keyNames.length > 0
+        ? `Schlüsseleinheiten dieser Woche: ${keyNames.join(' · ')} (Ziel: ${week.totalTss} TSS).`
+        : `Fokus auf konstante aerobe Basis (Ziel: ${week.totalTss} TSS).`,
+  };
+}
+
 /**
  * Generates a full multi-week adaptive schedule from this week up to the A-Highlight
  * (up to 14 weeks), respecting each week's Mo–So availability, season focus, phase,
- * 3:1 deloads, conscious Pause/Vacation weeks, automatic FTP Ramp-Tests & planSeed rotation.
+ * 3:1 deloads, conscious Pause/Vacation weeks, automatic FTP Ramp-Tests & per-workout variant overrides.
  */
 export function generateMultiWeekPlan(
   seasonPlan: SeasonPlan,
@@ -915,6 +1000,7 @@ export function generateMultiWeekPlan(
   weekOverrides: Record<number, WeeklyAvailability>,
   rebalanceCurrentWeekEasy = false,
   pauseWeeks: number[] = [],
+  workoutVariantOverrides: Record<string, number> = {},
   today = new Date()
 ): PlannedWeek[] {
   const totalWeeksFromTimeline = timeline.reduce((s, b) => s + b.weeks, 0);
@@ -1002,36 +1088,39 @@ export function generateMultiWeekPlan(
         mins = Math.max(30, Math.round(mins * 0.78));
       }
 
+      const slotId = `w${w}-${day}`;
+      const variantOffset = workoutVariantOverrides[slotId] ?? 0;
+
       // Auto-place FTP Ramp-Test on the first training day of a post-deload week
       if (shouldScheduleFtpTest && !ftpTestAssigned && idx === 0) {
         ftpTestAssigned = true;
         lastDayWasHard = true;
-        return buildScheduledFtpRampTest(`w${w}-${day}-ftp`, day);
+        return buildScheduledFtpRampTest(`${slotId}-ftp`, day);
       }
 
       // If current week was rebalanced after a spontaneous heavy ride, convert first key session to recovery/Z2
       if (w === 0 && rebalanceCurrentWeekEasy && idx === 0) {
         lastDayWasHard = false;
-        return buildAdaptiveWorkout(`w${w}-${day}`, day, 'recovery', Math.min(45, mins), phase, w + idx + seed);
+        return buildAdaptiveWorkout(slotId, day, 'recovery', Math.min(45, mins), phase, w + idx + seed + variantOffset);
       }
 
       // Long weekend rides (>= 105 min) default to Z2 Endurance
       if (mins >= 105) {
         lastDayWasHard = false;
-        return buildAdaptiveWorkout(`w${w}-${day}`, day, 'endurance', mins, phase, w + idx + 1 + seed);
+        return buildAdaptiveWorkout(slotId, day, 'endurance', mins, phase, w + idx + 1 + seed + variantOffset);
       }
 
       // Assign up to 2 key sessions per week, avoiding back-to-back hard days
       if (!lastDayWasHard && keyAssigned < keySlots.length) {
         const slot = keySlots[keyAssigned];
-        const variant = w + keyAssigned + seed;
+        const variant = w + keyAssigned + seed + variantOffset;
         keyAssigned += 1;
         lastDayWasHard = slot === 'key_vo2' || slot === 'key_sweetspot' || slot === 'key_climb';
-        return buildAdaptiveWorkout(`w${w}-${day}`, day, slot, mins, phase, variant);
+        return buildAdaptiveWorkout(slotId, day, slot, mins, phase, variant);
       }
 
       lastDayWasHard = false;
-      return buildAdaptiveWorkout(`w${w}-${day}`, day, 'endurance', mins, phase, w + idx + seed);
+      return buildAdaptiveWorkout(slotId, day, 'endurance', mins, phase, w + idx + seed + variantOffset);
     });
 
     const totalMin = workouts.reduce((s, wo) => s + wo.durationMin, 0);
