@@ -185,7 +185,9 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   onRideActiveChange,
 }) => {
   const btSupport = useMemo(() => getBluetoothSupport(), []);
-  const [mode, setMode] = useState<TrainerControlMode>('erg');
+  const [mode, setMode] = useState<TrainerControlMode>(() =>
+    activeWorkout.id === 'wo-free-ride-z2' ? 'sim' : 'erg'
+  );
   const [mapViewMode, setMapViewMode] = useState<MapVisualMode>('satellite');
   const [pacerWkg, setPacerWkg] = useState<number | null>(null);
   const [coachBannerText, setCoachBannerText] = useState<string | null>(null);
@@ -224,6 +226,11 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
 
   const isFreeRide = activeWorkout.id === 'wo-free-ride-z2';
   const hasStructuredWorkout = mode === 'erg' && !isFreeRide;
+
+  // Auto-switch SIM for Freies Fahren and ERG for structured workouts
+  useEffect(() => {
+    setMode(activeWorkout.id === 'wo-free-ride-z2' ? 'sim' : 'erg');
+  }, [activeWorkout.id]);
   const [kmStats, setKmStats] = useState<Record<number, { avgPower: number; avgHr: number }>>({});
   const kmAccumRef = useRef<{ km: number; powerSum: number; hrSum: number; count: number }>({
     km: 1,
