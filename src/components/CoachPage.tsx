@@ -153,9 +153,7 @@ export const CoachPage: React.FC<CoachPageProps> = ({
   const [aiStatus, setAiStatus] = useState<'ready' | 'live' | 'fallback'>('ready');
   const [aiErrorDetail, setAiErrorDetail] = useState<string | null>(null);
   const [showWeekEditor, setShowWeekEditor] = useState(false);
-  const [focusExpanded, setFocusExpanded] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth > 820 : true
-  );
+  const [focusExpanded, setFocusExpanded] = useState(false);
   const [newMemoryText, setNewMemoryText] = useState('');
 
   const stopListenRef = useRef<(() => void) | null>(null);

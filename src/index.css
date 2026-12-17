@@ -866,8 +866,8 @@ button {
 .chat-container {
   display: flex;
   flex-direction: column;
-  height: calc(100dvh - 190px);
-  min-height: 440px;
+  height: calc(100dvh - 245px);
+  min-height: 380px;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
