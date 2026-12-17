@@ -30,6 +30,7 @@ import {
   speakCoachText,
   startVoiceListening,
   stopCoachSpeech,
+  unlockCoachAudio,
 } from '../services/voice/voiceService';
 import type {
   CoachActionSummary,
@@ -268,6 +269,7 @@ export const CoachPage: React.FC<CoachPageProps> = ({
     const nextHistory = [...messagesRef.current, userMsg];
     onAddMessage(userMsg);
     if (!textOverride) setInput('');
+    if (voiceOutput) unlockCoachAudio();
     setLoading(true);
     setStreamingText('');
     setVoiceError(null);

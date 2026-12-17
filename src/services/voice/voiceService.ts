@@ -92,9 +92,43 @@ const FUNCTIONS_BASE =
   (import.meta.env.VITE_API_BASE_URL as string | undefined) ||
   `https://europe-west6-${PROJECT_ID}.cloudfunctions.net`;
 
-let currentAudio: HTMLAudioElement | null = null;
-let cloudTtsUnavailable = false;
+let sharedAudio: HTMLAudioElement | null = null;
+let cloudTtsFailures = 0;
 const ttsCache = new Map<string, string>();
+
+// Tiny valid silent MP3 data URI used to unlock HTMLAudioElement inside a user click gesture
+const SILENT_AUDIO_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+/**
+ * Must be called synchronously inside a user click (e.g. "Fahrt starten") so iOS/Safari/Chrome
+ * allow subsequent async Google Cloud Neural2 MP3 playback without autoplay blocks.
+ */
+export function unlockCoachAudio(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!sharedAudio) {
+      sharedAudio = new Audio();
+      sharedAudio.preload = 'auto';
+    }
+    sharedAudio.src = SILENT_AUDIO_URI;
+    sharedAudio.volume = 0.01;
+    const p = sharedAudio.play();
+    if (p && typeof p.then === 'function') {
+      p.then(() => {
+        if (sharedAudio) {
+          sharedAudio.pause();
+          sharedAudio.currentTime = 0;
+          sharedAudio.volume = 1.0;
+        }
+      }).catch(() => {
+        if (sharedAudio) sharedAudio.volume = 1.0;
+      });
+    }
+  } catch {
+    // Ignore unlock failures
+  }
+}
 
 function speakViaBrowserFallback(clean: string, onEnd?: () => void): void {
   if (!isSpeechSynthesisSupported()) {
@@ -126,12 +160,12 @@ function speakViaBrowserFallback(clean: string, onEnd?: () => void): void {
 
 /**
  * Speaks a German coaching message aloud using Google Cloud Neural2 Studio Voice (via coachSpeak),
- * with instant seamless fallback to the best local browser voice if offline or not yet enabled.
+ * with seamless fallback to local browser voice only if offline or unavailable.
  */
 export function speakCoachText(rawText: string, onEnd?: () => void): void {
   const clean = rawText
     .replace(/\*\*/g, '')
-    .replace(/[*_`#🏆⛰️🎤]/g, '')
+    .replace(/[*_`#🏆⛰️🎤🚴]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
   if (!clean) {
@@ -143,18 +177,18 @@ export function speakCoachText(rawText: string, onEnd?: () => void): void {
 
   const playBase64Mp3 = (b64: string) => {
     try {
-      const audio = new Audio(`data:audio/mp3;base64,${b64}`);
-      currentAudio = audio;
+      const audio = sharedAudio ?? new Audio();
+      sharedAudio = audio;
+      audio.volume = 1.0;
+      audio.src = `data:audio/mp3;base64,${b64}`;
       audio.onended = () => {
-        if (currentAudio === audio) currentAudio = null;
         onEnd?.();
       };
       audio.onerror = () => {
-        if (currentAudio === audio) currentAudio = null;
         speakViaBrowserFallback(clean, onEnd);
       };
-      audio.play().catch(() => {
-        if (currentAudio === audio) currentAudio = null;
+      audio.play().catch((err) => {
+        console.warn('[FormBuilder Voice] Audio playback blocked, falling back:', err?.message || err);
         speakViaBrowserFallback(clean, onEnd);
       });
     } catch {
@@ -167,17 +201,17 @@ export function speakCoachText(rawText: string, onEnd?: () => void): void {
     return;
   }
 
-  if (cloudTtsUnavailable || !auth?.currentUser) {
+  if (cloudTtsFailures >= 3 || !auth?.currentUser) {
     speakViaBrowserFallback(clean, onEnd);
     return;
   }
 
-  // Request natural Neural2 German voice from Cloud Function
+  // Request natural Neural2 German voice from Cloud Function (9s timeout covers cold starts)
   auth.currentUser
     .getIdToken()
     .then(async (idToken) => {
       const controller = new AbortController();
-      const timeout = window.setTimeout(() => controller.abort(), 3500);
+      const timeout = window.setTimeout(() => controller.abort(), 9000);
       try {
         const res = await fetch(`${FUNCTIONS_BASE}/coachSpeak`, {
           method: 'POST',
@@ -190,11 +224,14 @@ export function speakCoachText(rawText: string, onEnd?: () => void): void {
         });
         window.clearTimeout(timeout);
         if (!res.ok) {
+          const errDetail = await res.text().catch(() => '');
+          console.warn(`[FormBuilder Voice] coachSpeak HTTP ${res.status}:`, errDetail);
           if (res.status === 403 || res.status === 404) {
-            cloudTtsUnavailable = true;
+            cloudTtsFailures += 1;
           }
           throw new Error(`TTS HTTP ${res.status}`);
         }
+        cloudTtsFailures = 0;
         const data = (await res.json()) as { audioContent?: string };
         if (!data.audioContent) throw new Error('No audioContent');
         if (ttsCache.size > 40) {
@@ -203,8 +240,9 @@ export function speakCoachText(rawText: string, onEnd?: () => void): void {
         }
         ttsCache.set(clean, data.audioContent);
         playBase64Mp3(data.audioContent);
-      } catch {
+      } catch (err: any) {
         window.clearTimeout(timeout);
+        console.warn('[FormBuilder Voice] Cloud TTS fallback triggered:', err?.message || err);
         speakViaBrowserFallback(clean, onEnd);
       }
     })
@@ -214,14 +252,13 @@ export function speakCoachText(rawText: string, onEnd?: () => void): void {
 }
 
 export function stopCoachSpeech(): void {
-  if (currentAudio) {
+  if (sharedAudio) {
     try {
-      currentAudio.pause();
-      currentAudio.currentTime = 0;
+      sharedAudio.pause();
+      sharedAudio.currentTime = 0;
     } catch {
       // Ignore
     }
-    currentAudio = null;
   }
   if (!isSpeechSynthesisSupported()) return;
   try {

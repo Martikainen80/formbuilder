@@ -477,25 +477,26 @@ export const coachSpeak = onRequest({ region: REGION, cors: true }, async (req, 
       method: 'POST',
       headers: {
         Authorization: `Bearer ${accessToken}`,
+        'x-goog-user-project': 'formbuilder-caa85',
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
         input: { text },
         voice: {
           languageCode: 'de-DE',
-          name: 'de-DE-Neural2-H',
+          name: 'de-DE-Neural2-B',
         },
         audioConfig: {
           audioEncoding: 'MP3',
-          speakingRate: 1.04,
-          pitch: 0.0,
+          speakingRate: 1.03,
+          pitch: -0.4,
         },
       }),
     });
 
     if (!ttsRes.ok) {
       const errTxt = await ttsRes.text().catch(() => '');
-      res.status(ttsRes.status).json({ error: `TTS Fehler (${ttsRes.status}): ${errTxt.slice(0, 140)}` });
+      res.status(ttsRes.status).json({ error: `TTS Fehler (${ttsRes.status}): ${errTxt.slice(0, 180)}` });
       return;
     }
 

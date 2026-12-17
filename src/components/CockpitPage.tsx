@@ -43,6 +43,7 @@ import {
   speakCoachText,
   startVoiceListening,
   stopCoachSpeech,
+  unlockCoachAudio,
 } from '../services/voice/voiceService';
 import type { RecordedTrackpoint } from '../services/strava/activityExport';
 import type {
@@ -276,6 +277,8 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   const zeroPowerSecRef = useRef(0);
   const [recoverableRide, setRecoverableRide] = useState<RideAutosaveSnapshot | null>(() => loadRideAutosave());
   const [isRunning, setIsRunning] = useState(false);
+  const [waitingForPedal, setWaitingForPedal] = useState(false);
+  const waitingForPedalRef = useRef(false);
   const [isSimulator, setIsSimulator] = useState(false);
   const [hrSensorName, setHrSensorName] = useState<string | null>(null);
   const [zwiftCtrlName, setZwiftCtrlName] = useState<string | null>(null);
@@ -513,7 +516,15 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     try {
       const { name, protocol } = await ftmsController.connectTrainer(
         (sample) => {
-          if (autoPausedRef.current && (sample.powerWatts ?? 0) >= 20) {
+          const isPedaling = (sample.powerWatts ?? 0) >= 15 || (sample.cadenceRpm ?? 0) >= 15;
+          if (waitingForPedalRef.current && isPedaling) {
+            waitingForPedalRef.current = false;
+            setWaitingForPedal(false);
+            autoPausedRef.current = false;
+            zeroPowerSecRef.current = 0;
+            setIsRunning(true);
+            setStatusMessage('Tritt erkannt — Zeit läuft!');
+          } else if (autoPausedRef.current && (sample.powerWatts ?? 0) >= 20) {
             autoPausedRef.current = false;
             zeroPowerSecRef.current = 0;
             setIsRunning(true);
@@ -2164,10 +2175,23 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
             className="btn btn-primary btn-lg"
             style={{ padding: '12px 24px', fontSize: 15 }}
             onClick={() => {
+              unlockCoachAudio();
               autoPausedRef.current = false;
               zeroPowerSecRef.current = 0;
               if (!isRunning) {
-                setIsRunning(true);
+                const shouldWaitForPedal =
+                  !isSimulator &&
+                  telemetry.elapsedSec === 0 &&
+                  telemetry.powerWatts < 15 &&
+                  telemetry.cadenceRpm < 15;
+                if (shouldWaitForPedal) {
+                  waitingForPedalRef.current = true;
+                  setWaitingForPedal(true);
+                } else {
+                  waitingForPedalRef.current = false;
+                  setWaitingForPedal(false);
+                  setIsRunning(true);
+                }
               }
               setKinoHud(true);
             }}
@@ -2221,20 +2245,31 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
             speedKmh: telemetry.speedKmh,
             elapsedSec: telemetry.elapsedSec,
             isRunning,
+            waitingForPedal,
             audioEnabled: audioCoachEnabled,
             coachListening: coachVoiceListening,
             coachThinking: coachVoiceThinking,
             speechSupported: isSpeechRecognitionSupported(),
             onTogglePlay: () => {
+              unlockCoachAudio();
+              waitingForPedalRef.current = false;
+              setWaitingForPedal(false);
               autoPausedRef.current = false;
               zeroPowerSecRef.current = 0;
               setIsRunning((r) => !r);
             },
             onToggleAudio: () => {
-              if (audioCoachEnabled) stopCoachSpeech();
+              if (audioCoachEnabled) {
+                stopCoachSpeech();
+              } else {
+                unlockCoachAudio();
+              }
               setAudioCoachEnabled((v) => !v);
             },
-            onAskCoachVoice: handleAskCoachVoice,
+            onAskCoachVoice: () => {
+              unlockCoachAudio();
+              handleAskCoachVoice();
+            },
             onRequestFinish: handleRequestFinish,
           }}
           hudWorkoutSlot={

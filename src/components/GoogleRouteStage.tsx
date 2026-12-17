@@ -99,6 +99,7 @@ export interface LiveHudTelemetry {
   speedKmh: number;
   elapsedSec: number;
   isRunning: boolean;
+  waitingForPedal?: boolean;
   audioEnabled: boolean;
   coachListening?: boolean;
   coachThinking?: boolean;
@@ -1648,6 +1649,49 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                   · {liveSegmentHud.avgPower} W ({liveSegmentHud.wkg} W/kg) · Ø {liveSegmentHud.avgHr} bpm
                   {liveSegmentHud.vam > 0 ? ` · VAM ${liveSegmentHud.vam}` : ''}
                 </div>
+              </div>
+            )}
+
+            {/* Wait-for-Pedaling Overlay (Timer starts only when rider actually pedals!) */}
+            {kinoHud && hudTelemetry?.waitingForPedal && !hudTelemetry.isRunning && (
+              <div
+                style={{
+                  position: 'absolute',
+                  top: '50%',
+                  left: '50%',
+                  transform: 'translate(-50%, -50%)',
+                  zIndex: 32,
+                  padding: '16px 22px',
+                  borderRadius: 16,
+                  background: 'rgba(11, 13, 16, 0.9)',
+                  border: '1.5px solid rgba(56, 189, 248, 0.55)',
+                  boxShadow: '0 16px 40px rgba(0, 0, 0, 0.6)',
+                  backdropFilter: 'blur(12px)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  gap: 8,
+                  textAlign: 'center',
+                  maxWidth: 'min(420px, 88vw)',
+                }}
+              >
+                <div className="mono" style={{ fontSize: 11, fontWeight: 700, color: '#38bdf8', letterSpacing: '0.08em', textTransform: 'uppercase' }}>
+                  Bereit zum Start
+                </div>
+                <strong style={{ fontSize: 16, color: '#f8fafc' }}>
+                  Tritt in die Pedale — Zeit &amp; Coach starten automatisch
+                </strong>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                  Sobald dein Trainer Leistung (&ge; 15 W) oder Kadenz meldet, läuft die Uhr los.
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  style={{ marginTop: 4 }}
+                  onClick={hudTelemetry.onTogglePlay}
+                >
+                  Oder manuell sofort starten
+                </button>
               </div>
             )}
 
