@@ -121,7 +121,7 @@ function stripDemoEvents(list: SeasonEvent[]): SeasonEvent[] {
 }
 
 function stripDemoMessages(list: CoachMessage[]): CoachMessage[] {
-  const cleaned = list.filter((m) => !DEMO_MESSAGE_IDS.has(m.id));
+  const cleaned = list.filter((m) => !DEMO_MESSAGE_IDS.has(m.id)).slice(-30);
   return cleaned.length > 0 ? cleaned : INITIAL_COACH_MESSAGES;
 }
 
@@ -1168,7 +1168,8 @@ export default function App() {
                 messages={coachMessages}
                 initialDraft={coachDraft}
                 onClearInitialDraft={() => setCoachDraft(null)}
-                onAddMessage={(msg) => setCoachMessages((prev) => [...prev, msg])}
+                onAddMessage={(msg) => setCoachMessages((prev) => [...prev, msg].slice(-30))}
+                onResetChat={() => setCoachMessages(INITIAL_COACH_MESSAGES)}
                 onApplyWorkout={handleApplyCoachWorkout}
                 onExecuteCoachActions={handleExecuteCoachActions}
                 onUpdateCurrentWeekDay={handleUpdateCurrentWeekDay}

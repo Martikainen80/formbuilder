@@ -74,13 +74,30 @@ export async function loadCloudUserState(uid: string): Promise<Partial<CloudUser
   return snap.data() as Partial<CloudUserState>;
 }
 
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
 export async function saveCloudUserState(uid: string, state: CloudUserState): Promise<void> {
   if (!isFirebaseConfigured || !db) return;
   const ref = doc(db, 'users', uid, 'state', 'main');
+  const sanitized = stripUndefinedDeep(state);
   await setDoc(
     ref,
     {
-      ...state,
+      ...sanitized,
       updatedAt: serverTimestamp(),
     },
     { merge: true }

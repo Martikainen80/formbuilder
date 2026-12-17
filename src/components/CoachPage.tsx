@@ -14,6 +14,7 @@ import {
   PhoneOff,
   Play,
   Plus,
+  RotateCcw,
   Send,
   Sparkles,
   Target,
@@ -64,6 +65,7 @@ interface CoachPageProps {
   initialDraft?: string | null;
   onClearInitialDraft?: () => void;
   onAddMessage: (msg: CoachMessage) => void;
+  onResetChat: () => void;
   onApplyWorkout: (workout: StructuredWorkout, startImmediately?: boolean) => void;
   onExecuteCoachActions: (actions: CoachActionPayload[]) => CoachActionSummary[];
   onUpdateCurrentWeekDay: (day: WeekdayKey, minutes: number) => void;
@@ -134,6 +136,7 @@ export const CoachPage: React.FC<CoachPageProps> = ({
   initialDraft,
   onClearInitialDraft,
   onAddMessage,
+  onResetChat,
   onApplyWorkout,
   onExecuteCoachActions,
   onUpdateCurrentWeekDay,
@@ -249,10 +252,17 @@ export const CoachPage: React.FC<CoachPageProps> = ({
     const prompt = (textOverride ?? input).trim();
     if (!prompt || loading) return;
 
+    const nowStamp = new Date().toLocaleString('de-CH', {
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
     const userMsg: CoachMessage = {
       id: `u-${Date.now()}`,
       role: 'user',
-      timestamp: 'Jetzt',
+      timestamp: nowStamp,
       text: prompt,
     };
     const nextHistory = [...messagesRef.current, userMsg];
@@ -294,15 +304,24 @@ export const CoachPage: React.FC<CoachPageProps> = ({
           ? onExecuteCoachActions(reply.actions)
           : [];
 
-      onAddMessage({
+      const replyStamp = new Date().toLocaleString('de-CH', {
+        day: '2-digit',
+        month: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+
+      const assistantMsg: CoachMessage = {
         id: `a-${Date.now()}`,
         role: 'assistant',
-        timestamp: 'Gerade eben',
+        timestamp: replyStamp,
         text: reply.text,
-        readinessVerdict: reply.readinessVerdict,
-        suggestedWorkout: reply.suggestedWorkout,
-        appliedActions: appliedActions.length > 0 ? appliedActions : undefined,
-      });
+      };
+      if (reply.readinessVerdict) assistantMsg.readinessVerdict = reply.readinessVerdict;
+      if (reply.suggestedWorkout) assistantMsg.suggestedWorkout = reply.suggestedWorkout;
+      if (appliedActions.length > 0) assistantMsg.appliedActions = appliedActions;
+
+      onAddMessage(assistantMsg);
 
       if (voiceOutput || conversationModeRef.current) {
         speakCoachText(reply.text, () => {
@@ -557,6 +576,37 @@ export const CoachPage: React.FC<CoachPageProps> = ({
       <div className="coach-layout">
         {/* Chat Panel */}
         <section className="chat-container" aria-label="Coach Chat">
+          {messages.length > 1 && (
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 8,
+                padding: '7px 14px',
+                borderBottom: '1px solid var(--border-subtle)',
+                background: 'rgba(255, 255, 255, 0.02)',
+                flexShrink: 0,
+              }}
+            >
+              <span style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
+                Verlauf ({messages.length} Nachrichten · Gedächtnis bleibt gespeichert)
+              </span>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                style={{ padding: '3px 9px', fontSize: 11.5 }}
+                onClick={() => {
+                  stopCoachSpeech();
+                  onResetChat();
+                }}
+                title="Chat-Fenster leeren — Coach-Gedächtnis, Wochenfokus & Trainingsplan bleiben erhalten"
+              >
+                <RotateCcw size={12} />
+                Neuer Chat
+              </button>
+            </div>
+          )}
           <div className="chat-messages" ref={messagesBoxRef}>
             {messages.map((msg) => (
               <div key={msg.id} className={`chat-bubble ${msg.role}`}>
