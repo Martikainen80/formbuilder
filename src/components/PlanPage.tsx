@@ -883,6 +883,20 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                           const isFtpTest = wo.id.includes('-ftp');
                           const hasOptions = Array.isArray(wo.options) && wo.options.length > 1;
                           const isDone = Boolean(wo.completed);
+                          const isFutureWeek = week.weekIndex > 0;
+                          const dayOrder: Record<string, number> = {
+                            Mo: 0,
+                            Di: 1,
+                            Mi: 2,
+                            Do: 3,
+                            Fr: 4,
+                            Sa: 5,
+                            So: 6,
+                          };
+                          const todayOrder = (new Date().getDay() + 6) % 7;
+                          const woDayOrder = wo.scheduledDay ? (dayOrder[wo.scheduledDay] ?? todayOrder) : todayOrder;
+                          const isTodayWorkout = !isFutureWeek && woDayOrder === todayOrder;
+                          const isLaterThisWeek = !isFutureWeek && woDayOrder > todayOrder;
                           return (
                             <div
                               key={wo.id}
@@ -894,6 +908,8 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                                   : 'var(--bg-surface)',
                                 border: isDone
                                   ? '1px solid rgba(251, 191, 36, 0.42)'
+                                  : isTodayWorkout
+                                  ? '1px solid rgba(56, 189, 248, 0.42)'
                                   : '1px solid var(--border-subtle)',
                               }}
                             >
@@ -908,8 +924,11 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                                 }}
                               >
                                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                                  <span className="tag tag-blue mono" style={{ fontSize: 11 }}>
-                                    {wo.scheduledDay}
+                                  <span
+                                    className={`tag mono ${isTodayWorkout ? 'tag-green' : 'tag-blue'}`}
+                                    style={{ fontSize: 11 }}
+                                  >
+                                    {isTodayWorkout ? `Heute · ${wo.scheduledDay}` : wo.scheduledDay}
                                   </span>
                                   <strong style={{ fontSize: 13.5, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                                     {isDone ? (
@@ -960,8 +979,8 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                                   </span>
                                 </div>
 
-                                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                                  {!isDone && (
+                                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                                  {!isFutureWeek && !isDone && (
                                     <button
                                       type="button"
                                       className="btn btn-ghost btn-sm"
@@ -992,7 +1011,7 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                                       Optionen ({wo.options!.length})
                                     </button>
                                   )}
-                                  {wo.durationMin < 110 && !isFtpTest && (
+                                  {!isFutureWeek && wo.durationMin < 110 && !isFtpTest && (
                                     <button
                                       type="button"
                                       className="btn btn-ghost btn-sm"
@@ -1002,14 +1021,35 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                                       +120m
                                     </button>
                                   )}
-                                  <button
-                                    type="button"
-                                    className={`btn btn-sm ${isDone ? 'btn-secondary' : 'btn-accent'}`}
-                                    onClick={() => onStartWorkout(wo)}
-                                  >
-                                    <Play size={12} />
-                                    {isDone ? 'Nochmal' : 'Starten'}
-                                  </button>
+                                  {!isFutureWeek ? (
+                                    <button
+                                      type="button"
+                                      className={`btn btn-sm ${isDone || isLaterThisWeek ? 'btn-secondary' : 'btn-accent'}`}
+                                      onClick={() => onStartWorkout(wo)}
+                                      title={
+                                        isLaterThisWeek
+                                          ? `Eigentlich für ${wo.scheduledDay} geplant — jetzt vorziehen`
+                                          : 'Training im Profi-HUD starten'
+                                      }
+                                    >
+                                      <Play size={12} />
+                                      {isDone ? 'Nochmal' : isLaterThisWeek ? 'Vorziehen' : 'Starten'}
+                                    </button>
+                                  ) : (
+                                    <span
+                                      className="mono"
+                                      style={{
+                                        fontSize: 11,
+                                        color: 'var(--text-tertiary)',
+                                        padding: '4px 8px',
+                                        borderRadius: 6,
+                                        background: 'rgba(255,255,255,0.03)',
+                                        border: '1px solid var(--border-subtle)',
+                                      }}
+                                    >
+                                      Vorschau
+                                    </span>
+                                  )}
                                 </div>
                               </div>
 
