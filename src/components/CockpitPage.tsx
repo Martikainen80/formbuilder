@@ -72,7 +72,22 @@ import {
   interpolateSplitsDistanceKm,
 } from '../services/routes/ghostEngine';
 import { getEndlessRoutePosition } from '../services/routes/routeMath';
-import { GoogleRouteStage, type LiveSegmentHudState, type MapVisualMode } from './GoogleRouteStage';
+import {
+  GoogleRouteStage,
+  type HudWorkoutProgress,
+  type LiveSegmentHudState,
+  type MapVisualMode,
+  type WorkoutCompleteOverlayState,
+} from './GoogleRouteStage';
+import {
+  askLiveRideGemini,
+  buildIntervalHalfwayCue,
+  buildIntervalOneMinLeftCue,
+  buildIntervalStartCue,
+  buildLiveTelemetryCoachingCue,
+  generateWorkoutCompleteSummary,
+  type LiveRideCoachSnapshot,
+} from '../services/coach/liveRideCoach';
 import {
   getLiveSegmentMatch,
   getRouteSegments,
@@ -246,10 +261,20 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   const announcedMilestonesRef = useRef<Set<string>>(new Set());
 
   const [focusMode, setFocusMode] = useState(false);
+  const [kinoHud, setKinoHud] = useState(false);
   const [showFinishConfirm, setShowFinishConfirm] = useState(false);
   const [audioCoachEnabled, setAudioCoachEnabled] = useState(true);
   const [autoPauseEnabled, setAutoPauseEnabled] = useState(true);
   const autoPausedRef = useRef(false);
+  const [coachVoiceListening, setCoachVoiceListening] = useState(false);
+  const [coachVoiceThinking, setCoachVoiceThinking] = useState(false);
+  const stopHudVoiceRef = useRef<(() => void) | null>(null);
+  const [workoutCompleteOverlay, setWorkoutCompleteOverlay] = useState<WorkoutCompleteOverlayState | null>(null);
+  const workoutCompletedShownRef = useRef(false);
+  const lastCoachIntervalRef = useRef<number>(-1);
+  const lastHalfwayIntervalRef = useRef<number>(-1);
+  const lastOneMinIntervalRef = useRef<number>(-1);
+  const lastTelemetryCueSecRef = useRef<number>(0);
   const zeroPowerSecRef = useRef(0);
   const [recoverableRide, setRecoverableRide] = useState<RideAutosaveSnapshot | null>(() => loadRideAutosave());
   const [voiceListening, setVoiceListening] = useState(false);
@@ -1385,6 +1410,36 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       ftpAccepted: false,
     });
     setShowFinishConfirm(false);
+    setWorkoutCompleteOverlay(null);
+    setKinoHud(false);
+    workoutCompletedShownRef.current = false;
+    lastCoachIntervalRef.current = -1;
+    lastHalfwayIntervalRef.current = -1;
+    lastOneMinIntervalRef.current = -1;
+    lastTelemetryCueSecRef.current = 0;
+
+    // Reset live telemetry & accumulators cleanly so "Fahrt pausiert" NEVER lingers after finishing!
+    trackpointsRef.current = [];
+    routeSplitsRef.current = [{ distKm: 0, sec: 0 }];
+    setKmStats({});
+    kmAccumRef.current = { km: 1, powerSum: 0, hrSum: 0, count: 0 };
+    completedAttemptRef.current = false;
+    resumedFromKmRef.current = 0;
+    announcedMilestonesRef.current.clear();
+    powerSumRef.current = 0;
+    hrSumRef.current = 0;
+    sampleCountRef.current = 0;
+    maxPowerRef.current = 0;
+    maxHrRef.current = 0;
+    recentPower30Ref.current = [];
+    recentHr30Ref.current = [];
+    setTelemetry((prev) => ({
+      ...prev,
+      elapsedSec: 0,
+      distanceKm: 0,
+      elevationGainM: 0,
+    }));
+
     setStatusMessage(
       `Fahrt "${title}" gespeichert (${durationMin} min · Ø ${avgPower} W · EF ${phys.efficiencyFactor} · Drift ${phys.aerobicDecouplingPct} %).`
     );
@@ -1404,7 +1459,14 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   const handleDiscardRide = () => {
     setIsRunning(false);
     setShowFinishConfirm(false);
+    setWorkoutCompleteOverlay(null);
+    setKinoHud(false);
     autoPausedRef.current = false;
+    workoutCompletedShownRef.current = false;
+    lastCoachIntervalRef.current = -1;
+    lastHalfwayIntervalRef.current = -1;
+    lastOneMinIntervalRef.current = -1;
+    lastTelemetryCueSecRef.current = 0;
     zeroPowerSecRef.current = 0;
     localStorage.removeItem(RIDE_AUTOSAVE_KEY);
     setRecoverableRide(null);
@@ -1430,6 +1492,250 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     }));
     setStatusMessage('Fahrt verworfen und nicht gespeichert.');
   };
+
+  const totalWorkoutSec = useMemo(
+    () => activeWorkout.intervals.reduce((acc, iv) => acc + iv.durationSec, 0),
+    [activeWorkout.intervals]
+  );
+
+  const buildLiveCoachSnapshot = (): LiveRideCoachSnapshot => ({
+    workoutTitle: activeWorkout.title,
+    isFreeRide,
+    controlMode: mode,
+    routeName: selectedRoute.name,
+    elapsedSec: telemetry.elapsedSec,
+    remainingWorkoutSec: hasStructuredWorkout ? workoutRemainingSec : 0,
+    powerWatts: telemetry.powerWatts,
+    targetWatts: hasStructuredWorkout ? targetWatts : 0,
+    cadenceRpm: telemetry.cadenceRpm,
+    targetCadenceRpm: hasStructuredWorkout ? currentInterval?.cadenceTarget ?? 0 : 0,
+    heartRateBpm: telemetry.heartRateBpm,
+    maxHr: profile.maxHr,
+    ftp: profile.ftp,
+    weightKg: profile.weightKg,
+    distanceKm: telemetry.distanceKm,
+    elevationGainM: Math.round(telemetry.elevationGainM),
+    currentGradePct: telemetry.currentGradePct,
+    intervalName: hasStructuredWorkout ? currentInterval?.name : undefined,
+    intervalIndex: hasStructuredWorkout ? currentIntervalIndex : undefined,
+    totalIntervals: hasStructuredWorkout ? activeWorkout.intervals.length : undefined,
+    intervalRemainingSec: hasStructuredWorkout ? intervalRemainingSec : undefined,
+    intervalDurationSec: hasStructuredWorkout ? currentInterval?.durationSec : undefined,
+    intervalZone: hasStructuredWorkout ? currentInterval?.zone : undefined,
+  });
+
+  // Intelligent Live Coach: interval start, halftime, 1-min countdown & real live telemetry feedback!
+  useEffect(() => {
+    if (!isRunning || telemetry.elapsedSec < 3) return;
+
+    const snap = buildLiveCoachSnapshot();
+
+    if (hasStructuredWorkout && currentInterval) {
+      if (lastCoachIntervalRef.current !== currentIntervalIndex) {
+        lastCoachIntervalRef.current = currentIntervalIndex;
+        const cue = buildIntervalStartCue(
+          currentInterval,
+          targetWatts,
+          currentIntervalIndex,
+          activeWorkout.intervals.length
+        );
+        triggerCoachMilestone(cue);
+        return;
+      }
+
+      const dur = currentInterval.durationSec;
+      const elapsedInIv = dur - intervalRemainingSec;
+
+      if (
+        dur >= 180 &&
+        currentInterval.zone >= 3 &&
+        Math.abs(elapsedInIv - Math.round(dur / 2)) <= 1 &&
+        lastHalfwayIntervalRef.current !== currentIntervalIndex
+      ) {
+        lastHalfwayIntervalRef.current = currentIntervalIndex;
+        triggerCoachMilestone(buildIntervalHalfwayCue(snap));
+        return;
+      }
+
+      if (
+        dur >= 180 &&
+        currentInterval.zone >= 3 &&
+        intervalRemainingSec === 60 &&
+        lastOneMinIntervalRef.current !== currentIntervalIndex
+      ) {
+        lastOneMinIntervalRef.current = currentIntervalIndex;
+        triggerCoachMilestone(buildIntervalOneMinLeftCue(snap));
+        return;
+      }
+    }
+
+    if (
+      telemetry.elapsedSec >= 90 &&
+      telemetry.elapsedSec - lastTelemetryCueSecRef.current >= 150
+    ) {
+      const cue = buildLiveTelemetryCoachingCue(snap);
+      if (cue) {
+        lastTelemetryCueSecRef.current = telemetry.elapsedSec;
+        triggerCoachMilestone(cue);
+      }
+    }
+  }, [
+    isRunning,
+    telemetry.elapsedSec,
+    hasStructuredWorkout,
+    currentIntervalIndex,
+    currentInterval,
+    intervalRemainingSec,
+    targetWatts,
+    activeWorkout.intervals.length,
+    triggerCoachMilestone,
+  ]);
+
+  // Zwift-Style Workout Completion: keep rolling softly in background + show Gemini Coach summary!
+  useEffect(() => {
+    if (
+      !hasStructuredWorkout ||
+      !isRunning ||
+      workoutRemainingSec > 0 ||
+      telemetry.elapsedSec < 30 ||
+      workoutCompletedShownRef.current
+    ) {
+      return;
+    }
+
+    workoutCompletedShownRef.current = true;
+    setMode('sim');
+
+    const count = Math.max(1, sampleCountRef.current);
+    const avgPower = Math.round(powerSumRef.current / count);
+    const avgHr = Math.round(hrSumRef.current / count);
+    const durationMin = Math.max(1, Math.round(telemetry.elapsedSec / 60));
+    const intensity = avgPower / Math.max(1, profile.ftp);
+    const tss = Math.max(
+      1,
+      Math.round(((telemetry.elapsedSec * avgPower * intensity) / (profile.ftp * 3600)) * 100)
+    );
+    const normalizedPower = Math.round(avgPower * 1.04);
+
+    setWorkoutCompleteOverlay({
+      workoutTitle: activeWorkout.title,
+      durationMin,
+      distanceKm: Number(telemetry.distanceKm.toFixed(1)),
+      elevationM: Math.round(telemetry.elevationGainM),
+      avgPower,
+      normalizedPower,
+      avgHr,
+      tss,
+      coachSummary: null,
+      coachLoading: true,
+      onContinueRiding: () => {
+        setWorkoutCompleteOverlay(null);
+      },
+      onFinishAndSave: () => {
+        handleFinishRide();
+      },
+    });
+
+    generateWorkoutCompleteSummary({
+      workout: activeWorkout,
+      profile,
+      routeName: selectedRoute.name,
+      durationMin,
+      distanceKm: telemetry.distanceKm,
+      elevationM: Math.round(telemetry.elevationGainM),
+      avgPower,
+      normalizedPower,
+      avgHr,
+      tss,
+    }).then((summary) => {
+      setWorkoutCompleteOverlay((prev) =>
+        prev ? { ...prev, coachSummary: summary, coachLoading: false } : null
+      );
+      if (audioCoachEnabled) {
+        speakCoachText(summary);
+      }
+    });
+  }, [
+    hasStructuredWorkout,
+    isRunning,
+    workoutRemainingSec,
+    telemetry.elapsedSec,
+    telemetry.distanceKm,
+    telemetry.elevationGainM,
+    activeWorkout,
+    profile,
+    selectedRoute.name,
+    audioCoachEnabled,
+  ]);
+
+  // Interactive In-HUD Voice Q&A ("Coach fragen" button!)
+  const handleAskCoachVoice = () => {
+    if (coachVoiceListening) {
+      stopHudVoiceRef.current?.();
+      setCoachVoiceListening(false);
+      return;
+    }
+    stopCoachSpeech();
+    setCoachVoiceListening(true);
+    setCoachBannerText('Höre zu — stell deinem Coach deine Frage...');
+
+    stopHudVoiceRef.current = startVoiceListening({
+      onInterim: (partial) => {
+        setCoachBannerText(`«${partial}»`);
+      },
+      onFinal: async (question) => {
+        setCoachVoiceListening(false);
+        setCoachVoiceThinking(true);
+        setCoachBannerText(`Du: «${question}» — Coach analysiert deine Live-Werte...`);
+        try {
+          const answer = await askLiveRideGemini(question, buildLiveCoachSnapshot());
+          triggerCoachMilestone(answer);
+        } finally {
+          setCoachVoiceThinking(false);
+        }
+      },
+      onEnd: () => {
+        setCoachVoiceListening(false);
+      },
+      onError: (msg) => {
+        setCoachVoiceListening(false);
+        setCoachBannerText(msg);
+      },
+    });
+  };
+
+  const hudWorkoutProgress: HudWorkoutProgress | null = useMemo(() => {
+    if (!hasStructuredWorkout || !currentInterval) return null;
+    const intervalElapsedSec = Math.max(0, currentInterval.durationSec - intervalRemainingSec);
+    const workoutProgressPct =
+      totalWorkoutSec > 0
+        ? Math.min(100, Math.round((telemetry.elapsedSec / totalWorkoutSec) * 100))
+        : 0;
+    return {
+      workoutTitle: activeWorkout.title,
+      intervals: activeWorkout.intervals,
+      ftp: profile.ftp,
+      activeIntervalIndex: currentIntervalIndex,
+      intervalElapsedSec,
+      intervalRemainingSec,
+      intervalDurationSec: currentInterval.durationSec,
+      totalWorkoutSec,
+      remainingWorkoutSec: workoutRemainingSec,
+      workoutProgressPct,
+      targetCadenceRpm: currentInterval.cadenceTarget ?? 0,
+    };
+  }, [
+    hasStructuredWorkout,
+    currentInterval,
+    intervalRemainingSec,
+    totalWorkoutSec,
+    telemetry.elapsedSec,
+    activeWorkout.title,
+    activeWorkout.intervals,
+    profile.ftp,
+    currentIntervalIndex,
+    workoutRemainingSec,
+  ]);
 
   const handleSendToStrava = async () => {
     if (!lastSavedRide) return;
@@ -1477,7 +1783,11 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
                 onClick={() => {
                   autoPausedRef.current = false;
                   zeroPowerSecRef.current = 0;
-                  setIsRunning((r) => !r);
+                  setIsRunning((r) => {
+                    const next = !r;
+                    if (next) setKinoHud(true);
+                    return next;
+                  });
                 }}
               >
                 {isRunning ? <Pause size={14} /> : <Play size={14} />}
@@ -2035,21 +2345,26 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         </div>
       )}
 
-      {/* Google Maps 3D-Satellit / Street View (active in BOTH ERG & SIM, endless loop/out-and-back) */}
+      {/* Google Maps 3D-Satellit + Zwift-Grade Pro HUD */}
       <GoogleRouteStage
         route={selectedRoute}
         currentDistanceKm={telemetry.distanceKm}
         currentGradePct={telemetry.currentGradePct}
         effectiveGradePct={effectiveGradePct}
         controlMode={mode}
+        isFreeRide={isFreeRide}
         apiKey={googleMapsApiKey}
         viewMode={mapViewMode}
         onChangeViewMode={setMapViewMode}
+        kinoHud={kinoHud}
+        onChangeKinoHud={setKinoHud}
         compact={hasStructuredWorkout}
         ghosts={liveGhosts}
         kmStats={kmStats}
         coachBannerText={coachBannerText}
         liveSegmentHud={liveSegmentHud}
+        hudWorkout={hudWorkoutProgress}
+        workoutCompleteOverlay={workoutCompleteOverlay}
         onResolvedRoute={(snapped) =>
           setSnappedRouteMap((prev) => ({ ...prev, [snapped.id]: snapped }))
         }
@@ -2062,6 +2377,9 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
           elapsedSec: telemetry.elapsedSec,
           isRunning,
           audioEnabled: audioCoachEnabled,
+          coachListening: coachVoiceListening,
+          coachThinking: coachVoiceThinking,
+          speechSupported: isSpeechRecognitionSupported(),
           onTogglePlay: () => {
             autoPausedRef.current = false;
             zeroPowerSecRef.current = 0;
@@ -2071,6 +2389,8 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
             if (audioCoachEnabled) stopCoachSpeech();
             setAudioCoachEnabled((v) => !v);
           },
+          onAskCoachVoice: handleAskCoachVoice,
+          onRequestFinish: handleRequestFinish,
         }}
         hudWorkoutSlot={
           hasStructuredWorkout ? (
@@ -2126,7 +2446,11 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
             onClick={() => {
               autoPausedRef.current = false;
               zeroPowerSecRef.current = 0;
-              setIsRunning((r) => !r);
+              setIsRunning((r) => {
+                const next = !r;
+                if (next) setKinoHud(true);
+                return next;
+              });
             }}
           >
             {isRunning ? <Pause size={16} /> : <Play size={16} />}

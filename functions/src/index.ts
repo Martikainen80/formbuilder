@@ -432,3 +432,81 @@ export const whoopSync = onRequest({ region: REGION, cors: true }, async (req, r
     res.status(500).json({ error: err?.message || 'Whoop Sync Fehler' });
   }
 });
+
+/**
+ * Natural German Neural2 / Studio Voice Synthesis via Google Cloud Text-to-Speech API.
+ * Uses the Cloud Function's built-in GCP service account token (no extra API key needed!).
+ */
+async function getGcpMetadataAccessToken(): Promise<string> {
+  const res = await fetch(
+    'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token',
+    { headers: { 'Metadata-Flavor': 'Google' } }
+  );
+  if (!res.ok) {
+    throw new Error(`GCP Metadata Token Fehler (${res.status})`);
+  }
+  const data = (await res.json()) as { access_token?: string };
+  if (!data.access_token) throw new Error('Kein GCP Access Token erhalten.');
+  return data.access_token;
+}
+
+export const coachSpeak = onRequest({ region: REGION, cors: true }, async (req, res) => {
+  if (req.method === 'OPTIONS') {
+    res.status(204).send('');
+    return;
+  }
+
+  try {
+    const authHeader = req.headers.authorization || '';
+    const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+    if (!idToken) {
+      res.status(401).json({ error: 'Nicht angemeldet.' });
+      return;
+    }
+    await adminAuth.verifyIdToken(idToken);
+
+    const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    if (!rawText) {
+      res.status(400).json({ error: 'Kein Text übergeben.' });
+      return;
+    }
+    const text = rawText.slice(0, 600);
+    const accessToken = await getGcpMetadataAccessToken();
+
+    const ttsRes = await fetch('https://texttospeech.googleapis.com/v1/text:synthesize', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        input: { text },
+        voice: {
+          languageCode: 'de-DE',
+          name: 'de-DE-Neural2-H',
+        },
+        audioConfig: {
+          audioEncoding: 'MP3',
+          speakingRate: 1.04,
+          pitch: 0.0,
+        },
+      }),
+    });
+
+    if (!ttsRes.ok) {
+      const errTxt = await ttsRes.text().catch(() => '');
+      res.status(ttsRes.status).json({ error: `TTS Fehler (${ttsRes.status}): ${errTxt.slice(0, 140)}` });
+      return;
+    }
+
+    const ttsJson = (await ttsRes.json()) as { audioContent?: string };
+    if (!ttsJson.audioContent) {
+      res.status(500).json({ error: 'Keine Audiodaten von TTS erhalten.' });
+      return;
+    }
+
+    res.status(200).json({ audioContent: ttsJson.audioContent });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Coach TTS Fehler' });
+  }
+});

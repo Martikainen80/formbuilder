@@ -85,24 +85,22 @@ export function startVoiceListening(callbacks: {
   };
 }
 
-/**
- * Speaks a German coaching message aloud using the best available natural German voice.
- */
-export function speakCoachText(rawText: string, onEnd?: () => void): void {
+import { auth } from '../firebase/client';
+
+const PROJECT_ID = import.meta.env.VITE_FIREBASE_PROJECT_ID || 'formbuilder-caa85';
+const FUNCTIONS_BASE =
+  (import.meta.env.VITE_API_BASE_URL as string | undefined) ||
+  `https://europe-west6-${PROJECT_ID}.cloudfunctions.net`;
+
+let currentAudio: HTMLAudioElement | null = null;
+let cloudTtsUnavailable = false;
+const ttsCache = new Map<string, string>();
+
+function speakViaBrowserFallback(clean: string, onEnd?: () => void): void {
   if (!isSpeechSynthesisSupported()) {
     onEnd?.();
     return;
   }
-  const clean = rawText
-    .replace(/\*\*/g, '')
-    .replace(/[*_`#]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!clean) {
-    onEnd?.();
-    return;
-  }
-
   try {
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(clean);
@@ -114,8 +112,8 @@ export function speakCoachText(rawText: string, onEnd?: () => void): void {
 
     const voices = window.speechSynthesis.getVoices();
     const preferred =
+      voices.find((v) => v.lang.toLowerCase().startsWith('de') && /google|neural|natural|anna|helena|markus|petra|siri/i.test(v.name)) ||
       voices.find((v) => v.lang.toLowerCase().startsWith('de-ch')) ||
-      voices.find((v) => v.lang.toLowerCase().startsWith('de') && /google|anna|helena|markus|petra|siri/i.test(v.name)) ||
       voices.find((v) => v.lang.toLowerCase().startsWith('de'));
     if (preferred) {
       utter.voice = preferred;
@@ -126,7 +124,105 @@ export function speakCoachText(rawText: string, onEnd?: () => void): void {
   }
 }
 
+/**
+ * Speaks a German coaching message aloud using Google Cloud Neural2 Studio Voice (via coachSpeak),
+ * with instant seamless fallback to the best local browser voice if offline or not yet enabled.
+ */
+export function speakCoachText(rawText: string, onEnd?: () => void): void {
+  const clean = rawText
+    .replace(/\*\*/g, '')
+    .replace(/[*_`#🏆⛰️🎤]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) {
+    onEnd?.();
+    return;
+  }
+
+  stopCoachSpeech();
+
+  const playBase64Mp3 = (b64: string) => {
+    try {
+      const audio = new Audio(`data:audio/mp3;base64,${b64}`);
+      currentAudio = audio;
+      audio.onended = () => {
+        if (currentAudio === audio) currentAudio = null;
+        onEnd?.();
+      };
+      audio.onerror = () => {
+        if (currentAudio === audio) currentAudio = null;
+        speakViaBrowserFallback(clean, onEnd);
+      };
+      audio.play().catch(() => {
+        if (currentAudio === audio) currentAudio = null;
+        speakViaBrowserFallback(clean, onEnd);
+      });
+    } catch {
+      speakViaBrowserFallback(clean, onEnd);
+    }
+  };
+
+  if (ttsCache.has(clean)) {
+    playBase64Mp3(ttsCache.get(clean)!);
+    return;
+  }
+
+  if (cloudTtsUnavailable || !auth?.currentUser) {
+    speakViaBrowserFallback(clean, onEnd);
+    return;
+  }
+
+  // Request natural Neural2 German voice from Cloud Function
+  auth.currentUser
+    .getIdToken()
+    .then(async (idToken) => {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 3500);
+      try {
+        const res = await fetch(`${FUNCTIONS_BASE}/coachSpeak`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${idToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ text: clean.slice(0, 600) }),
+          signal: controller.signal,
+        });
+        window.clearTimeout(timeout);
+        if (!res.ok) {
+          if (res.status === 403 || res.status === 404) {
+            cloudTtsUnavailable = true;
+          }
+          throw new Error(`TTS HTTP ${res.status}`);
+        }
+        const data = (await res.json()) as { audioContent?: string };
+        if (!data.audioContent) throw new Error('No audioContent');
+        if (ttsCache.size > 40) {
+          const firstKey = ttsCache.keys().next().value;
+          if (firstKey) ttsCache.delete(firstKey);
+        }
+        ttsCache.set(clean, data.audioContent);
+        playBase64Mp3(data.audioContent);
+      } catch {
+        window.clearTimeout(timeout);
+        speakViaBrowserFallback(clean, onEnd);
+      }
+    })
+    .catch(() => {
+      speakViaBrowserFallback(clean, onEnd);
+    });
+}
+
 export function stopCoachSpeech(): void {
+  if (currentAudio) {
+    try {
+      currentAudio.pause();
+      currentAudio.currentTime = 0;
+    } catch {
+      // Ignore
+    }
+    currentAudio = null;
+  }
   if (!isSpeechSynthesisSupported()) return;
   try {
     window.speechSynthesis.cancel();

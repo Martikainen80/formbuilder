@@ -1,14 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  Columns2,
-  Eye,
+  Check,
   EyeOff,
   Globe2,
   Maximize2,
+  Mic,
+  MicOff,
   Minimize2,
+  Minus,
   Pause,
   Play,
+  Plus,
+  Sparkles,
+  Square,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -29,9 +34,9 @@ import {
   getCategoryColors,
   getSegmentRampSlices,
 } from '../services/routes/segmentEngine';
-import type { RouteSegment, VirtualRoute } from '../types/cycling';
+import type { RouteSegment, VirtualRoute, WorkoutInterval } from '../types/cycling';
 
-export type MapVisualMode = 'satellite' | 'streetview' | 'split' | 'off';
+export type MapVisualMode = 'satellite' | 'off';
 
 export interface LiveSegmentHudState {
   mode: 'upcoming' | 'active' | 'finished';
@@ -52,6 +57,35 @@ export interface LiveSegmentHudState {
   isNewPr?: boolean;
 }
 
+export interface HudWorkoutProgress {
+  workoutTitle: string;
+  intervals: WorkoutInterval[];
+  ftp: number;
+  activeIntervalIndex: number;
+  intervalElapsedSec: number;
+  intervalRemainingSec: number;
+  intervalDurationSec: number;
+  totalWorkoutSec: number;
+  remainingWorkoutSec: number;
+  workoutProgressPct: number;
+  targetCadenceRpm: number;
+}
+
+export interface WorkoutCompleteOverlayState {
+  workoutTitle: string;
+  durationMin: number;
+  distanceKm: number;
+  elevationM: number;
+  avgPower: number;
+  normalizedPower: number;
+  avgHr: number;
+  tss: number;
+  coachSummary: string | null;
+  coachLoading: boolean;
+  onContinueRiding: () => void;
+  onFinishAndSave: () => void;
+}
+
 export interface LiveHudTelemetry {
   powerWatts: number;
   targetWatts: number;
@@ -61,8 +95,13 @@ export interface LiveHudTelemetry {
   elapsedSec: number;
   isRunning: boolean;
   audioEnabled: boolean;
+  coachListening?: boolean;
+  coachThinking?: boolean;
+  speechSupported?: boolean;
   onTogglePlay: () => void;
   onToggleAudio: () => void;
+  onAskCoachVoice?: () => void;
+  onRequestFinish?: () => void;
 }
 
 export interface ActiveGhostState {
@@ -84,14 +123,19 @@ interface GoogleRouteStageProps {
   currentGradePct: number;
   effectiveGradePct?: number;
   controlMode: 'erg' | 'sim';
+  isFreeRide: boolean;
   apiKey: string;
   viewMode: MapVisualMode;
   onChangeViewMode: (mode: MapVisualMode) => void;
+  kinoHud: boolean;
+  onChangeKinoHud: (open: boolean) => void;
   compact?: boolean;
   ghosts?: ActiveGhostState;
   kmStats?: Record<number, KmSplitStat>;
   coachBannerText?: string | null;
   liveSegmentHud?: LiveSegmentHudState | null;
+  hudWorkout?: HudWorkoutProgress | null;
+  workoutCompleteOverlay?: WorkoutCompleteOverlayState | null;
   hudTelemetry?: LiveHudTelemetry;
   hudWorkoutSlot?: React.ReactNode;
   onResolvedRoute?: (snapped: VirtualRoute) => void;
@@ -105,9 +149,23 @@ function getGradeColor(gradePct: number): string {
   return '#38bdf8';
 }
 
+function getZoneColor(zone: number): string {
+  if (zone >= 6) return '#ef4444';
+  if (zone === 5) return '#f97316';
+  if (zone === 4) return '#eab308';
+  if (zone === 3) return '#22c55e';
+  if (zone === 2) return '#38bdf8';
+  return '#94a3b8';
+}
+
 function formatClock(sec: number): string {
-  const m = Math.floor(sec / 60);
-  const s = sec % 60;
+  const safe = Math.max(0, Math.round(sec));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = safe % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
@@ -117,40 +175,36 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
   currentGradePct,
   effectiveGradePct,
   controlMode,
+  isFreeRide,
   apiKey,
   viewMode,
   onChangeViewMode,
+  kinoHud,
+  onChangeKinoHud,
   compact = false,
   ghosts,
   kmStats,
   coachBannerText,
   liveSegmentHud,
+  hudWorkout,
+  workoutCompleteOverlay,
   hudTelemetry,
   hudWorkoutSlot,
   onResolvedRoute,
 }) => {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
-  const svContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<any>(null);
-  const svInstanceRef = useRef<any>(null);
-  const svServiceRef = useRef<any>(null);
   const polylineRef = useRef<any>(null);
   const completedPolylineRef = useRef<any>(null);
   const riderMarkerRef = useRef<any>(null);
   const prMarkerRef = useRef<any>(null);
   const lastMarkerRef = useRef<any>(null);
   const pacerMarkerRef = useRef<any>(null);
-  const lastSvDistRef = useRef<number>(-999);
-  const lastPanoIdRef = useRef<string | null>(null);
-  const lastSmartZoomRef = useRef<number | null>(null);
   const manualPanUntilRef = useRef<number>(0);
-  const kmCardRefs = useRef<Record<number, HTMLDivElement | null>>({});
 
   const [mapsReady, setMapsReady] = useState(false);
   const [mapsError, setMapsError] = useState<string | null>(null);
-  const [svAvailable, setSvAvailable] = useState(true);
-  const [kinoHud, setKinoHud] = useState(false);
-  const [showKmStrip, setShowKmStrip] = useState(true);
+  const [fixedZoom, setFixedZoom] = useState<number>(16);
   const [snappedRoute, setSnappedRoute] = useState<VirtualRoute>(route);
   const [weather, setWeather] = useState<LiveLocationWeather | null>(null);
   const [cameraPaused, setCameraPaused] = useState(false);
@@ -206,13 +260,13 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     [endlessPos]
   );
 
-  // Garmin ClimbPro upcoming steep ramp radar
+  // Garmin ClimbPro upcoming steep ramp radar (relevant in SIM/Free Ride)
   const climbAlert = useMemo(
     () =>
-      endlessPos.direction === 'forward'
+      isFreeRide && endlessPos.direction === 'forward'
         ? scanUpcomingClimb(activeRoute.points, endlessPos.routeDistKm)
         : null,
-    [activeRoute.points, endlessPos.direction, endlessPos.routeDistKm]
+    [isFreeRide, activeRoute.points, endlessPos.direction, endlessPos.routeDistKm]
   );
 
   // Compute Ghost positions & live deltas
@@ -262,8 +316,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
   );
 
   const effectiveView: MapVisualMode = kinoHud && viewMode === 'off' ? 'satellite' : viewMode;
-  const showMap = effectiveView === 'satellite' || effectiveView === 'split';
-  const showStreetView = effectiveView === 'streetview' || effectiveView === 'split';
+  const showMap = effectiveView === 'satellite';
 
   // Load Google Maps JavaScript API once
   useEffect(() => {
@@ -317,7 +370,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     };
   }, [hudTelemetry?.isRunning, kinoHud]);
 
-  // Initialize / update Google Map instance (without resetting center on kinoHud toggle)
+  // Initialize / update Google Map instance (ROCK-STEADY FIXED ZOOM — ZERO auto-zooming!)
   useEffect(() => {
     if (!mapsReady || !showMap || !mapContainerRef.current) return;
     const gmaps = (window as any).google?.maps;
@@ -328,7 +381,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     if (!mapInstanceRef.current) {
       mapInstanceRef.current = new gmaps.Map(mapContainerRef.current, {
         center: { lat: start.lat, lng: start.lng },
-        zoom: 16,
+        zoom: fixedZoom,
         mapTypeId: 'hybrid',
         tilt: 45,
         heading: 0,
@@ -340,9 +393,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
           position: gmaps.ControlPosition.TOP_LEFT,
         },
       });
-      lastSmartZoomRef.current = 16;
 
-      // If user manually drags the map, pause auto-follow for 8s then smoothly resume
       mapInstanceRef.current.addListener('dragstart', () => {
         manualPanUntilRef.current = Date.now() + 8000;
         setCameraPaused(true);
@@ -403,6 +454,13 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     setCameraPaused(false);
   }, [mapsReady, showMap, activeRoute]);
 
+  // Apply manual zoom changes only when the user explicitly clicks + / -
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+    map.setZoom(fixedZoom);
+  }, [fixedZoom]);
+
   // Toggle clean distraction-free UI when entering/leaving Kino-HUD without resetting camera position
   useEffect(() => {
     const map = mapInstanceRef.current;
@@ -410,7 +468,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     map.setOptions({
       disableDefaultUI: kinoHud,
       mapTypeControl: !kinoHud,
-      zoomControl: !kinoHud,
+      zoomControl: false,
     });
   }, [kinoHud]);
 
@@ -430,11 +488,10 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
       pacerMarkerRef.current?.setMap(null);
       pacerMarkerRef.current = null;
       mapInstanceRef.current = null;
-      lastSmartZoomRef.current = null;
     }
   }, [showMap]);
 
-  // Hands-free Navi camera: directional arrow, completed green track, look-ahead pan & dynamic smart zoom
+  // Smooth, steady camera follow at FIXED scale (NEVER auto-zooms!)
   useEffect(() => {
     if (!showMap || !mapInstanceRef.current || !riderMarkerRef.current) return;
     const gmaps = (window as any).google?.maps;
@@ -454,7 +511,6 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
       });
     }
 
-    // Update emerald green conquered-road polyline behind the rider
     if (completedPolylineRef.current && activeRoute.points.length > 1) {
       const donePts = activeRoute.points
         .filter((p) => p.distKm <= endlessPos.routeDistKm)
@@ -471,22 +527,9 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
       setCameraPaused(false);
     }
 
-    // Look-ahead Navi target: look ~90m ahead on climbs, ~180m ahead on fast flats
-    const lookAheadKm = currentGradePct >= 5 || riderSpeed < 18 ? 0.09 : riderSpeed >= 32 ? 0.18 : 0.13;
-    const aheadPos = getEndlessRoutePosition(activeRoute.points, currentDistanceKm + lookAheadKm).point;
+    // Gentle constant look-ahead (~100m) with ZERO zoom changes
+    const aheadPos = getEndlessRoutePosition(activeRoute.points, currentDistanceKm + 0.1).point;
     map.panTo({ lat: aheadPos.lat, lng: aheadPos.lng });
-
-    // Dynamic smart zoom: closer on Alpine climbs/hairpins, wider on fast flats
-    const targetZoom =
-      currentGradePct >= 6 || riderSpeed < 16 ? 17 : riderSpeed >= 32 && currentGradePct < 2 ? 15 : 16;
-    if (lastSmartZoomRef.current !== targetZoom) {
-      lastSmartZoomRef.current = targetZoom;
-      map.setZoom(targetZoom);
-    }
-
-    if (typeof map.setHeading === 'function') {
-      map.setHeading(currentHeading);
-    }
   }, [
     showMap,
     activeRoute.points,
@@ -495,8 +538,6 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     currentPoint.lat,
     currentPoint.lng,
     currentHeading,
-    currentGradePct,
-    riderSpeed,
     cameraPaused,
   ]);
 
@@ -560,96 +601,15 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     );
   }, [showMap, prGhostPos, lastGhostPos, pacerGhostPos]);
 
-  // Initialize single StreetViewPanorama instance (stays in Google Maps free tier!)
-  useEffect(() => {
-    if (!mapsReady || !showStreetView || !svContainerRef.current) return;
-    const gmaps = (window as any).google?.maps;
-    if (!gmaps) return;
-
-    if (!svServiceRef.current) {
-      svServiceRef.current = new gmaps.StreetViewService();
-    }
-
-    if (!svInstanceRef.current) {
-      svInstanceRef.current = new gmaps.StreetViewPanorama(svContainerRef.current, {
-        position: { lat: currentPoint.lat, lng: currentPoint.lng },
-        pov: { heading: currentHeading, pitch: 2 },
-        zoom: 1,
-        addressControl: false,
-        linksControl: false,
-        panControl: false,
-        enableCloseButton: false,
-        fullscreenControl: false,
-        motionTracking: false,
-        motionTrackingControl: false,
-      });
-      lastSvDistRef.current = -999;
-      lastPanoIdRef.current = null;
-    }
-  }, [mapsReady, showStreetView, currentPoint.lat, currentPoint.lng, currentHeading]);
-
-  useEffect(() => {
-    if (!showStreetView) {
-      svInstanceRef.current = null;
-      lastSvDistRef.current = -999;
-      lastPanoIdRef.current = null;
-    }
-  }, [showStreetView]);
-
-  // Smoothly turn Street View camera into hairpins even between panorama steps
-  useEffect(() => {
-    if (!mapsReady || !showStreetView || !svInstanceRef.current || !svAvailable) return;
-    svInstanceRef.current.setPov({
-      heading: currentHeading,
-      pitch: Math.max(-5, Math.min(10, Math.round(currentGradePct * 0.65))),
-    });
-  }, [mapsReady, showStreetView, svAvailable, currentHeading, currentGradePct]);
-
-  // Advance Street View position every ~20m along the route (zero-flicker pano deduplication)
-  useEffect(() => {
-    if (!mapsReady || !showStreetView || !svInstanceRef.current || !svServiceRef.current) return;
-    const distDeltaKm = Math.abs(currentDistanceKm - lastSvDistRef.current);
-    if (distDeltaKm < 0.02 && lastSvDistRef.current >= 0) return;
-
-    lastSvDistRef.current = currentDistanceKm;
-    const gmaps = (window as any).google?.maps;
-    if (!gmaps) return;
-
-    svServiceRef.current.getPanorama(
-      {
-        location: { lat: currentPoint.lat, lng: currentPoint.lng },
-        radius: 120,
-        source: gmaps.StreetViewSource?.OUTDOOR,
-      },
-      (data: any, status: string) => {
-        if (!svInstanceRef.current) return;
-        if (status === 'OK' && data?.location?.pano) {
-          setSvAvailable(true);
-          const panoId = data.location.pano;
-          if (lastPanoIdRef.current !== panoId) {
-            lastPanoIdRef.current = panoId;
-            svInstanceRef.current.setPano(panoId);
-          }
-          svInstanceRef.current.setPov({
-            heading: currentHeading,
-            pitch: Math.max(-5, Math.min(10, Math.round(currentGradePct * 0.65))),
-          });
-        } else {
-          setSvAvailable(false);
-        }
-      }
-    );
-  }, [mapsReady, showStreetView, currentDistanceKm, currentPoint.lat, currentPoint.lng, currentHeading, currentGradePct]);
-
   // ClimbPro Grade-Colored Elevation Profile SVG
   const minEle = Math.min(...activeRoute.points.map((p) => p.eleM));
   const maxEle = Math.max(...activeRoute.points.map((p) => p.eleM));
   const eleSpan = Math.max(40, maxEle - minEle);
   const maxDist = Math.max(1, activeRoute.points[activeRoute.points.length - 1]?.distKm ?? 1);
   const W = 600;
-  const H = kinoHud ? 92 : compact ? 62 : 76;
+  const H = kinoHud ? 84 : compact ? 58 : 74;
 
-  // Per-kilometer Tour-de-France breakdown (km 1, km 2, ..., km N with avg grade %)
+  // Per-kilometer Tour-de-France breakdown (ONLY for Free Ride / SIM — max 10 visible, ZERO scrollbar!)
   const kmSegments = useMemo(() => {
     const totalFullKm = Math.max(1, Math.ceil(maxDist));
     const list: Array<{ km: number; avgGradePct: number; color: string }> = [];
@@ -677,14 +637,11 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
   const remainingEleM = Math.max(0, Math.round(summitEleM - currentPoint.eleM));
   const currentKmIndex = Math.max(1, Math.floor(endlessPos.routeDistKm) + 1);
 
-  // Hands-free auto-scroll of the active KM-Split card into center view
-  useEffect(() => {
-    if (!showKmStrip) return;
-    const card = kmCardRefs.current[currentKmIndex];
-    if (card && typeof card.scrollIntoView === 'function') {
-      card.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
-    }
-  }, [currentKmIndex, showKmStrip, kinoHud]);
+  // Sliding 10-km window (no horizontal scrollbar!): 1 previous completed + current + next 8
+  const visibleKmWindow = useMemo(() => {
+    const startIdx = Math.max(0, Math.min(Math.max(0, kmSegments.length - 10), currentKmIndex - 2));
+    return kmSegments.slice(startIdx, startIdx + 10);
+  }, [kmSegments, currentKmIndex]);
 
   const toSvgPt = (distKm: number, eleM: number) => ({
     x: Math.min(W, Math.max(0, (distKm / maxDist) * W)),
@@ -714,216 +671,194 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
   const prSvg = prGhostPos ? toSvgPt(prGhostPos.routeDistKm, prGhostPos.point.eleM) : null;
   const lastSvg = lastGhostPos ? toSvgPt(lastGhostPos.routeDistKm, lastGhostPos.point.eleM) : null;
   const pacerSvg = pacerGhostPos ? toSvgPt(pacerGhostPos.routeDistKm, pacerGhostPos.point.eleM) : null;
-  const gradeColor = getGradeColor(currentGradePct);
 
-  const stageHeight = kinoHud ? '100%' : compact ? 255 : 330;
+  const gradeBadgeColor = getGradeColor(currentGradePct);
+  const stageHeight = kinoHud ? '100%' : compact ? 240 : 340;
+  const showStructuredHud = Boolean(hudWorkout && !isFreeRide && controlMode === 'erg');
+  const activeInterval = showStructuredHud
+    ? hudWorkout!.intervals[hudWorkout!.activeIntervalIndex] ?? hudWorkout!.intervals[0]
+    : null;
+  const activeIntervalPct =
+    hudWorkout && hudWorkout.intervalDurationSec > 0
+      ? Math.min(100, Math.round((hudWorkout.intervalElapsedSec / hudWorkout.intervalDurationSec) * 100))
+      : 0;
 
   return (
     <div
-      className="route-stage-shell"
+      className="surface-card"
       style={
         kinoHud
           ? {
               position: 'fixed',
               inset: 0,
-              zIndex: 950,
+              zIndex: 1000,
               borderRadius: 0,
+              padding: 0,
+              overflow: 'hidden',
+              background: '#0b0d10',
               display: 'flex',
               flexDirection: 'column',
-              background: '#0b0d10',
             }
-          : undefined
+          : { padding: 0, overflow: 'hidden' }
       }
     >
-      {/* Top Route Info, Live Weather, ClimbPro Radar & View Switcher */}
+      {/* Top Route & Controls Header */}
       <div
         style={{
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
           flexWrap: 'wrap',
-          gap: 8,
-          padding: '10px 14px',
+          gap: 10,
+          padding: kinoHud ? '8px 14px' : '12px 16px',
           borderBottom: '1px solid var(--border-subtle)',
-          background: 'rgba(13, 16, 22, 0.92)',
+          background: 'rgba(11, 13, 16, 0.94)',
+          flexShrink: 0,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <strong style={{ fontSize: 13.5 }}>{activeRoute.name}</strong>
           <span
             className="mono"
             style={{
-              fontSize: 11,
-              fontWeight: 600,
-              padding: '2px 7px',
-              borderRadius: 999,
-              background: endlessPos.isLoop ? 'rgba(34, 197, 94, 0.14)' : 'rgba(56, 189, 248, 0.14)',
-              color: endlessPos.isLoop ? '#4ade80' : '#38bdf8',
-            }}
-          >
-            {endlessPos.isLoop
-              ? `∞ Runde ${endlessPos.lapNumber}`
-              : endlessPos.direction === 'return'
-              ? `⇄ Rückweg (R${endlessPos.lapNumber})`
-              : `⇄ Hinweg (R${endlessPos.lapNumber})`}
-          </span>
-          <span
-            className="mono"
-            style={{
-              fontSize: 11,
+              fontSize: 11.5,
               fontWeight: 700,
-              padding: '2px 7px',
+              padding: '2px 8px',
               borderRadius: 999,
-              background: `${gradeColor}22`,
-              color: gradeColor,
+              background: `${gradeBadgeColor}22`,
+              color: gradeBadgeColor,
+              border: `1px solid ${gradeBadgeColor}55`,
             }}
           >
-            {currentGradePct >= 0 ? `+${currentGradePct.toFixed(1)}` : currentGradePct.toFixed(1)} %
-            {controlMode === 'sim' &&
-            effectiveGradePct !== undefined &&
-            Math.abs(effectiveGradePct - currentGradePct) >= 0.3
-              ? ` (Rolle ${effectiveGradePct.toFixed(1)} %)`
+            {currentGradePct >= 0 ? `+${currentGradePct.toFixed(1)}%` : `${currentGradePct.toFixed(1)}%`}
+            {controlMode === 'sim' && effectiveGradePct !== undefined && effectiveGradePct !== currentGradePct
+              ? ` (Trainer ${effectiveGradePct.toFixed(1)}%)`
               : ''}
           </span>
-          <span className="mono" style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
+          <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
             {currentPoint.eleM} m ü. M.
           </span>
           {weather && (
             <span
-              style={{
-                fontSize: 11,
-                color: 'var(--text-secondary)',
-                padding: '2px 7px',
-                borderRadius: 999,
-                background: 'rgba(255,255,255,0.05)',
-              }}
-              title="Aktuelles Wetter vor Ort (rein informativ, kein Einfluss auf Widerstand)"
-            >
-              {weather.icon} {weather.tempC} °C · {weather.label}
-            </span>
-          )}
-          {climbAlert && (
-            <span
               className="mono"
+              title="Reine Live-Wetterinfo vom Pass (kein Einfluss auf deinen Rollentrainer)"
               style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 4,
                 fontSize: 11,
-                fontWeight: 600,
                 padding: '2px 8px',
                 borderRadius: 999,
-                background: 'rgba(249, 115, 22, 0.16)',
-                color: '#fb923c',
+                background: 'rgba(255,255,255,0.06)',
+                color: 'var(--text-secondary)',
               }}
             >
-              <AlertTriangle size={11} />
-              {climbAlert.label}
+              {weather.icon} {weather.tempC}°C · {weather.label}
             </span>
           )}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          {/* Manual Fixed-Zoom Controls (no auto-zoom ever!) */}
+          {showMap && (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2, marginRight: 4 }}>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                style={{ padding: '4px 6px' }}
+                onClick={() => setFixedZoom((z) => Math.max(13, z - 1))}
+                title="Karte weiter rauszoomen (fixer Massstab)"
+                aria-label="Herauszoomen"
+              >
+                <Minus size={13} />
+              </button>
+              <span className="mono" style={{ fontSize: 11, color: 'var(--text-tertiary)', minWidth: 28, textAlign: 'center' }}>
+                Z{fixedZoom}
+              </span>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                style={{ padding: '4px 6px' }}
+                onClick={() => setFixedZoom((z) => Math.min(18, z + 1))}
+                title="Karte näher ranzoomen (fixer Massstab)"
+                aria-label="Heranzoomen"
+              >
+                <Plus size={13} />
+              </button>
+            </div>
+          )}
+
+          {(
+            [
+              { id: 'satellite', label: '3D-Satellit', icon: <Globe2 size={13} /> },
+              { id: 'off', label: 'Aus', icon: <EyeOff size={13} /> },
+            ] as const
+          ).map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              className={`btn btn-sm ${effectiveView === m.id ? 'btn-accent' : 'btn-ghost'}`}
+              onClick={() => onChangeViewMode(m.id)}
+              style={{ padding: '5px 9px', fontSize: 11.5 }}
+            >
+              {m.icon}
+              {m.label}
+            </button>
+          ))}
+
           <button
             type="button"
-            className={`btn btn-sm ${effectiveView === 'satellite' ? 'btn-accent' : 'btn-secondary'}`}
-            onClick={() => onChangeViewMode('satellite')}
-          >
-            <Globe2 size={13} />
-            3D-Satellit
-          </button>
-          <button
-            type="button"
-            className={`btn btn-sm ${effectiveView === 'streetview' ? 'btn-accent' : 'btn-secondary'}`}
-            onClick={() => onChangeViewMode('streetview')}
-          >
-            <Eye size={13} />
-            Street View
-          </button>
-          <button
-            type="button"
-            className={`btn btn-sm ${effectiveView === 'split' ? 'btn-accent' : 'btn-secondary'}`}
-            onClick={() => onChangeViewMode('split')}
-          >
-            <Columns2 size={13} />
-            Split
-          </button>
-          <button
-            type="button"
-            className={`btn btn-sm ${showKmStrip ? 'btn-accent' : 'btn-secondary'}`}
-            onClick={() => setShowKmStrip((s) => !s)}
-            title="Kilometer-Übersicht mit Steigung %, Watt & Puls ein-/ausblenden"
-          >
-            KM-Splits
-          </button>
-          <button
-            type="button"
-            className={`btn btn-sm ${kinoHud ? 'btn-danger' : 'btn-secondary'}`}
-            onClick={() => setKinoHud((k) => !k)}
-            title="Vollbild Kino-HUD mit transparenten Live-Werten"
+            className={`btn btn-sm ${kinoHud ? 'btn-accent' : 'btn-secondary'}`}
+            onClick={() => onChangeKinoHud(!kinoHud)}
+            title={kinoHud ? 'HUD-Vollbild beenden' : 'Profi-HUD im Vollbild öffnen'}
+            style={{ padding: '5px 10px', fontSize: 11.5 }}
           >
             {kinoHud ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-            {kinoHud ? 'HUD schliessen' : 'Kino-HUD'}
+            {kinoHud ? 'HUD verlassen' : 'Profi-HUD'}
           </button>
-          {!kinoHud && (
-            <button
-              type="button"
-              className={`btn btn-sm ${viewMode === 'off' ? 'btn-accent' : 'btn-ghost'}`}
-              onClick={() => onChangeViewMode(viewMode === 'off' ? 'satellite' : 'off')}
-            >
-              <EyeOff size={13} />
-              {viewMode === 'off' ? 'Einblenden' : 'Aus'}
-            </button>
-          )}
         </div>
       </div>
 
-      {/* Live Ghost Delta Strip (Gold = PR, Purple = Last Ride, Green = Pacer) */}
-      {(prDelta || lastDelta || pacerDelta) && (
+      {/* Live Ghost Deltas & ClimbPro Steep Ramp Alert Strip (Free Ride / SIM) */}
+      {(prDelta || lastDelta || pacerDelta || climbAlert) && (
         <div
+          className="mono"
           style={{
             display: 'flex',
             alignItems: 'center',
-            gap: 10,
+            justifyContent: 'space-between',
             flexWrap: 'wrap',
+            gap: 8,
             padding: '6px 14px',
-            background: 'rgba(11, 13, 16, 0.9)',
+            background: 'rgba(15, 23, 42, 0.9)',
             borderBottom: '1px solid var(--border-subtle)',
             fontSize: 11.5,
             flexShrink: 0,
           }}
         >
-          {prDelta && (
-            <span className="mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-              <span style={{ width: 8, height: 8, borderRadius: 99, background: '#fbbf24' }} />
-              <strong style={{ color: '#fbbf24' }}>PR:</strong>
-              <span style={{ color: prDelta.ahead ? '#4ade80' : '#fb923c', fontWeight: 700 }}>
-                {prDelta.label}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            {prDelta && (
+              <span style={{ color: '#fbbf24', fontWeight: 700 }}>
+                ★ PR-Ghost: {prDelta.label}
               </span>
-            </span>
-          )}
-          {lastDelta && (
-            <span className="mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-              <span style={{ width: 8, height: 8, borderRadius: 99, background: '#a78bfa' }} />
-              <strong style={{ color: '#a78bfa' }}>Letzte:</strong>
-              <span style={{ color: lastDelta.ahead ? '#4ade80' : '#fb923c', fontWeight: 600 }}>
-                {lastDelta.label}
+            )}
+            {lastDelta && (
+              <span style={{ color: '#a78bfa' }}>
+                Letzte Fahrt: {lastDelta.label}
               </span>
-            </span>
-          )}
-          {pacerDelta && ghosts?.pacerWkg && (
-            <span className="mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-              <span style={{ width: 8, height: 8, borderRadius: 99, background: '#4ade80' }} />
-              <strong style={{ color: '#4ade80' }}>Pacer ({ghosts.pacerWkg.toFixed(1)} W/kg):</strong>
-              <span style={{ color: pacerDelta.ahead ? '#4ade80' : '#fb923c', fontWeight: 600 }}>
-                {pacerDelta.label}
+            )}
+            {pacerDelta && ghosts?.pacerWkg && (
+              <span style={{ color: '#4ade80' }}>
+                Pacer {ghosts.pacerWkg} W/kg: {pacerDelta.label}
               </span>
+            )}
+          </div>
+          {climbAlert && (
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: '#fb923c', fontWeight: 700 }}>
+              <AlertTriangle size={13} />
+              {climbAlert.label}
             </span>
           )}
         </div>
       )}
 
-      {/* Map / Street View Canvas Area + Floating Kino-HUD Overlays */}
       {effectiveView !== 'off' && (
         <>
           <div
@@ -962,120 +897,440 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                 {mapsError}
               </div>
             ) : (
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns:
-                    effectiveView === 'split' ? 'repeat(auto-fit, minmax(280px, 1fr))' : '1fr',
-                  gap: 2,
-                  background: 'var(--border-subtle)',
-                  height: kinoHud ? '100%' : undefined,
-                }}
-              >
-                {showStreetView && (
-                  <div style={{ position: 'relative', height: stageHeight, background: '#0b0d10' }}>
-                    <div ref={svContainerRef} style={{ width: '100%', height: '100%' }} />
-                    {!svAvailable && (
-                      <div
-                        style={{
-                          position: 'absolute',
-                          inset: 0,
-                          display: 'flex',
-                          flexDirection: 'column',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          gap: 8,
-                          background: 'rgba(11, 13, 16, 0.82)',
-                          color: 'var(--text-secondary)',
-                          fontSize: 12.5,
-                          padding: 16,
-                          textAlign: 'center',
-                        }}
-                      >
-                        <span>Auf diesem kurzen Streckenabschnitt gibt es kein Google Street View.</span>
-                        {effectiveView === 'streetview' && (
-                          <button
-                            type="button"
-                            className="btn btn-accent btn-sm"
-                            onClick={() => onChangeViewMode('satellite')}
-                          >
-                            Auf 3D-Satellit wechseln
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {showMap && (
-                  <div style={{ position: 'relative', height: stageHeight, background: '#0b0d10' }}>
-                    <div ref={mapContainerRef} style={{ width: '100%', height: '100%' }} />
-                    {cameraPaused && (
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        style={{
-                          position: 'absolute',
-                          bottom: 14,
-                          right: 14,
-                          zIndex: 18,
-                          boxShadow: '0 6px 18px rgba(0,0,0,0.45)',
-                        }}
-                        onClick={() => {
-                          manualPanUntilRef.current = 0;
-                          setCameraPaused(false);
-                          if (mapInstanceRef.current) {
-                            const lookAheadKm =
-                              currentGradePct >= 5 || riderSpeed < 18 ? 0.09 : riderSpeed >= 32 ? 0.18 : 0.13;
-                            const aheadPos = getEndlessRoutePosition(
-                              activeRoute.points,
-                              currentDistanceKm + lookAheadKm
-                            ).point;
-                            mapInstanceRef.current.panTo({ lat: aheadPos.lat, lng: aheadPos.lng });
-                          }
-                        }}
-                      >
-                        Kamera zentrieren
-                      </button>
-                    )}
-                  </div>
+              <div style={{ position: 'relative', height: stageHeight, background: '#0b0d10' }}>
+                <div ref={mapContainerRef} style={{ width: '100%', height: '100%' }} />
+                {cameraPaused && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    style={{
+                      position: 'absolute',
+                      bottom: 14,
+                      right: 14,
+                      zIndex: 18,
+                      boxShadow: '0 6px 18px rgba(0,0,0,0.45)',
+                    }}
+                    onClick={() => {
+                      manualPanUntilRef.current = 0;
+                      setCameraPaused(false);
+                      if (mapInstanceRef.current) {
+                        const aheadPos = getEndlessRoutePosition(
+                          activeRoute.points,
+                          currentDistanceKm + 0.1
+                        ).point;
+                        mapInstanceRef.current.panTo({ lat: aheadPos.lat, lng: aheadPos.lng });
+                      }
+                    }}
+                  >
+                    Kamera zentrieren
+                  </button>
                 )}
               </div>
             )}
 
-            {/* Coach Milestone Text Toast (ALWAYS visible as text, even when audio is muted!) */}
+            {/* Floating Pro-HUD Top Telemetry & Controls Bar (in Kino-HUD) */}
+            {kinoHud && hudTelemetry && (
+              <div
+                style={{
+                  position: 'absolute',
+                  top: 12,
+                  left: 12,
+                  right: 12,
+                  zIndex: 20,
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'flex-start',
+                  flexWrap: 'wrap',
+                  gap: 8,
+                  pointerEvents: 'none',
+                }}
+              >
+                {/* Live Metrics Pills */}
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', pointerEvents: 'auto' }}>
+                  <div
+                    className="mono"
+                    style={{
+                      padding: '8px 13px',
+                      borderRadius: 12,
+                      background: 'rgba(11, 13, 16, 0.82)',
+                      backdropFilter: 'blur(10px)',
+                      border: '1px solid rgba(56, 189, 248, 0.45)',
+                    }}
+                  >
+                    <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>LEISTUNG</div>
+                    <div style={{ fontSize: 22, fontWeight: 800, color: '#38bdf8', lineHeight: 1.15 }}>
+                      {hudTelemetry.powerWatts} <span style={{ fontSize: 12 }}>W</span>
+                      {showStructuredHud && hudTelemetry.targetWatts > 0 && (
+                        <span
+                          style={{
+                            fontSize: 12,
+                            marginLeft: 7,
+                            color:
+                              Math.abs(hudTelemetry.powerWatts - hudTelemetry.targetWatts) <=
+                              Math.max(10, hudTelemetry.targetWatts * 0.06)
+                                ? '#4ade80'
+                                : '#fbbf24',
+                          }}
+                        >
+                          Ziel {hudTelemetry.targetWatts} W
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div
+                    className="mono"
+                    style={{
+                      padding: '8px 13px',
+                      borderRadius: 12,
+                      background: 'rgba(11, 13, 16, 0.82)',
+                      backdropFilter: 'blur(10px)',
+                      border: '1px solid rgba(255,255,255,0.12)',
+                    }}
+                  >
+                    <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>KADENZ · TEMPO</div>
+                    <div style={{ fontSize: 22, fontWeight: 800, lineHeight: 1.15 }}>
+                      {hudTelemetry.cadenceRpm} <span style={{ fontSize: 12 }}>rpm</span>
+                      {showStructuredHud && hudWorkout && hudWorkout.targetCadenceRpm > 0 ? (
+                        <span
+                          style={{
+                            fontSize: 12,
+                            marginLeft: 7,
+                            color:
+                              Math.abs(hudTelemetry.cadenceRpm - hudWorkout.targetCadenceRpm) <= 6
+                                ? '#4ade80'
+                                : '#fbbf24',
+                          }}
+                        >
+                          Ziel {hudWorkout.targetCadenceRpm}
+                        </span>
+                      ) : (
+                        <span style={{ fontSize: 12, color: 'var(--text-secondary)', marginLeft: 7 }}>
+                          {hudTelemetry.speedKmh.toFixed(1)} km/h
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div
+                    className="mono"
+                    style={{
+                      padding: '8px 13px',
+                      borderRadius: 12,
+                      background: 'rgba(11, 13, 16, 0.82)',
+                      backdropFilter: 'blur(10px)',
+                      border: '1px solid rgba(255,255,255,0.12)',
+                    }}
+                  >
+                    <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>PULS</div>
+                    <div style={{ fontSize: 22, fontWeight: 800, color: '#f87171', lineHeight: 1.15 }}>
+                      {hudTelemetry.heartRateBpm || '–'} <span style={{ fontSize: 12 }}>bpm</span>
+                    </div>
+                  </div>
+
+                  <div
+                    className="mono"
+                    style={{
+                      padding: '8px 13px',
+                      borderRadius: 12,
+                      background: 'rgba(11, 13, 16, 0.82)',
+                      backdropFilter: 'blur(10px)',
+                      border: '1px solid rgba(255,255,255,0.12)',
+                    }}
+                  >
+                    <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>
+                      {showStructuredHud ? 'ABSOLVIERT · RESTZEIT' : 'ZEIT · DISTANZ'}
+                    </div>
+                    <div style={{ fontSize: 22, fontWeight: 800, lineHeight: 1.15 }}>
+                      {formatClock(hudTelemetry.elapsedSec)}
+                      {showStructuredHud && hudWorkout ? (
+                        <span style={{ fontSize: 13, color: '#fbbf24', marginLeft: 8 }}>
+                          -{formatClock(hudWorkout.remainingWorkoutSec)}
+                        </span>
+                      ) : (
+                        <span style={{ fontSize: 12, color: 'var(--text-secondary)', marginLeft: 8 }}>
+                          {currentDistanceKm.toFixed(2)} km
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Action Buttons: Ask Coach (Voice) + Pause/Start + Audio + Finish */}
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', pointerEvents: 'auto' }}>
+                  {hudTelemetry.onAskCoachVoice && hudTelemetry.speechSupported && (
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${
+                        hudTelemetry.coachListening
+                          ? 'btn-danger'
+                          : hudTelemetry.coachThinking
+                          ? 'btn-accent'
+                          : 'btn-secondary'
+                      }`}
+                      onClick={hudTelemetry.onAskCoachVoice}
+                      disabled={hudTelemetry.coachThinking}
+                      title="Sprich direkt während der Fahrt mit deinem Gemini Coach"
+                    >
+                      {hudTelemetry.coachListening ? <MicOff size={14} /> : <Mic size={14} color="#38bdf8" />}
+                      {hudTelemetry.coachListening
+                        ? 'Höre zu...'
+                        : hudTelemetry.coachThinking
+                        ? 'Coach denkt...'
+                        : 'Coach fragen'}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={hudTelemetry.onTogglePlay}
+                  >
+                    {hudTelemetry.isRunning ? <Pause size={14} /> : <Play size={14} />}
+                    {hudTelemetry.isRunning ? 'Pause' : 'Start'}
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${hudTelemetry.audioEnabled ? 'btn-secondary' : 'btn-ghost'}`}
+                    onClick={hudTelemetry.onToggleAudio}
+                    title="Coach-Sprachausgabe stummschalten"
+                  >
+                    {hudTelemetry.audioEnabled ? <Volume2 size={14} color="#38bdf8" /> : <VolumeX size={14} />}
+                    {hudTelemetry.audioEnabled ? 'Ton AN' : 'Stumm'}
+                  </button>
+
+                  {hudTelemetry.onRequestFinish && (
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      onClick={hudTelemetry.onRequestFinish}
+                      title="Fahrt beenden & speichern"
+                    >
+                      <Square size={12} />
+                      Beenden
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Zwift-Style Left Phase Table + Active Interval Progress Card (Structured ERG Workouts in HUD) */}
+            {kinoHud && showStructuredHud && hudWorkout && activeInterval && (
+              <>
+                {/* Left Sidebar: Tabular Workout Phases List (like Zwift!) */}
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: 86,
+                    left: 12,
+                    bottom: 14,
+                    width: 'min(265px, 34vw)',
+                    zIndex: 18,
+                    borderRadius: 12,
+                    background: 'rgba(11, 13, 16, 0.80)',
+                    border: '1px solid rgba(255,255,255,0.12)',
+                    backdropFilter: 'blur(10px)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    overflow: 'hidden',
+                  }}
+                >
+                  <div
+                    style={{
+                      padding: '8px 11px',
+                      borderBottom: '1px solid rgba(255,255,255,0.1)',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      fontSize: 11,
+                      fontWeight: 700,
+                      color: 'var(--text-secondary)',
+                    }}
+                  >
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {hudWorkout.workoutTitle}
+                    </span>
+                    <span className="mono" style={{ color: '#38bdf8' }}>
+                      {hudWorkout.workoutProgressPct}%
+                    </span>
+                  </div>
+
+                  {/* Overall Workout Progress Bar */}
+                  <div style={{ height: 4, background: 'rgba(255,255,255,0.08)', flexShrink: 0 }}>
+                    <div
+                      style={{
+                        width: `${hudWorkout.workoutProgressPct}%`,
+                        height: '100%',
+                        background: 'linear-gradient(90deg, #38bdf8 0%, #4ade80 100%)',
+                        transition: 'width 0.4s ease',
+                      }}
+                    />
+                  </div>
+
+                  {/* Phases Table */}
+                  <div style={{ flex: 1, overflowY: 'auto', padding: '6px 8px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    {hudWorkout.intervals.map((iv, idx) => {
+                      const isDone = idx < hudWorkout.activeIntervalIndex;
+                      const isActive = idx === hudWorkout.activeIntervalIndex;
+                      const ivWatts = Math.round(hudWorkout.ftp * iv.targetFtpPct);
+                      const zCol = getZoneColor(iv.zone);
+                      return (
+                        <div
+                          key={iv.id}
+                          className="mono"
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 6,
+                            padding: '6px 8px',
+                            borderRadius: 8,
+                            fontSize: 11,
+                            background: isActive
+                              ? `${zCol}26`
+                              : isDone
+                              ? 'rgba(34, 197, 94, 0.08)'
+                              : 'rgba(255,255,255,0.03)',
+                            border: isActive
+                              ? `1px solid ${zCol}`
+                              : '1px solid rgba(255,255,255,0.06)',
+                            opacity: isDone ? 0.55 : 1,
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                            <span
+                              style={{
+                                width: 6,
+                                height: 18,
+                                borderRadius: 3,
+                                background: isDone ? '#22c55e' : zCol,
+                                flexShrink: 0,
+                              }}
+                            />
+                            <div style={{ minWidth: 0 }}>
+                              <div
+                                style={{
+                                  color: isActive ? '#ffffff' : 'var(--text-primary)',
+                                  fontWeight: isActive ? 700 : 500,
+                                  whiteSpace: 'nowrap',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  maxWidth: 120,
+                                }}
+                              >
+                                {isDone ? '✓ ' : isActive ? '▶ ' : ''}
+                                {iv.name}
+                              </div>
+                              <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>
+                                {formatClock(iv.durationSec)}
+                                {iv.cadenceTarget ? ` · ${iv.cadenceTarget} rpm` : ''}
+                              </div>
+                            </div>
+                          </div>
+                          <strong style={{ color: isActive ? zCol : 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                            {ivWatts} W
+                          </strong>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Top-Right Active Phase Card (Target W, Target RPM, Phase Countdown & Progress Bar!) */}
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: 86,
+                    right: 12,
+                    zIndex: 18,
+                    width: 'min(340px, 42vw)',
+                    padding: '11px 14px',
+                    borderRadius: 12,
+                    background: 'rgba(11, 13, 16, 0.86)',
+                    border: `1.5px solid ${getZoneColor(activeInterval.zone)}`,
+                    boxShadow: '0 10px 28px rgba(0,0,0,0.48)',
+                    backdropFilter: 'blur(10px)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                    pointerEvents: 'none',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <div>
+                      <div className="mono" style={{ fontSize: 10, color: getZoneColor(activeInterval.zone), fontWeight: 700 }}>
+                        PHASE {hudWorkout.activeIntervalIndex + 1}/{hudWorkout.intervals.length} · ZONE {activeInterval.zone}
+                      </div>
+                      <strong style={{ fontSize: 14, color: '#f8fafc' }}>{activeInterval.name}</strong>
+                    </div>
+                    <div className="mono" style={{ fontSize: 22, fontWeight: 800, color: '#f8fafc' }}>
+                      {formatClock(hudWorkout.intervalRemainingSec)}
+                    </div>
+                  </div>
+
+                  <div className="mono" style={{ display: 'flex', gap: 12, fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                    <span>
+                      Ziel <strong style={{ color: '#38bdf8' }}>{Math.round(hudWorkout.ftp * activeInterval.targetFtpPct)} W</strong>
+                    </span>
+                    {activeInterval.cadenceTarget && (
+                      <span>
+                        Kadenz <strong style={{ color: '#fbbf24' }}>{activeInterval.cadenceTarget} RPM</strong>
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Phase Progress Bar */}
+                  <div style={{ height: 7, borderRadius: 999, background: 'rgba(255,255,255,0.1)', overflow: 'hidden' }}>
+                    <div
+                      style={{
+                        width: `${activeIntervalPct}%`,
+                        height: '100%',
+                        borderRadius: 999,
+                        background: getZoneColor(activeInterval.zone),
+                        transition: 'width 0.35s linear',
+                      }}
+                    />
+                  </div>
+                </div>
+              </>
+            )}
+
+            {/* Live Coach Message Toast (ALWAYS visible as text, even when audio is muted!) */}
             {coachBannerText && (
               <div
                 style={{
                   position: 'absolute',
-                  top: kinoHud ? 78 : 12,
+                  top: kinoHud ? (showStructuredHud ? 196 : 82) : 12,
                   left: '50%',
                   transform: 'translateX(-50%)',
                   zIndex: 25,
-                  maxWidth: '90%',
-                  padding: '8px 16px',
-                  borderRadius: 999,
-                  background: 'rgba(11, 13, 16, 0.88)',
-                  border: '1px solid rgba(56, 189, 248, 0.5)',
+                  maxWidth: kinoHud ? 'min(540px, 60vw)' : '90%',
+                  padding: '10px 18px',
+                  borderRadius: 14,
+                  background: 'rgba(11, 13, 16, 0.92)',
+                  border: '1px solid rgba(56, 189, 248, 0.55)',
                   color: '#f8fafc',
-                  fontSize: 13,
+                  fontSize: 13.5,
                   fontWeight: 600,
-                  boxShadow: '0 8px 24px rgba(0,0,0,0.45)',
-                  backdropFilter: 'blur(8px)',
+                  lineHeight: 1.45,
+                  boxShadow: '0 10px 30px rgba(0,0,0,0.55)',
+                  backdropFilter: 'blur(10px)',
                   textAlign: 'center',
                 }}
               >
+                <span style={{ color: '#38bdf8', marginRight: 6 }}>Coach:</span>
                 {coachBannerText}
               </div>
             )}
 
-            {/* Garmin ClimbPro x Strava Live Segment Gamification Overlay */}
-            {liveSegmentHud && liveSegmentHud.mode === 'upcoming' && (
+            {/* Garmin ClimbPro x Strava Live Segment Gamification Overlay (Free Ride / SIM) */}
+            {isFreeRide && liveSegmentHud && liveSegmentHud.mode === 'upcoming' && (
               <div
                 className="mono"
                 style={{
                   position: 'absolute',
-                  top: kinoHud ? (coachBannerText ? 122 : 82) : coachBannerText ? 54 : 12,
+                  top: kinoHud ? (coachBannerText ? 136 : 82) : coachBannerText ? 54 : 12,
                   left: '50%',
                   transform: 'translateX(-50%)',
                   zIndex: 24,
@@ -1123,7 +1378,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
               </div>
             )}
 
-            {liveSegmentHud && liveSegmentHud.mode === 'active' && (() => {
+            {isFreeRide && liveSegmentHud && liveSegmentHud.mode === 'active' && (() => {
               const seg = liveSegmentHud.segment;
               const catCol = getCategoryColors(seg.category);
               const rampSlices = getSegmentRampSlices(activeRoute.points, seg);
@@ -1191,7 +1446,6 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                     )}
                   </div>
 
-                  {/* Segment Progress Bar */}
                   <div>
                     <div
                       className="mono"
@@ -1224,7 +1478,6 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                     </div>
                   </div>
 
-                  {/* Live Segment Metrics */}
                   <div
                     className="mono"
                     style={{
@@ -1248,7 +1501,6 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                     )}
                   </div>
 
-                  {/* ClimbPro Upcoming Ramp Grade Blocks */}
                   {rampSlices.length > 0 && (
                     <div style={{ display: 'flex', gap: 3, alignItems: 'flex-end', marginTop: 2 }}>
                       {rampSlices.map((sl, idx) => {
@@ -1269,12 +1521,12 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                               fontSize: 9.5,
                               fontWeight: 700,
                               background: isDone ? 'rgba(255,255,255,0.06)' : `${c}28`,
-                              border: isNow ? `1.5px solid #ffffff` : `1px solid ${isDone ? 'rgba(255,255,255,0.1)' : `${c}80`}`,
+                              border: isNow ? '1.5px solid #ffffff' : `1px solid ${isDone ? 'rgba(255,255,255,0.1)' : `${c}80`}`,
                               color: isDone ? 'var(--text-tertiary)' : c,
                               opacity: isDone ? 0.55 : 1,
                             }}
                           >
-                            {sl.avgGradePct >= 0 ? `${sl.avgGradePct}%` : `${sl.avgGradePct}%`}
+                            {sl.avgGradePct}%
                           </div>
                         );
                       })}
@@ -1284,7 +1536,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
               );
             })()}
 
-            {liveSegmentHud && liveSegmentHud.mode === 'finished' && (
+            {isFreeRide && liveSegmentHud && liveSegmentHud.mode === 'finished' && (
               <div
                 className="mono"
                 style={{
@@ -1336,289 +1588,299 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
               </div>
             )}
 
-            {/* Floating Pro-HUD Telemetry Bar in Kino-HUD Fullscreen Mode */}
-            {kinoHud && hudTelemetry && (
+            {/* Zwift-Style Workout Complete Overlay (Rider keeps rolling freely in background!) */}
+            {workoutCompleteOverlay && (
               <div
                 style={{
                   position: 'absolute',
-                  top: 12,
-                  left: 12,
-                  right: 12,
-                  zIndex: 20,
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  flexWrap: 'wrap',
-                  gap: 8,
-                  pointerEvents: 'none',
+                  inset: 0,
+                  zIndex: 40,
+                  background: 'rgba(7, 10, 15, 0.72)',
+                  backdropFilter: 'blur(6px)',
+                  display: 'grid',
+                  placeItems: 'center',
+                  padding: 16,
                 }}
               >
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', pointerEvents: 'auto' }}>
-                  <div
-                    className="mono"
-                    style={{
-                      padding: '8px 14px',
-                      borderRadius: 12,
-                      background: 'rgba(11, 13, 16, 0.78)',
-                      backdropFilter: 'blur(10px)',
-                      border: '1px solid rgba(56, 189, 248, 0.4)',
-                    }}
-                  >
-                    <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>LEISTUNG</div>
-                    <div style={{ fontSize: 22, fontWeight: 800, color: '#38bdf8' }}>
-                      {hudTelemetry.powerWatts} <span style={{ fontSize: 12 }}>W</span>
-                      {controlMode === 'erg' && hudTelemetry.targetWatts > 0 && (
-                        <span style={{ fontSize: 11, color: 'var(--text-secondary)', marginLeft: 6 }}>
-                          Ziel {hudTelemetry.targetWatts} W
-                        </span>
-                      )}
+                <div
+                  className="surface-card"
+                  style={{
+                    width: '100%',
+                    maxWidth: 520,
+                    padding: 24,
+                    borderColor: 'rgba(74, 222, 128, 0.55)',
+                    background: 'rgba(13, 18, 28, 0.96)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 14,
+                    boxShadow: '0 20px 50px rgba(0,0,0,0.65)',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <div
+                      style={{
+                        width: 40,
+                        height: 40,
+                        borderRadius: 12,
+                        background: 'rgba(34, 197, 94, 0.18)',
+                        color: '#4ade80',
+                        display: 'grid',
+                        placeItems: 'center',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <Check size={22} />
+                    </div>
+                    <div>
+                      <div style={{ fontSize: 11, fontWeight: 700, color: '#4ade80', textTransform: 'uppercase' }}>
+                        Training abgeschlossen · Du rollst locker weiter
+                      </div>
+                      <h3 style={{ fontSize: 18, fontWeight: 800, margin: 0 }}>
+                        {workoutCompleteOverlay.workoutTitle}
+                      </h3>
                     </div>
                   </div>
-                  <div
-                    className="mono"
-                    style={{
-                      padding: '8px 14px',
-                      borderRadius: 12,
-                      background: 'rgba(11, 13, 16, 0.78)',
-                      backdropFilter: 'blur(10px)',
-                      border: '1px solid rgba(255,255,255,0.12)',
-                    }}
-                  >
-                    <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>PULS</div>
-                    <div style={{ fontSize: 22, fontWeight: 800, color: '#f87171' }}>
-                      {hudTelemetry.heartRateBpm} <span style={{ fontSize: 12 }}>bpm</span>
-                    </div>
-                  </div>
-                  <div
-                    className="mono"
-                    style={{
-                      padding: '8px 14px',
-                      borderRadius: 12,
-                      background: 'rgba(11, 13, 16, 0.78)',
-                      backdropFilter: 'blur(10px)',
-                      border: '1px solid rgba(255,255,255,0.12)',
-                    }}
-                  >
-                    <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>KADENZ · TEMPO</div>
-                    <div style={{ fontSize: 22, fontWeight: 800 }}>
-                      {hudTelemetry.cadenceRpm} <span style={{ fontSize: 12 }}>rpm</span>
-                      <span style={{ fontSize: 12, color: 'var(--text-secondary)', marginLeft: 8 }}>
-                        {hudTelemetry.speedKmh.toFixed(1)} km/h
-                      </span>
-                    </div>
-                  </div>
-                  <div
-                    className="mono"
-                    style={{
-                      padding: '8px 14px',
-                      borderRadius: 12,
-                      background: 'rgba(11, 13, 16, 0.78)',
-                      backdropFilter: 'blur(10px)',
-                      border: '1px solid rgba(255,255,255,0.12)',
-                    }}
-                  >
-                    <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>ZEIT · DISTANZ</div>
-                    <div style={{ fontSize: 22, fontWeight: 800 }}>
-                      {formatClock(hudTelemetry.elapsedSec)}
-                      <span style={{ fontSize: 12, color: 'var(--text-secondary)', marginLeft: 8 }}>
-                        {currentDistanceKm.toFixed(2)} km
-                      </span>
-                    </div>
-                  </div>
-                </div>
 
-                <div style={{ display: 'flex', gap: 6, pointerEvents: 'auto' }}>
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={hudTelemetry.onTogglePlay}
+                  {/* Stats Grid */}
+                  <div
+                    className="mono"
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                      gap: 8,
+                    }}
                   >
-                    {hudTelemetry.isRunning ? <Pause size={14} /> : <Play size={14} />}
-                    {hudTelemetry.isRunning ? 'Pause' : 'Start'}
-                  </button>
-                  <button
-                    type="button"
-                    className={`btn btn-sm ${hudTelemetry.audioEnabled ? 'btn-secondary' : 'btn-ghost'}`}
-                    onClick={hudTelemetry.onToggleAudio}
-                    title="Coach-Sprachausgabe stummschalten"
+                    {[
+                      { label: 'Dauer', value: `${workoutCompleteOverlay.durationMin} min` },
+                      { label: 'Ø Leistung', value: `${workoutCompleteOverlay.avgPower} W` },
+                      { label: 'NP', value: `${workoutCompleteOverlay.normalizedPower} W` },
+                      { label: 'Ø Puls', value: workoutCompleteOverlay.avgHr > 0 ? `${workoutCompleteOverlay.avgHr} bpm` : '–' },
+                      { label: 'TSS', value: `${workoutCompleteOverlay.tss}` },
+                      { label: 'Distanz · hm', value: `${workoutCompleteOverlay.distanceKm.toFixed(1)} km · ${workoutCompleteOverlay.elevationM} m` },
+                    ].map((st) => (
+                      <div
+                        key={st.label}
+                        style={{
+                          padding: '8px 10px',
+                          borderRadius: 10,
+                          background: 'rgba(255,255,255,0.04)',
+                          border: '1px solid var(--border-subtle)',
+                        }}
+                      >
+                        <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>{st.label}</div>
+                        <div style={{ fontSize: 14, fontWeight: 700, marginTop: 2 }}>{st.value}</div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Gemini Coach Evaluation */}
+                  <div
+                    style={{
+                      padding: '12px 14px',
+                      borderRadius: 12,
+                      background: 'rgba(56, 189, 248, 0.08)',
+                      border: '1px solid rgba(56, 189, 248, 0.28)',
+                      fontSize: 13,
+                      lineHeight: 1.5,
+                      color: 'var(--text-primary)',
+                    }}
                   >
-                    {hudTelemetry.audioEnabled ? <Volume2 size={14} color="#38bdf8" /> : <VolumeX size={14} />}
-                    {hudTelemetry.audioEnabled ? 'Ton AN' : 'Stumm'}
-                  </button>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, fontWeight: 700, color: '#38bdf8', marginBottom: 4 }}>
+                      <Sparkles size={13} /> Gemini Coach Einschätzung
+                    </div>
+                    {workoutCompleteOverlay.coachLoading
+                      ? 'Analysiere deine Leistungs- und Pulswerte...'
+                      : workoutCompleteOverlay.coachSummary || 'Sauber durchgezogen!'}
+                  </div>
+
+                  <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 2 }}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      style={{ flex: '1 1 160px' }}
+                      onClick={workoutCompleteOverlay.onContinueRiding}
+                    >
+                      <Play size={15} />
+                      Locker weiterfahren
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      style={{ flex: '1 1 180px' }}
+                      onClick={workoutCompleteOverlay.onFinishAndSave}
+                    >
+                      <Check size={15} />
+                      Training beenden &amp; speichern
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
           </div>
 
-          {/* Bottom Dock: Pass Progress Bar + Tour-de-France KM-Splits + Large ClimbPro Profile */}
+          {/* Bottom Dock: Pass Progress + (Free Ride ONLY: 10-km Grid WITHOUT scrollbar) + ClimbPro Profile / Workout Bars */}
           <div
             style={{
-              padding: '10px 14px 12px',
+              padding: '9px 14px 11px',
               background: 'rgba(11, 13, 16, 0.96)',
               borderTop: '1px solid var(--border-subtle)',
               flexShrink: 0,
               display: 'flex',
               flexDirection: 'column',
-              gap: 8,
+              gap: 7,
             }}
           >
-            {/* Pass / Route Progress Bar */}
-            <div>
-              <div
-                className="mono"
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  fontSize: 11.5,
-                  marginBottom: 4,
-                  flexWrap: 'wrap',
-                  gap: 6,
-                }}
-              >
-                <span>
-                  <strong style={{ color: '#38bdf8' }}>{routeProgressPct} %</strong>{' '}
-                  <span style={{ color: 'var(--text-secondary)' }}>
-                    {endlessPos.isLoop ? 'der Runde' : 'des Passes / der Strecke'} abgeschlossen
-                  </span>
-                </span>
-                <span style={{ color: 'var(--text-secondary)' }}>
-                  Noch <strong style={{ color: 'var(--text-primary)' }}>{remainingKm.toFixed(1)} km</strong>
-                  {remainingEleM > 20 ? ` · ${remainingEleM} hm bis Gipfel` : ''}
-                </span>
-              </div>
-              <div
-                style={{
-                  height: 6,
-                  borderRadius: 999,
-                  background: 'rgba(255,255,255,0.08)',
-                  overflow: 'hidden',
-                }}
-              >
+            {/* In Free Ride / SIM: Pass Progress + Clean 10-KM Grid (NO scrollbar!) */}
+            {isFreeRide && (
+              <>
+                <div>
+                  <div
+                    className="mono"
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      fontSize: 11.5,
+                      marginBottom: 4,
+                      flexWrap: 'wrap',
+                      gap: 6,
+                    }}
+                  >
+                    <span>
+                      <strong style={{ color: '#38bdf8' }}>{routeProgressPct} %</strong>{' '}
+                      <span style={{ color: 'var(--text-secondary)' }}>
+                        {endlessPos.isLoop ? 'der Runde' : 'des Passes / der Strecke'} abgeschlossen
+                      </span>
+                    </span>
+                    <span style={{ color: 'var(--text-secondary)' }}>
+                      Noch <strong style={{ color: 'var(--text-primary)' }}>{remainingKm.toFixed(1)} km</strong>
+                      {remainingEleM > 20 ? ` · ${remainingEleM} hm bis Gipfel` : ''}
+                    </span>
+                  </div>
+                  <div style={{ height: 5, borderRadius: 999, background: 'rgba(255,255,255,0.08)', overflow: 'hidden' }}>
+                    <div
+                      style={{
+                        width: `${routeProgressPct}%`,
+                        height: '100%',
+                        borderRadius: 999,
+                        background: 'linear-gradient(90deg, #38bdf8 0%, #4ade80 100%)',
+                        transition: 'width 0.4s ease',
+                      }}
+                    />
+                  </div>
+                </div>
+
+                {/* Clean 10-Kilometer Sliding Grid (NO horizontal scrollbar!) */}
                 <div
                   style={{
-                    width: `${routeProgressPct}%`,
-                    height: '100%',
-                    borderRadius: 999,
-                    background: 'linear-gradient(90deg, #38bdf8 0%, #4ade80 100%)',
-                    transition: 'width 0.4s ease',
+                    display: 'grid',
+                    gridTemplateColumns: `repeat(${visibleKmWindow.length}, minmax(0, 1fr))`,
+                    gap: 5,
                   }}
-                />
-              </div>
-            </div>
-
-            {/* Tour-de-France Kilometer-Übersicht (Steigung % + erledigte KM mit Watt & Puls) */}
-            {showKmStrip && (
-              <div
-                style={{
-                  display: 'flex',
-                  gap: 6,
-                  overflowX: 'auto',
-                  paddingBottom: 2,
-                }}
-              >
-                {kmSegments.map((seg) => {
-                  const completed = endlessPos.routeDistKm >= seg.km || (endlessPos.lapNumber > 1 && endlessPos.isLoop);
-                  const isCurrent = seg.km === currentKmIndex && !completed;
-                  const stat = kmStats?.[seg.km];
-                  return (
-                    <div
-                      key={seg.km}
-                      ref={(el) => {
-                        kmCardRefs.current[seg.km] = el;
-                      }}
-                      className="mono"
-                      style={{
-                        flex: '0 0 auto',
-                        minWidth: stat ? 94 : 62,
-                        padding: '5px 8px',
-                        borderRadius: 8,
-                        background: completed
-                          ? 'rgba(34, 197, 94, 0.12)'
-                          : isCurrent
-                          ? 'rgba(56, 189, 248, 0.16)'
-                          : 'rgba(255,255,255,0.03)',
-                        border: isCurrent
-                          ? '1px solid rgba(56, 189, 248, 0.7)'
-                          : completed
-                          ? '1px solid rgba(34, 197, 94, 0.35)'
-                          : '1px solid var(--border-subtle)',
-                        fontSize: 10.5,
-                        lineHeight: 1.35,
-                      }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                        <span style={{ color: 'var(--text-tertiary)', fontWeight: 600 }}>KM {seg.km}</span>
-                        <span style={{ color: seg.color, fontWeight: 700 }}>
-                          {seg.avgGradePct >= 0 ? `+${seg.avgGradePct}` : seg.avgGradePct}%
-                        </span>
-                      </div>
-                      {stat ? (
-                        <div style={{ color: '#4ade80', fontWeight: 700, marginTop: 2, fontSize: 10 }}>
-                          ✓ {stat.avgPower}W · {stat.avgHr}bpm
+                >
+                  {visibleKmWindow.map((seg) => {
+                    const completed =
+                      endlessPos.routeDistKm >= seg.km || (endlessPos.lapNumber > 1 && endlessPos.isLoop);
+                    const isCurrent = seg.km === currentKmIndex && !completed;
+                    const stat = kmStats?.[seg.km];
+                    return (
+                      <div
+                        key={seg.km}
+                        className="mono"
+                        style={{
+                          padding: '5px 6px',
+                          borderRadius: 8,
+                          background: completed
+                            ? 'rgba(34, 197, 94, 0.12)'
+                            : isCurrent
+                            ? 'rgba(56, 189, 248, 0.18)'
+                            : 'rgba(255,255,255,0.03)',
+                          border: isCurrent
+                            ? '1.5px solid rgba(56, 189, 248, 0.85)'
+                            : completed
+                            ? '1px solid rgba(34, 197, 94, 0.35)'
+                            : '1px solid var(--border-subtle)',
+                          fontSize: 10.5,
+                          lineHeight: 1.3,
+                          overflow: 'hidden',
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 3 }}>
+                          <span style={{ color: 'var(--text-tertiary)', fontWeight: 600 }}>KM {seg.km}</span>
+                          <span style={{ color: seg.color, fontWeight: 700 }}>
+                            {seg.avgGradePct >= 0 ? `+${seg.avgGradePct}` : seg.avgGradePct}%
+                          </span>
                         </div>
-                      ) : completed ? (
-                        <div style={{ color: '#4ade80', fontWeight: 600, marginTop: 2, fontSize: 10 }}>✓ Fertig</div>
-                      ) : isCurrent ? (
-                        <div style={{ color: '#38bdf8', fontWeight: 600, marginTop: 2, fontSize: 10 }}>▶ Aktiv</div>
-                      ) : (
-                        <div style={{ color: 'var(--text-tertiary)', marginTop: 2, fontSize: 10 }}>–</div>
-                      )}
-                    </div>
-                  );
-                })}
+                        {stat ? (
+                          <div style={{ color: '#4ade80', fontWeight: 700, marginTop: 2, fontSize: 9.5, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            ✓ {stat.avgPower}W · {stat.avgHr}
+                          </div>
+                        ) : completed ? (
+                          <div style={{ color: '#4ade80', fontWeight: 600, marginTop: 2, fontSize: 9.5 }}>✓ Fertig</div>
+                        ) : isCurrent ? (
+                          <div style={{ color: '#38bdf8', fontWeight: 600, marginTop: 2, fontSize: 9.5 }}>▶ Aktiv</div>
+                        ) : (
+                          <div style={{ color: 'var(--text-tertiary)', marginTop: 2, fontSize: 9.5 }}>–</div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+
+            {/* ClimbPro Elevation Profile (in Free Ride or Setup view) */}
+            {(!kinoHud || isFreeRide) && (
+              <div>
+                <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: H, display: 'block' }}>
+                  {coloredSegments.map((seg, idx) => (
+                    <g key={idx}>
+                      <path d={seg.poly} fill={seg.color} fillOpacity="0.28" />
+                      <path d={seg.line} fill="none" stroke={seg.color} strokeWidth="2.4" />
+                    </g>
+                  ))}
+                  {pacerSvg && (
+                    <circle cx={pacerSvg.x} cy={pacerSvg.y} r="4.5" fill="#4ade80" stroke="#0b0d10" strokeWidth="1.5" />
+                  )}
+                  {lastSvg && (
+                    <circle cx={lastSvg.x} cy={lastSvg.y} r="4.5" fill="#a78bfa" stroke="#0b0d10" strokeWidth="1.5" />
+                  )}
+                  {prSvg && (
+                    <circle cx={prSvg.x} cy={prSvg.y} r="5" fill="#fbbf24" stroke="#0b0d10" strokeWidth="1.5" />
+                  )}
+                  <line
+                    x1={riderSvg.x}
+                    y1={0}
+                    x2={riderSvg.x}
+                    y2={H}
+                    stroke="rgba(255,255,255,0.38)"
+                    strokeDasharray="3 3"
+                  />
+                  <circle cx={riderSvg.x} cy={riderSvg.y} r="5.5" fill="#38bdf8" stroke="#ffffff" strokeWidth="2" />
+                </svg>
+                <div
+                  className="mono"
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    fontSize: 10.5,
+                    color: 'var(--text-tertiary)',
+                    marginTop: 2,
+                  }}
+                >
+                  <span>0 km · {activeRoute.points[0]?.eleM ?? minEle} m</span>
+                  <span>
+                    Strecke: {endlessPos.routeDistKm.toFixed(2)} / {activeRoute.distanceKm} km · Gesamt:{' '}
+                    {currentDistanceKm.toFixed(2)} km
+                  </span>
+                  <span>
+                    {activeRoute.distanceKm} km · {activeRoute.points[activeRoute.points.length - 1]?.eleM ?? maxEle} m
+                  </span>
+                </div>
               </div>
             )}
 
-            {/* Large ClimbPro Grade-Colored Elevation Profile */}
-            <div>
-              <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: H, display: 'block' }}>
-                {coloredSegments.map((seg, idx) => (
-                  <g key={idx}>
-                    <path d={seg.poly} fill={seg.color} fillOpacity="0.28" />
-                    <path d={seg.line} fill="none" stroke={seg.color} strokeWidth="2.4" />
-                  </g>
-                ))}
-                {pacerSvg && (
-                  <circle cx={pacerSvg.x} cy={pacerSvg.y} r="4.5" fill="#4ade80" stroke="#0b0d10" strokeWidth="1.5" />
-                )}
-                {lastSvg && (
-                  <circle cx={lastSvg.x} cy={lastSvg.y} r="4.5" fill="#a78bfa" stroke="#0b0d10" strokeWidth="1.5" />
-                )}
-                {prSvg && (
-                  <circle cx={prSvg.x} cy={prSvg.y} r="5" fill="#fbbf24" stroke="#0b0d10" strokeWidth="1.5" />
-                )}
-                <line
-                  x1={riderSvg.x}
-                  y1={0}
-                  x2={riderSvg.x}
-                  y2={H}
-                  stroke="rgba(255,255,255,0.38)"
-                  strokeDasharray="3 3"
-                />
-                <circle cx={riderSvg.x} cy={riderSvg.y} r="5.5" fill="#38bdf8" stroke="#ffffff" strokeWidth="2" />
-              </svg>
-              <div
-                className="mono"
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  fontSize: 10.5,
-                  color: 'var(--text-tertiary)',
-                  marginTop: 2,
-                }}
-              >
-                <span>0 km · {activeRoute.points[0]?.eleM ?? minEle} m</span>
-                <span>
-                  Strecke: {endlessPos.routeDistKm.toFixed(2)} / {activeRoute.distanceKm} km · Gesamt:{' '}
-                  {currentDistanceKm.toFixed(2)} km
-                </span>
-                <span>
-                  {activeRoute.distanceKm} km · {activeRoute.points[activeRoute.points.length - 1]?.eleM ?? maxEle} m
-                </span>
-              </div>
-            </div>
-
+            {/* Structured Workout Power Profile Bars at Bottom of HUD */}
             {kinoHud && hudWorkoutSlot && <div>{hudWorkoutSlot}</div>}
           </div>
         </>
