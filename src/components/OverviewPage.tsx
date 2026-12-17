@@ -8,6 +8,7 @@ import {
   HeartPulse,
   Info,
   Play,
+  RefreshCw,
   Sparkles,
   TrendingDown,
 } from 'lucide-react';
@@ -34,6 +35,8 @@ interface OverviewPageProps {
   seasonPlan: SeasonPlan;
   formSummary: FormSummary;
   whoopHistory: WhoopDayMetric[];
+  whoopSyncing?: boolean;
+  onSyncWhoop?: () => void;
   workouts: StructuredWorkout[];
   activities: RideActivity[];
   rebalanceSuggestion?: RebalanceSuggestion | null;
@@ -49,6 +52,8 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   seasonPlan,
   formSummary,
   whoopHistory,
+  whoopSyncing = false,
+  onSyncWhoop,
   workouts,
   activities,
   rebalanceSuggestion,
@@ -523,7 +528,24 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
         <div className="surface-card">
           <div className="card-header">
             <span className="card-title">Whoop Readiness</span>
-            <span className="tag tag-green">Synchronisiert</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span className="tag tag-green mono">
+                {hasWhoopData ? `Stand ${latestWhoop.date}.` : 'Nicht verbunden'}
+              </span>
+              {onSyncWhoop && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  style={{ padding: '4px 7px' }}
+                  onClick={onSyncWhoop}
+                  disabled={whoopSyncing}
+                  title="WHOOP-Daten jetzt frisch abrufen"
+                  aria-label="WHOOP-Daten aktualisieren"
+                >
+                  <RefreshCw size={13} className={whoopSyncing ? 'spin' : undefined} />
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="readiness-row">

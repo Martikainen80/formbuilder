@@ -40,12 +40,22 @@ function formatDayMonth(iso?: string): string {
   if (!iso) return '01.01';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '01.01';
-  return `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}`;
+  const parts = new Intl.DateTimeFormat('de-CH', {
+    timeZone: 'Europe/Zurich',
+    day: '2-digit',
+    month: '2-digit',
+  }).formatToParts(d);
+  const day = parts.find((p) => p.type === 'day')?.value ?? '01';
+  const month = parts.find((p) => p.type === 'month')?.value ?? '01';
+  return `${day}.${month}`;
 }
 
 async function fetchWhoopJson(path: string, accessToken: string, baseUrl = WHOOP_API_BASE): Promise<any> {
   const res = await fetch(`${baseUrl}${path}`, {
-    headers: { Authorization: `Bearer ${accessToken}` },
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Cache-Control': 'no-cache',
+    },
   });
   if (!res.ok) {
     const txt = await res.text().catch(() => '');
@@ -213,17 +223,22 @@ async function pullAndStoreWhoopData(uid: string, accessToken: string) {
     .map((r) => {
       const cycleKey = r.cycle_id != null ? String(r.cycle_id) : '';
       const sleepKey = r.sleep_id != null ? String(r.sleep_id) : '';
-      const dateIso = cycleDateById.get(cycleKey) || r.created_at || r.updated_at;
+      const dateIso = r.created_at || r.updated_at || cycleDateById.get(cycleKey);
+      const ts = dateIso ? Date.parse(dateIso) : 0;
       return {
-        date: formatDayMonth(dateIso),
-        recoveryPct: Math.round(r.score.recovery_score ?? 0),
-        hrvMs: Math.round(r.score.hrv_rmssd_milli ?? 0),
-        restingHr: Math.round(r.score.resting_heart_rate ?? 50),
-        sleepPerfPct: sleepById.get(sleepKey) ?? 85,
-        strain: strainByCycle.get(cycleKey) ?? 10.0,
+        ts: Number.isNaN(ts) ? 0 : ts,
+        metric: {
+          date: formatDayMonth(dateIso),
+          recoveryPct: Math.round(r.score.recovery_score ?? 0),
+          hrvMs: Math.round(r.score.hrv_rmssd_milli ?? 0),
+          restingHr: Math.round(r.score.resting_heart_rate ?? 50),
+          sleepPerfPct: sleepById.get(sleepKey) ?? 85,
+          strain: strainByCycle.get(cycleKey) ?? 10.0,
+        } as WhoopDayMetric,
       };
     })
-    .reverse();
+    .sort((a, b) => a.ts - b.ts)
+    .map((item) => item.metric);
 
   const workouts = rawWorkouts
     .filter((w) => w?.start)

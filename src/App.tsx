@@ -288,10 +288,11 @@ export default function App() {
       applyWhoopResult(res.history ?? [], res.body, res.connected, res.workouts);
       const wCount = res.workouts?.length ?? 0;
       if (res.history && res.history.length > 0) {
+        const latest = res.history[res.history.length - 1];
         setWhoopStatusMsg(
-          `WHOOP synchronisiert (${res.history.length} Tage & ${wCount} Workouts geladen · heute ${
-            res.history[res.history.length - 1]?.recoveryPct ?? '–'
-          } % Recovery).`
+          `WHOOP synchronisiert (${res.history.length} Tage & ${wCount} Workouts · Stand ${
+            latest?.date ?? '–'
+          }.: ${latest?.recoveryPct ?? '–'} % Recovery).`
         );
       } else if (res.debugErrors && res.debugErrors.length > 0) {
         setWhoopStatusMsg(`WHOOP verbunden, aber API-Hinweis: ${res.debugErrors[0]}`);
@@ -1085,6 +1086,8 @@ export default function App() {
               seasonPlan={seasonPlan}
               formSummary={formSummary}
               whoopHistory={whoopHistory}
+              whoopSyncing={whoopSyncing}
+              onSyncWhoop={handleSyncWhoopLive}
               workouts={allAvailableWorkouts}
               activities={mergedActivities}
               rebalanceSuggestion={rebalanceSuggestion}
