@@ -62,6 +62,7 @@ interface CoachPageProps {
   whoopHistory: WhoopDayMetric[];
   activities: RideActivity[];
   messages: CoachMessage[];
+  gamificationHint?: string | null;
   initialDraft?: string | null;
   onClearInitialDraft?: () => void;
   onAddMessage: (msg: CoachMessage) => void;
@@ -133,6 +134,7 @@ export const CoachPage: React.FC<CoachPageProps> = ({
   whoopHistory,
   activities,
   messages,
+  gamificationHint,
   initialDraft,
   onClearInitialDraft,
   onAddMessage,
@@ -287,6 +289,7 @@ export const CoachPage: React.FC<CoachPageProps> = ({
           latestWhoop,
           whoopHistory,
           recentActivities: activities,
+          gamificationHint,
         },
         (partialText) => {
           setStreamingText(partialText);

@@ -42,6 +42,7 @@ export interface CoachContext {
   plannedWeeks?: PlannedWeek[];
   weeklyFocus?: WeeklyFocusGoal | null;
   coachMemory?: CoachMemoryNote[];
+  gamificationHint?: string | null;
 }
 
 export interface CoachReply {
@@ -314,7 +315,7 @@ AKTUELLER WOCHENFOKUS (DEIN ROTER FADEN):
 ${focusStr}
 
 DEIN LANGZEIT-GEDÄCHTNIS (WAS DU DIR ÜBER DEN ATHLETEN GEMERKT HAST):
-${memoryStr}
+${memoryStr}${ctx.gamificationHint ? `\n\n${ctx.gamificationHint}` : ''}
 
 AKTUELLE ECHTZEIT-DATEN DEINES ATHLETEN:
 - Profil: FTP ${ctx.profile.ftp} W, Gewicht ${ctx.profile.weightKg} kg (${fitEval.ftpWkg} W/kg), Grösse ${ctx.profile.heightCm} cm, Max-HF ${ctx.profile.maxHr} bpm, Ruhepuls-Baseline ${ctx.profile.restingHrBaseline} bpm.

@@ -48,6 +48,7 @@ import type {
 import { NumberField } from './NumberField';
 import { PmcChart } from './PmcChart';
 import { WorkoutBars } from './WorkoutBars';
+import type { GamificationSummary } from '../services/gamification/gamificationEngine';
 
 interface PlanPageProps {
   profile: RiderProfile;
@@ -61,11 +62,13 @@ interface PlanPageProps {
   rebalanceSuggestion: RebalanceSuggestion | null;
   pmcSeries: PmcPoint[];
   formSummary: FormSummary;
+  gamification?: GamificationSummary;
   onUpdateSeasonPlan: (next: SeasonPlan) => void;
   onUpdateDefaultAvailability: (next: WeeklyAvailability) => void;
   onUpdateWeekOverride: (weekIndex: number, next: WeeklyAvailability | null) => void;
   onTogglePauseWeek: (weekIndex: number) => void;
   onSelectWorkoutVariant: (workoutId: string, optionIndex: number) => void;
+  onToggleWorkoutCompleted: (workoutId: string, nextCompleted: boolean) => void;
   onResetPlan: () => void;
   onAcceptRebalance: () => void;
   onDismissRebalance: () => void;
@@ -87,11 +90,13 @@ export const PlanPage: React.FC<PlanPageProps> = ({
   rebalanceSuggestion,
   pmcSeries,
   formSummary,
+  gamification,
   onUpdateSeasonPlan,
   onUpdateDefaultAvailability,
   onUpdateWeekOverride,
   onTogglePauseWeek,
   onSelectWorkoutVariant,
+  onToggleWorkoutCompleted,
   onResetPlan,
   onAcceptRebalance,
   onDismissRebalance,
@@ -745,6 +750,46 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                             ⚡ FTP Ramp-Test
                           </span>
                         )}
+                        {!isPaused && week.workouts.length > 0 && (() => {
+                          const doneInWeek = week.workouts.filter((w) => w.completed).length;
+                          if (doneInWeek === week.workouts.length) {
+                            return (
+                              <span
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 4,
+                                  padding: '2px 8px',
+                                  borderRadius: 999,
+                                  background: 'rgba(251, 191, 36, 0.2)',
+                                  border: '1px solid rgba(251, 191, 36, 0.5)',
+                                  color: '#fde68a',
+                                  fontSize: 10.5,
+                                  fontWeight: 700,
+                                }}
+                              >
+                                ★ Perfekte Woche
+                              </span>
+                            );
+                          }
+                          if (doneInWeek > 0) {
+                            return (
+                              <span className="tag tag-amber mono" style={{ fontSize: 10.5 }}>
+                                ★ {doneInWeek}/{week.workouts.length}
+                              </span>
+                            );
+                          }
+                          return null;
+                        })()}
+                        {week.weekIndex === 0 && gamification?.whoopShieldActive && (
+                          <span
+                            className="tag tag-green"
+                            style={{ fontSize: 10.5 }}
+                            title={gamification.whoopShieldReason ?? 'WHOOP-Schutzschild aktiv'}
+                          >
+                            🛡 WHOOP-Schutzschild
+                          </span>
+                        )}
                       </div>
                     </div>
                   </button>
@@ -837,14 +882,19 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                           const sci = sciOpen ? getWorkoutScienceBrief(wo) : null;
                           const isFtpTest = wo.id.includes('-ftp');
                           const hasOptions = Array.isArray(wo.options) && wo.options.length > 1;
+                          const isDone = Boolean(wo.completed);
                           return (
                             <div
                               key={wo.id}
                               style={{
                                 padding: 12,
                                 borderRadius: 10,
-                                background: 'var(--bg-surface)',
-                                border: '1px solid var(--border-subtle)',
+                                background: isDone
+                                  ? 'linear-gradient(135deg, rgba(251, 191, 36, 0.08), var(--bg-surface))'
+                                  : 'var(--bg-surface)',
+                                border: isDone
+                                  ? '1px solid rgba(251, 191, 36, 0.42)'
+                                  : '1px solid var(--border-subtle)',
                               }}
                             >
                               <div
@@ -862,22 +912,66 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                                     {wo.scheduledDay}
                                   </span>
                                   <strong style={{ fontSize: 13.5, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                                    {wo.options?.find((o) => o.selected)?.isCoachFavorite && (
+                                    {isDone ? (
                                       <Star
-                                        size={14}
+                                        size={15}
                                         color="#fbbf24"
                                         fill="#fbbf24"
+                                        aria-label="Training absolviert"
+                                      />
+                                    ) : wo.options?.find((o) => o.selected)?.isCoachFavorite ? (
+                                      <Star
+                                        size={13}
+                                        color="#fbbf24"
                                         aria-label="Coach-Favorit"
                                       />
-                                    )}
+                                    ) : null}
                                     {wo.title}
                                   </strong>
+                                  {isDone && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onToggleWorkoutCompleted(wo.id, false)}
+                                      title="Als erledigt markiert — klicken zum Zurücksetzen"
+                                      style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: 4,
+                                        padding: '2px 8px',
+                                        borderRadius: 999,
+                                        background: 'rgba(251, 191, 36, 0.18)',
+                                        border: '1px solid rgba(251, 191, 36, 0.45)',
+                                        color: '#fde68a',
+                                        fontSize: 10.5,
+                                        fontWeight: 700,
+                                        cursor: 'pointer',
+                                      }}
+                                    >
+                                      <Star size={10} color="#fbbf24" fill="#fbbf24" />
+                                      Absolviert
+                                      {wo.completedSource === 'whoop' ? ' · WHOOP' : ''}
+                                      {wo.completedStars !== undefined && wo.completedMaxStars
+                                        ? ` · ${wo.completedStars}/${wo.completedMaxStars} ★`
+                                        : ''}
+                                    </button>
+                                  )}
                                   <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
                                     {wo.durationMin} min · {wo.tss} TSS
                                   </span>
                                 </div>
 
                                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                                  {!isDone && (
+                                    <button
+                                      type="button"
+                                      className="btn btn-ghost btn-sm"
+                                      onClick={() => onToggleWorkoutCompleted(wo.id, true)}
+                                      title="Training manuell als absolviert markieren (z. B. Outdoor-Fahrt)"
+                                    >
+                                      <Star size={12} color="#fbbf24" />
+                                      Abhaken
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     className={`btn btn-sm ${sciOpen ? 'btn-secondary' : 'btn-ghost'}`}
@@ -910,11 +1004,11 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                                   )}
                                   <button
                                     type="button"
-                                    className="btn btn-accent btn-sm"
+                                    className={`btn btn-sm ${isDone ? 'btn-secondary' : 'btn-accent'}`}
                                     onClick={() => onStartWorkout(wo)}
                                   >
                                     <Play size={12} />
-                                    Starten
+                                    {isDone ? 'Nochmal' : 'Starten'}
                                   </button>
                                 </div>
                               </div>

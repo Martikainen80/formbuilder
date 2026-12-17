@@ -1,6 +1,7 @@
 import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  Award,
   BarChart3,
   Calendar,
   Flame,
@@ -8,6 +9,7 @@ import {
   LayoutDashboard,
   Map,
   Settings,
+  Shield,
   Sparkles,
 } from 'lucide-react';
 import {
@@ -48,6 +50,13 @@ import {
   generateMultiWeekPlan,
 } from './services/fitness/planGenerator';
 import {
+  buildCoachGamificationHint,
+  computeGamificationSummary,
+  dedupeFormBuilderActivities,
+  enrichPlannedWeeksWithCompletion,
+  getLocalIsoDate,
+} from './services/gamification/gamificationEngine';
+import {
   completeGoogleRedirectIfPending,
   formatFirebaseAuthError,
   hasPasswordProvider,
@@ -77,6 +86,7 @@ import type {
   CoachActionSummary,
   CoachMemoryNote,
   CoachMessage,
+  CompletedWorkoutRecord,
   IntegrationState,
   NavTab,
   RebalanceSuggestion,
@@ -191,8 +201,12 @@ export default function App() {
     () => (['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'] as const)[new Date().getDay()]
   );
   const [activities, setActivities] = useState<RideActivity[]>(() =>
-    stripDemoActivities(loadSaved('fb_activities', INITIAL_ACTIVITIES))
+    dedupeFormBuilderActivities(stripDemoActivities(loadSaved('fb_activities', INITIAL_ACTIVITIES)))
   );
+  const [completedWorkouts, setCompletedWorkouts] = useState<Record<string, CompletedWorkoutRecord>>(() =>
+    loadSaved<Record<string, CompletedWorkoutRecord>>('fb_completed_workouts', {})
+  );
+  const [openGamificationPanel, setOpenGamificationPanel] = useState(false);
   const [coachMessages, setCoachMessages] = useState<CoachMessage[]>(INITIAL_COACH_MESSAGES);
   const [coachDraft, setCoachDraft] = useState<string | null>(null);
   const [coachMemory, setCoachMemory] = useState<CoachMemoryNote[]>(() =>
@@ -334,12 +348,13 @@ export default function App() {
           if (remote.weekOverrides) setWeekOverrides(remote.weekOverrides);
           if (Array.isArray(remote.pauseWeeks)) setPauseWeeks(remote.pauseWeeks);
           if (remote.workoutVariantOverrides) setWorkoutVariantOverrides(remote.workoutVariantOverrides);
+          if (remote.completedWorkouts) setCompletedWorkouts(remote.completedWorkouts);
           if (Array.isArray(remote.customRoutes)) setCustomRoutes(remote.customRoutes);
           if (Array.isArray(remote.routeAttempts)) setRouteAttempts(remote.routeAttempts);
           if (remote.routeProgress) setRouteProgress(remote.routeProgress);
           if (Array.isArray(remote.customSegments)) setCustomSegments(remote.customSegments);
           if (Array.isArray(remote.segmentAttempts)) setSegmentAttempts(remote.segmentAttempts);
-          if (remote.activities) setActivities(stripDemoActivities(remote.activities));
+          if (remote.activities) setActivities(dedupeFormBuilderActivities(stripDemoActivities(remote.activities)));
           if (remote.coachMessages) setCoachMessages(stripDemoMessages(remote.coachMessages));
           if (Array.isArray(remote.coachMemory)) setCoachMemory(remote.coachMemory);
           if (remote.weeklyFocus) setSavedWeeklyFocus(remote.weeklyFocus);
@@ -453,6 +468,7 @@ export default function App() {
           weekOverrides,
           pauseWeeks,
           workoutVariantOverrides,
+          completedWorkouts,
           customRoutes,
           routeAttempts,
           routeProgress,
@@ -481,6 +497,7 @@ export default function App() {
     weekOverrides,
     pauseWeeks,
     workoutVariantOverrides,
+    completedWorkouts,
     customRoutes,
     routeAttempts,
     routeProgress,
@@ -503,6 +520,7 @@ export default function App() {
       localStorage.setItem('fb_week_overrides', JSON.stringify(weekOverrides));
       localStorage.setItem('fb_pause_weeks', JSON.stringify(pauseWeeks));
       localStorage.setItem('fb_workout_variants', JSON.stringify(workoutVariantOverrides));
+      localStorage.setItem('fb_completed_workouts', JSON.stringify(completedWorkouts));
       localStorage.setItem('fb_activities', JSON.stringify(activities));
       localStorage.setItem('fb_coach_memory', JSON.stringify(coachMemory));
       localStorage.setItem('fb_activity_feedback', JSON.stringify(activityFeedback));
@@ -520,6 +538,7 @@ export default function App() {
     weekOverrides,
     pauseWeeks,
     workoutVariantOverrides,
+    completedWorkouts,
     activities,
     coachMemory,
     savedWeeklyFocus,
@@ -601,8 +620,8 @@ export default function App() {
     [seasonPlan, seasonEvents, mergedActivities, latestWhoop]
   );
 
-  // Live Multi-Week Adaptive Schedule up to Next A-Highlight
-  const plannedWeeks = useMemo(
+  // Live Multi-Week Adaptive Schedule up to Next A-Highlight (enriched with Golden Star completion)
+  const rawPlannedWeeks = useMemo(
     () =>
       generateMultiWeekPlan(
         seasonPlan,
@@ -622,6 +641,27 @@ export default function App() {
       pauseWeeks,
       workoutVariantOverrides,
     ]
+  );
+
+  const plannedWeeks = useMemo(
+    () => enrichPlannedWeeksWithCompletion(rawPlannedWeeks, mergedActivities, completedWorkouts),
+    [rawPlannedWeeks, mergedActivities, completedWorkouts]
+  );
+
+  const gamificationSummary = useMemo(
+    () =>
+      computeGamificationSummary({
+        activities: mergedActivities,
+        seasonPlan: plannedWeeks,
+        whoopHistory,
+        profile,
+      }),
+    [mergedActivities, plannedWeeks, whoopHistory, profile]
+  );
+
+  const coachGamificationHint = useMemo(
+    () => buildCoachGamificationHint(gamificationSummary),
+    [gamificationSummary]
   );
 
   const currentWeekAvailability = weekOverrides[0] ?? defaultAvailability;
@@ -833,17 +873,31 @@ export default function App() {
   const handleSaveActivity = (activity: RideActivity) => {
     const enriched: RideActivity = {
       ...activity,
-      isoDate: activity.isoDate ?? new Date().toISOString().slice(0, 10),
+      isoDate: activity.isoDate ?? getLocalIsoDate(),
     };
     const isNew = !activities.some((a) => a.id === enriched.id);
 
     setActivities((prev) => {
       const exists = prev.some((a) => a.id === enriched.id);
-      if (exists) {
-        return prev.map((a) => (a.id === enriched.id ? enriched : a));
-      }
-      return [enriched, ...prev];
+      const nextList = exists
+        ? prev.map((a) => (a.id === enriched.id ? enriched : a))
+        : [enriched, ...prev];
+      return dedupeFormBuilderActivities(nextList);
     });
+
+    // Automatically mark the completed plan workout with a Golden Star
+    if (enriched.workoutId) {
+      setCompletedWorkouts((prev) => ({
+        ...prev,
+        [enriched.workoutId!]: {
+          completed: true,
+          completedAt: enriched.isoDate ?? getLocalIsoDate(),
+          source: 'formbuilder',
+          stars: enriched.intervalStars,
+          maxStars: enriched.intervalMaxStars,
+        },
+      }));
+    }
 
     // Automatically generate & store a concise Coach assessment for newly saved rides
     if (isNew) {
@@ -860,6 +914,27 @@ export default function App() {
         applied: false,
       });
     }
+  };
+
+  const handleDeleteActivity = (activityId: string) => {
+    setActivities((prev) => prev.filter((a) => a.id !== activityId));
+    setActivityFeedback((prev) => {
+      if (!(activityId in prev)) return prev;
+      const next = { ...prev };
+      delete next[activityId];
+      return next;
+    });
+  };
+
+  const handleToggleWorkoutCompleted = (workoutId: string, nextCompleted: boolean) => {
+    setCompletedWorkouts((prev) => ({
+      ...prev,
+      [workoutId]: {
+        completed: nextCompleted,
+        completedAt: getLocalIsoDate(),
+        source: 'manual',
+      },
+    }));
   };
 
   const handleSyncStrava = (activityId: string) => {
@@ -986,6 +1061,40 @@ export default function App() {
           <Flame size={18} color="#f59e0b" />
         </button>
 
+        <button
+          type="button"
+          onClick={() => {
+            setOpenGamificationPanel(true);
+            setActiveTab('analytics');
+          }}
+          title={`Level ${gamificationSummary.level} · ${gamificationSummary.title} (${gamificationSummary.xp.toLocaleString('de-CH')} XP) — Details in Statistiken öffnen`}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            width: '100%',
+            padding: '7px 11px',
+            marginTop: -6,
+            marginBottom: 12,
+            borderRadius: 10,
+            background: 'rgba(255, 255, 255, 0.03)',
+            border: '1px solid rgba(251, 191, 36, 0.22)',
+            cursor: 'pointer',
+            color: 'var(--text-primary)',
+            fontSize: 11.5,
+          }}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
+            <Award size={13} color="#fbbf24" />
+            <span>Lvl {gamificationSummary.level}</span>
+            <span style={{ color: 'var(--text-tertiary)', fontWeight: 500 }}>· {gamificationSummary.title}</span>
+          </span>
+          <span className="mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: '#fbbf24', fontWeight: 700, fontSize: 11 }}>
+            {gamificationSummary.whoopShieldActive && <Shield size={11} color="#4ade80" />}
+            {gamificationSummary.weekStreak}W
+          </span>
+        </button>
+
         <nav className="nav-list">
           {NAV_ITEMS.map((item) => (
             <button
@@ -1017,7 +1126,7 @@ export default function App() {
 
       {/* Main Column */}
       <div className="main-area">
-        {/* Mobile Header (iPhone / iPad Portrait) with Prominent FTP Pill */}
+        {/* Mobile Header (iPhone / iPad Portrait) with Subtle Level/Streak & FTP Pill */}
         <header className="mobile-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
             <div className="brand-mark" style={{ width: 28, height: 28 }}>
@@ -1025,15 +1134,29 @@ export default function App() {
             </div>
             <span className="brand-name">FormBuilder</span>
           </div>
-          <button
-            className="btn btn-secondary btn-sm mono"
-            style={{ borderColor: 'rgba(245, 158, 11, 0.35)', color: '#fbbf24' }}
-            onClick={() => setActiveTab('analytics')}
-            aria-label="Aktuelle FTP und Fitnessvergleich"
-          >
-            <Flame size={13} color="#f59e0b" />
-            FTP {profile.ftp} W · {wkg}
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button
+              className="btn btn-secondary btn-sm mono"
+              style={{ borderColor: 'rgba(251, 191, 36, 0.28)', color: '#fde68a', padding: '4px 8px', fontSize: 11 }}
+              onClick={() => {
+                setOpenGamificationPanel(true);
+                setActiveTab('analytics');
+              }}
+              aria-label="Fahrer-Level und Wochen-Streak"
+            >
+              <Award size={12} color="#fbbf24" />
+              L{gamificationSummary.level} · {gamificationSummary.weekStreak}W
+            </button>
+            <button
+              className="btn btn-secondary btn-sm mono"
+              style={{ borderColor: 'rgba(245, 158, 11, 0.35)', color: '#fbbf24', padding: '4px 8px', fontSize: 11 }}
+              onClick={() => setActiveTab('analytics')}
+              aria-label="Aktuelle FTP und Fitnessvergleich"
+            >
+              <Flame size={12} color="#f59e0b" />
+              {profile.ftp} W
+            </button>
+          </div>
         </header>
 
         <main className="page-content">
@@ -1207,6 +1330,7 @@ export default function App() {
                 whoopHistory={whoopHistory}
                 activities={mergedActivities}
                 messages={coachMessages}
+                gamificationHint={coachGamificationHint}
                 initialDraft={coachDraft}
                 onClearInitialDraft={() => setCoachDraft(null)}
                 onAddMessage={(msg) => setCoachMessages((prev) => [...prev, msg].slice(-30))}
@@ -1232,6 +1356,7 @@ export default function App() {
                 rebalanceSuggestion={rebalanceSuggestion}
                 pmcSeries={pmcSeries}
                 formSummary={formSummary}
+                gamification={gamificationSummary}
                 onUpdateSeasonPlan={setSeasonPlan}
                 onUpdateDefaultAvailability={setDefaultAvailability}
                 onUpdateWeekOverride={(weekIdx, next) =>
@@ -1256,6 +1381,7 @@ export default function App() {
                     [workoutId]: optionIndex,
                   }))
                 }
+                onToggleWorkoutCompleted={handleToggleWorkoutCompleted}
                 onResetPlan={() => {
                   setSeasonPlan({
                     ...INITIAL_SEASON_PLAN,
@@ -1265,6 +1391,7 @@ export default function App() {
                   setWeekOverrides({});
                   setPauseWeeks([]);
                   setWorkoutVariantOverrides({});
+                  setCompletedWorkouts({});
                   setDefaultAvailability(DEFAULT_WEEKLY_AVAILABILITY);
                   setRebalanceCurrentWeekEasy(false);
                   setSavedWeeklyFocus(null);
@@ -1289,7 +1416,11 @@ export default function App() {
                 whoopHistory={whoopHistory}
                 activities={mergedActivities}
                 activityFeedback={activityFeedback}
+                gamification={gamificationSummary}
+                openGamificationOnMount={openGamificationPanel}
+                onConsumedOpenGamification={() => setOpenGamificationPanel(false)}
                 onGenerateActivityFeedback={handleGenerateActivityFeedback}
+                onDeleteActivity={handleDeleteActivity}
                 onUpdateProfile={handleProfileUpdate}
                 onAdoptTierGoal={(goalStatement, targetFtp) =>
                   setSeasonPlan((prev) => ({

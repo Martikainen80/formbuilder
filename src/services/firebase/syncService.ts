@@ -16,6 +16,7 @@ import { auth, db, isFirebaseConfigured } from './client';
 import type {
   CoachMemoryNote,
   CoachMessage,
+  CompletedWorkoutRecord,
   RideActivity,
   RiderProfile,
   RouteAttempt,
@@ -36,6 +37,7 @@ export interface CloudUserState {
   weekOverrides: Record<number, WeeklyAvailability>;
   pauseWeeks?: number[];
   workoutVariantOverrides?: Record<string, number>;
+  completedWorkouts?: Record<string, CompletedWorkoutRecord>;
   customRoutes?: VirtualRoute[];
   routeAttempts?: RouteAttempt[];
   routeProgress?: Record<string, number>;

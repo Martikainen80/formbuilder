@@ -1,0 +1,522 @@
+import type {
+  CompletedWorkoutRecord,
+  PlannedWeek,
+  RideActivity,
+  RiderProfile,
+  WhoopDayMetric,
+} from '../../types/cycling';
+
+export interface MonthlyChallenge {
+  id: string;
+  title: string;
+  description: string;
+  current: number;
+  target: number;
+  unit: string;
+  pct: number;
+  completed: boolean;
+}
+
+export interface GamificationBadge {
+  id: string;
+  title: string;
+  description: string;
+  unlocked: boolean;
+  tier: 'gold' | 'silver' | 'emerald' | 'sky';
+  meta?: string;
+}
+
+export interface GamificationSummary {
+  xp: number;
+  level: number;
+  title: string;
+  xpIntoLevel: number;
+  xpForNextLevel: number;
+  levelProgressPct: number;
+  weekStreak: number;
+  perfectWeeksCount: number;
+  completedPlanWorkouts: number;
+  currentWeekCompleted: number;
+  currentWeekTotal: number;
+  isCurrentWeekPerfect: boolean;
+  whoopShieldActive: boolean;
+  whoopShieldReason: string | null;
+  totalStarsEarned: number;
+  monthlyChallenges: MonthlyChallenge[];
+  badges: GamificationBadge[];
+  unlockedBadgesCount: number;
+  monthLabel: string;
+}
+
+const LEVEL_TIERS: Array<{ minXp: number; title: string }> = [
+  { minXp: 0, title: 'Rookie' },
+  { minXp: 300, title: 'Tempomacher' },
+  { minXp: 750, title: 'Ausdauer-Motor' },
+  { minXp: 1400, title: 'Alpen-Kletterer' },
+  { minXp: 2300, title: 'Schwellen-Jäger' },
+  { minXp: 3500, title: 'Norwegen-Maschine' },
+  { minXp: 5000, title: 'Pass-Kapitän' },
+  { minXp: 7000, title: 'Grand-Tour-Motor' },
+  { minXp: 9500, title: 'Berg-Domestik' },
+  { minXp: 12500, title: 'Alpen-Profi' },
+  { minXp: 16000, title: 'GC-Leader' },
+  { minXp: 20000, title: 'FormBuilder-Legende' },
+];
+
+export function getLocalIsoDate(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function getActivityIsoDate(act: Pick<RideActivity, 'isoDate' | 'date'>): string {
+  if (act.isoDate && /^\d{4}-\d{2}-\d{2}$/.test(act.isoDate)) {
+    return act.isoDate;
+  }
+  const parts = act.date.split('.');
+  if (parts.length === 3) {
+    return `${parts[2]}-${parts[1].padStart(2, '0')}-${parts[0].padStart(2, '0')}`;
+  }
+  return getLocalIsoDate();
+}
+
+/**
+ * Removes accidental duplicate FormBuilder rides saved on the same day with identical
+ * title and near-identical duration/power (e.g. from double-clicking Finish).
+ */
+export function dedupeFormBuilderActivities(activities: RideActivity[]): RideActivity[] {
+  const result: RideActivity[] = [];
+  for (const act of activities) {
+    const isFb = (act.source ?? 'formbuilder') === 'formbuilder';
+    if (!isFb) {
+      result.push(act);
+      continue;
+    }
+    const actIso = getActivityIsoDate(act);
+    const normTitle = act.title.trim().toLowerCase();
+    const existingIdx = result.findIndex((other) => {
+      if ((other.source ?? 'formbuilder') !== 'formbuilder') return false;
+      const otherIso = getActivityIsoDate(other);
+      if (otherIso !== actIso) return false;
+      if (other.title.trim().toLowerCase() !== normTitle) return false;
+      return (
+        Math.abs(other.durationMin - act.durationMin) <= 2 &&
+        Math.abs(other.avgPower - act.avgPower) <= 5
+      );
+    });
+
+    if (existingIdx === -1) {
+      result.push(act);
+    } else {
+      // Keep the richer entry (e.g. Strava synced or with interval stars / higher distance)
+      const existing = result[existingIdx];
+      const actScore =
+        (act.stravaSynced ? 4 : 0) +
+        (act.intervalStars !== undefined ? 2 : 0) +
+        (act.distanceKm > existing.distanceKm ? 1 : 0);
+      const existingScore =
+        (existing.stravaSynced ? 4 : 0) +
+        (existing.intervalStars !== undefined ? 2 : 0) +
+        (existing.distanceKm > act.distanceKm ? 1 : 0);
+      if (actScore > existingScore) {
+        result[existingIdx] = act;
+      }
+    }
+  }
+  return result;
+}
+
+/**
+ * Returns the weekday label in German (Mo..So) for a YYYY-MM-DD date string.
+ */
+export function getGermanWeekdayShort(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  if (!y || !m || !d) return 'Heute';
+  const dt = new Date(y, m - 1, d);
+  const map = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+  return map[dt.getDay()] ?? 'Heute';
+}
+
+function getIsoWeekKeyForDate(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  if (!y || !m || !d) return '0000-W00';
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const dayNum = dt.getUTCDay() || 7;
+  dt.setUTCDate(dt.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(dt.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((dt.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+  return `${dt.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+}
+
+/**
+ * Enriches dynamically generated PlannedWeek[] with completion status:
+ * 1) Explicit user/Profi-HUD completion records (completedWorkouts[wo.id])
+ * 2) Automatic match in Week 0 (current week) against FormBuilder rides OR WHOOP workouts
+ *    occurring on the same weekday in the current ISO week (unless explicitly unchecked).
+ */
+export function enrichPlannedWeeksWithCompletion(
+  weeks: PlannedWeek[],
+  activities: RideActivity[],
+  completedWorkouts: Record<string, CompletedWorkoutRecord>
+): PlannedWeek[] {
+  const currentIsoWeek = getIsoWeekKeyForDate(getLocalIsoDate());
+  const currentWeekActivities = activities.filter(
+    (a) => getIsoWeekKeyForDate(getActivityIsoDate(a)) === currentIsoWeek && a.durationMin >= 10
+  );
+
+  return weeks.map((week, wIdx) => ({
+    ...week,
+    workouts: week.workouts.map((wo) => {
+      const explicit = completedWorkouts[wo.id];
+      if (explicit !== undefined) {
+        return {
+          ...wo,
+          completed: explicit.completed,
+          completedAt: explicit.completed ? explicit.completedAt : undefined,
+          completedSource: explicit.completed ? explicit.source : undefined,
+          completedStars: explicit.completed ? explicit.stars : undefined,
+          completedMaxStars: explicit.completed ? explicit.maxStars : undefined,
+        };
+      }
+
+      // Automatic detection for current week (Week 0): by exact workoutId OR matching weekday
+      if (wIdx === 0) {
+        const directMatch = currentWeekActivities.find((a) => a.workoutId === wo.id);
+        const dayMatch =
+          directMatch ??
+          currentWeekActivities.find((a) => {
+            const actDay = getGermanWeekdayShort(getActivityIsoDate(a));
+            return wo.scheduledDay === actDay;
+          });
+
+        if (dayMatch) {
+          return {
+            ...wo,
+            completed: true,
+            completedAt: getActivityIsoDate(dayMatch),
+            completedSource: dayMatch.source === 'whoop' ? 'whoop' : 'formbuilder',
+            completedStars: dayMatch.intervalStars,
+            completedMaxStars: dayMatch.intervalMaxStars,
+          };
+        }
+      }
+
+      return wo;
+    }),
+  }));
+}
+
+/**
+ * Computes the complete Pro-Athlete Gamification summary deterministically
+ * from real training data, season plan progress, and WHOOP recovery.
+ */
+export function computeGamificationSummary(params: {
+  activities: RideActivity[];
+  seasonPlan: PlannedWeek[];
+  whoopHistory: WhoopDayMetric[];
+  profile: RiderProfile;
+}): GamificationSummary {
+  const { activities, seasonPlan, whoopHistory } = params;
+
+  // 1. Plan workouts & Perfect Weeks
+  let completedPlanWorkouts = 0;
+  let perfectWeeksCount = 0;
+  let planIntervalStars = 0;
+
+  seasonPlan.forEach((week) => {
+    const planned = week.workouts ?? [];
+    const done = planned.filter((w) => w.completed);
+    completedPlanWorkouts += done.length;
+    done.forEach((w) => {
+      if (w.completedStars) planIntervalStars += w.completedStars;
+    });
+    if (planned.length > 0 && done.length === planned.length) {
+      perfectWeeksCount += 1;
+    }
+  });
+
+  const currentWeek = seasonPlan[0];
+  const currentWeekPlanned = currentWeek?.workouts ?? [];
+  const currentWeekCompleted = currentWeekPlanned.filter((w) => w.completed).length;
+  const currentWeekTotal = currentWeekPlanned.length;
+  const isCurrentWeekPerfect = currentWeekTotal > 0 && currentWeekCompleted === currentWeekTotal;
+
+  // 2. WHOOP Shield (Protects streak when WHOOP Recovery is Red < 34%)
+  const recentWhoop = whoopHistory.slice(-7);
+  const latestWhoop = whoopHistory[whoopHistory.length - 1];
+  const redRecoveryDay = recentWhoop.find((d) => d.recoveryPct > 0 && d.recoveryPct < 34);
+  const whoopShieldActive = Boolean(
+    (latestWhoop && latestWhoop.recoveryPct > 0 && latestWhoop.recoveryPct < 34) || redRecoveryDay
+  );
+  const whoopShieldReason =
+    latestWhoop && latestWhoop.recoveryPct > 0 && latestWhoop.recoveryPct < 34
+      ? `WHOOP Recovery ${latestWhoop.recoveryPct} % (Rot) — deine Wochen-Streak ist geschützt.`
+      : redRecoveryDay
+      ? `WHOOP Recovery war am ${redRecoveryDay.date} tief (${redRecoveryDay.recoveryPct} %) — Schutzschild aktiv.`
+      : null;
+
+  // 3. Weekly Streak (consecutive ISO weeks with >= 2 rides OR a perfect plan week OR WHOOP shield)
+  const ridesByIsoWeek = new Map<string, number>();
+  const getIsoWeekKey = (isoDate: string): string => {
+    const [y, m, d] = isoDate.split('-').map(Number);
+    if (!y || !m || !d) return '0000-W00';
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    const dayNum = dt.getUTCDay() || 7;
+    dt.setUTCDate(dt.getUTCDate() + 4 - dayNum);
+    const yearStart = new Date(Date.UTC(dt.getUTCFullYear(), 0, 1));
+    const weekNo = Math.ceil(((dt.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+    return `${dt.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+  };
+
+  activities.forEach((a) => {
+    const wk = getIsoWeekKey(getActivityIsoDate(a));
+    ridesByIsoWeek.set(wk, (ridesByIsoWeek.get(wk) ?? 0) + 1);
+  });
+
+  const now = new Date();
+  let weekStreak = 0;
+  for (let offset = 0; offset < 52; offset++) {
+    const probe = new Date(now.getTime() - offset * 7 * 86400000);
+    const wkKey = getIsoWeekKey(getLocalIsoDate(probe));
+    const count = ridesByIsoWeek.get(wkKey) ?? 0;
+    const qualifyingCurrentWeek =
+      offset === 0 && (count >= 1 || currentWeekCompleted >= 1 || whoopShieldActive);
+    if (qualifyingCurrentWeek || count >= 2) {
+      weekStreak += 1;
+    } else if (offset === 0) {
+      // Current week still in progress — don't break prior streak yet
+      continue;
+    } else {
+      break;
+    }
+  }
+  if (perfectWeeksCount > weekStreak) {
+    weekStreak = perfectWeeksCount;
+  }
+
+  // 4. Activity Aggregates & Interval Stars
+  const totalMinutes = activities.reduce((s, a) => s + (a.durationMin || 0), 0);
+  const totalElevationM = activities.reduce((s, a) => s + (a.elevationM || 0), 0);
+  const activityIntervalStars = activities.reduce((s, a) => s + (a.intervalStars || 0), 0);
+  const totalStarsEarned = Math.max(planIntervalStars, activityIntervalStars) + completedPlanWorkouts;
+
+  // 5. Current Calendar Month Challenges
+  const currentMonthPrefix = getLocalIsoDate(now).slice(0, 7); // YYYY-MM
+  const monthLabel = now.toLocaleDateString('de-CH', { month: 'long', year: 'numeric' });
+  const monthActivities = activities.filter((a) => getActivityIsoDate(a).startsWith(currentMonthPrefix));
+  const monthElevationM = monthActivities.reduce((s, a) => s + (a.elevationM || 0), 0);
+  const monthZ2Count = monthActivities.filter(
+    (a) =>
+      a.durationMin >= 40 &&
+      (a.title.toLowerCase().includes('z2') ||
+        a.title.toLowerCase().includes('grundlage') ||
+        a.title.toLowerCase().includes('endurance') ||
+        a.source === 'whoop' ||
+        (a.aerobicDecouplingPct !== undefined && a.aerobicDecouplingPct <= 6))
+  ).length;
+  const monthPlanTarget = Math.max(4, Math.min(12, currentWeekTotal * 3 || 8));
+  const monthPlanDone = Math.max(
+    completedPlanWorkouts,
+    monthActivities.filter((a) => (a.source ?? 'formbuilder') === 'formbuilder').length
+  );
+
+  const monthlyChallenges: MonthlyChallenge[] = [
+    {
+      id: 'month_plan',
+      title: 'Plan-Treue',
+      description: 'Strukturierte Einheiten in diesem Monat meistern',
+      current: monthPlanDone,
+      target: monthPlanTarget,
+      unit: 'Einheiten',
+      pct: Math.min(100, Math.round((monthPlanDone / Math.max(1, monthPlanTarget)) * 100)),
+      completed: monthPlanDone >= monthPlanTarget,
+    },
+    {
+      id: 'month_elevation',
+      title: 'Alpen-Höhenmeter',
+      description: 'Vertikale Meter in diesem Monat sammeln',
+      current: monthElevationM,
+      target: 3000,
+      unit: 'hm',
+      pct: Math.min(100, Math.round((monthElevationM / 3000) * 100)),
+      completed: monthElevationM >= 3000,
+    },
+    {
+      id: 'month_z2',
+      title: 'Grundlagen-Motor',
+      description: 'Ruhige Ausdauer- oder WHOOP-Einheiten ≥ 40 min',
+      current: monthZ2Count,
+      target: 4,
+      unit: 'Fahrten',
+      pct: Math.min(100, Math.round((monthZ2Count / 4) * 100)),
+      completed: monthZ2Count >= 4,
+    },
+  ];
+
+  // 6. Pro-Athlete Performance Badges
+  const bestEf = activities.reduce((best, a) => {
+    const ef =
+      a.efficiencyFactor ?? (a.normalizedPower > 40 && a.avgHr > 60 ? a.normalizedPower / a.avgHr : 0);
+    return Math.max(best, ef);
+  }, 0);
+
+  const hasZ2Discipline = activities.some(
+    (a) =>
+      a.durationMin >= 45 &&
+      a.aerobicDecouplingPct !== undefined &&
+      a.aerobicDecouplingPct > 0 &&
+      a.aerobicDecouplingPct <= 5.0
+  );
+
+  const hasNorwegianBlock = activities.some(
+    (a) =>
+      a.tss >= 60 ||
+      /norweg|4x8|vo2|schwelle|threshold|sweet spot/i.test(a.title)
+  );
+
+  const hasIntervalSniper = activities.some(
+    (a) =>
+      a.intervalMaxStars !== undefined &&
+      a.intervalMaxStars >= 3 &&
+      a.intervalStars !== undefined &&
+      a.intervalStars / a.intervalMaxStars >= 0.8
+  );
+
+  const badges: GamificationBadge[] = [
+    {
+      id: 'first_star',
+      title: 'Erster Gold-Stern',
+      description: 'Erstes geplantes Training aus dem Saisonplan absolviert',
+      unlocked: completedPlanWorkouts >= 1,
+      tier: 'gold',
+      meta: completedPlanWorkouts >= 1 ? `${completedPlanWorkouts} ★ gesammelt` : 'Noch offen',
+    },
+    {
+      id: 'perfect_week',
+      title: 'Perfekte Woche',
+      description: 'Alle geplanten Einheiten einer Woche komplett gemeistert',
+      unlocked: perfectWeeksCount >= 1,
+      tier: 'gold',
+      meta: perfectWeeksCount >= 1 ? `${perfectWeeksCount}× erreicht` : `${currentWeekCompleted}/${currentWeekTotal || 1} diese Woche`,
+    },
+    {
+      id: 'interval_sniper',
+      title: 'Intervall-Präzision',
+      description: 'Strukturiertes Training mit ≥ 80 % Intervall-Sternen gefahren',
+      unlocked: hasIntervalSniper,
+      tier: 'gold',
+      meta: hasIntervalSniper ? 'Saubere Ausführung' : 'Im Profi-HUD freischaltbar',
+    },
+    {
+      id: 'z2_discipline',
+      title: 'Z2-Disziplin',
+      description: 'Einheit ≥ 45 min mit geringem Puls-Drift (≤ 5 %)',
+      unlocked: hasZ2Discipline,
+      tier: 'emerald',
+      meta: hasZ2Discipline ? 'Starker Grundlagen-Motor' : 'Drift ≤ 5 % bei ≥ 45 min',
+    },
+    {
+      id: 'norwegian_block',
+      title: 'Norwegen-Maschine',
+      description: 'Intensives Schwellen-, Sweet-Spot- oder VO2-Max-Training absolviert',
+      unlocked: hasNorwegianBlock,
+      tier: 'sky',
+      meta: hasNorwegianBlock ? 'Qualitätsreiz gesetzt' : 'TSS ≥ 60 oder Schwellen-Block',
+    },
+    {
+      id: 'motor_efficiency',
+      title: 'Effizienz-Profi',
+      description: 'Motor-Effizienz von ≥ 1.40 W/bpm in einer Fahrt erreicht',
+      unlocked: bestEf >= 1.4,
+      tier: 'sky',
+      meta: bestEf > 0 ? `Bestwert: ${bestEf.toFixed(2)} W/bpm` : 'Noch keine Watt-Fahrt',
+    },
+    {
+      id: 'climbing_3000',
+      title: 'Alpen-Motor',
+      description: '3\'000 Höhenmeter insgesamt gesammelt',
+      unlocked: totalElevationM >= 3000,
+      tier: 'silver',
+      meta: `${totalElevationM.toLocaleString('de-CH')} / 3'000 hm`,
+    },
+    {
+      id: 'whoop_shield',
+      title: 'WHOOP-Schutzschild',
+      description: 'Bei roter WHOOP-Erholung (< 34 %) klug regeneriert & Streak geschützt',
+      unlocked: whoopShieldActive,
+      tier: 'emerald',
+      meta: whoopShieldActive ? 'Aktiv' : 'Schützt bei Recovery < 34 %',
+    },
+  ];
+
+  const unlockedBadgesCount = badges.filter((b) => b.unlocked).length;
+
+  // 7. Total Form-XP & Level
+  const xp = Math.round(
+    totalMinutes * 2 +
+      Math.floor(totalElevationM / 100) * 15 +
+      completedPlanWorkouts * 120 +
+      Math.max(planIntervalStars, activityIntervalStars) * 25 +
+      perfectWeeksCount * 250 +
+      unlockedBadgesCount * 150
+  );
+
+  let levelIdx = 0;
+  for (let i = 0; i < LEVEL_TIERS.length; i++) {
+    if (xp >= LEVEL_TIERS[i].minXp) {
+      levelIdx = i;
+    }
+  }
+  const currentTier = LEVEL_TIERS[levelIdx];
+  const nextTier = LEVEL_TIERS[levelIdx + 1];
+  const xpIntoLevel = xp - currentTier.minXp;
+  const xpForNextLevel = nextTier ? nextTier.minXp - currentTier.minXp : 3000;
+  const levelProgressPct = nextTier
+    ? Math.min(100, Math.round((xpIntoLevel / Math.max(1, xpForNextLevel)) * 100))
+    : 100;
+
+  return {
+    xp,
+    level: levelIdx + 1,
+    title: currentTier.title,
+    xpIntoLevel,
+    xpForNextLevel,
+    levelProgressPct,
+    weekStreak,
+    perfectWeeksCount,
+    completedPlanWorkouts,
+    currentWeekCompleted,
+    currentWeekTotal,
+    isCurrentWeekPerfect,
+    whoopShieldActive,
+    whoopShieldReason,
+    totalStarsEarned,
+    monthlyChallenges,
+    badges,
+    unlockedBadgesCount,
+    monthLabel,
+  };
+}
+
+/**
+ * Builds a concise, strictly situational Gamification note for the Gemini Coach
+ * so the Coach only mentions milestones when something meaningful happens.
+ */
+export function buildCoachGamificationHint(g: GamificationSummary): string | null {
+  const highlights: string[] = [];
+  if (g.isCurrentWeekPerfect) {
+    highlights.push(`Perfekte Woche erreicht (${g.currentWeekCompleted}/${g.currentWeekTotal} Plan-Trainings mit Gold-Stern)`);
+  } else if (g.currentWeekTotal > 0 && g.currentWeekTotal - g.currentWeekCompleted === 1) {
+    highlights.push(`Nur noch 1 Training bis zur Perfekten Woche (${g.currentWeekCompleted}/${g.currentWeekTotal})`);
+  }
+  if (g.whoopShieldActive && g.whoopShieldReason) {
+    highlights.push(`WHOOP-Schutzschild aktiv (${g.whoopShieldReason})`);
+  }
+  const doneChallenges = g.monthlyChallenges.filter((c) => c.completed);
+  if (doneChallenges.length > 0) {
+    highlights.push(`Monats-Challenge erfüllt: ${doneChallenges.map((c) => c.title).join(', ')}`);
+  }
+  if (highlights.length === 0) return null;
+  return `GAMIFICATION-MEILENSTEINE (nur dezent & situativ erwähnen, falls es gerade passt — sonst 100 % Fokus auf Training): Level ${g.level} (${g.title}), Wochen-Streak ${g.weekStreak}W. Aktuell: ${highlights.join(' | ')}.`;
+}

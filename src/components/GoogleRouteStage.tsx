@@ -69,6 +69,9 @@ export interface HudWorkoutProgress {
   remainingWorkoutSec: number;
   workoutProgressPct: number;
   targetCadenceRpm: number;
+  intervalStars?: Record<number, number>;
+  activeIntervalAccuracyPct?: number;
+  starBanner?: { title: string; stars: number; accuracyPct: number } | null;
 }
 
 export interface WorkoutCompleteOverlayState {
@@ -80,6 +83,8 @@ export interface WorkoutCompleteOverlayState {
   normalizedPower: number;
   avgHr: number;
   tss: number;
+  starsEarned?: number;
+  maxStars?: number;
   coachSummary: string | null;
   coachLoading: boolean;
   onContinueRiding: () => void;
@@ -1175,6 +1180,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                       const isActive = idx === hudWorkout.activeIntervalIndex;
                       const ivWatts = Math.round(hudWorkout.ftp * iv.targetFtpPct);
                       const zCol = getZoneColor(iv.zone);
+                      const starVal = hudWorkout.intervalStars?.[idx];
                       return (
                         <div
                           key={iv.id}
@@ -1190,12 +1196,16 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                             background: isActive
                               ? `${zCol}26`
                               : isDone
-                              ? 'rgba(34, 197, 94, 0.08)'
+                              ? starVal && starVal >= 1
+                                ? 'rgba(251, 191, 36, 0.12)'
+                                : 'rgba(34, 197, 94, 0.08)'
                               : 'rgba(255,255,255,0.03)',
                             border: isActive
                               ? `1px solid ${zCol}`
+                              : isDone && starVal && starVal >= 1
+                              ? '1px solid rgba(251, 191, 36, 0.32)'
                               : '1px solid rgba(255,255,255,0.06)',
-                            opacity: isDone ? 0.55 : 1,
+                            opacity: isDone ? 0.8 : 1,
                           }}
                         >
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
@@ -1204,7 +1214,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                                 width: 6,
                                 height: 18,
                                 borderRadius: 3,
-                                background: isDone ? '#22c55e' : zCol,
+                                background: isDone ? (starVal && starVal >= 1 ? '#fbbf24' : '#22c55e') : zCol,
                                 flexShrink: 0,
                               }}
                             />
@@ -1216,10 +1226,18 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                                   whiteSpace: 'nowrap',
                                   overflow: 'hidden',
                                   textOverflow: 'ellipsis',
-                                  maxWidth: 120,
+                                  maxWidth: 116,
                                 }}
                               >
-                                {isDone ? '✓ ' : isActive ? '▶ ' : ''}
+                                {isDone
+                                  ? starVal === 1
+                                    ? '★ '
+                                    : starVal === 0.5
+                                    ? '½★ '
+                                    : '✓ '
+                                  : isActive
+                                  ? '▶ '
+                                  : ''}
                                 {iv.name}
                               </div>
                               <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>
@@ -1228,7 +1246,12 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                               </div>
                             </div>
                           </div>
-                          <strong style={{ color: isActive ? zCol : 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                          <strong
+                            style={{
+                              color: isDone && starVal && starVal >= 0.5 ? '#fbbf24' : isActive ? zCol : 'var(--text-secondary)',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
                             {ivWatts} W
                           </strong>
                         </div>
@@ -1236,6 +1259,41 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                     })}
                   </div>
                 </div>
+
+                {/* Gold Star Interval Award Banner (auto-dismissed after 5s) */}
+                {hudWorkout.starBanner && (
+                  <div
+                    className="mono"
+                    style={{
+                      position: 'absolute',
+                      top: 86,
+                      left: '50%',
+                      transform: 'translateX(-50%)',
+                      zIndex: 26,
+                      padding: '8px 16px',
+                      borderRadius: 999,
+                      background: 'linear-gradient(135deg, rgba(251, 191, 36, 0.25), rgba(11, 13, 16, 0.92))',
+                      border: '1.5px solid rgba(251, 191, 36, 0.65)',
+                      boxShadow: '0 10px 28px rgba(0, 0, 0, 0.55)',
+                      backdropFilter: 'blur(10px)',
+                      color: '#fef08a',
+                      fontSize: 12.5,
+                      fontWeight: 800,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 8,
+                      whiteSpace: 'nowrap',
+                      pointerEvents: 'none',
+                    }}
+                  >
+                    <span style={{ fontSize: 15, color: '#fbbf24' }}>
+                      {hudWorkout.starBanner.stars >= 1 ? '★' : '½★'}
+                    </span>
+                    <span>
+                      {hudWorkout.starBanner.stars >= 1 ? 'Perfektes Intervall!' : 'Starker Einsatz!'} · {hudWorkout.starBanner.title} ({hudWorkout.starBanner.accuracyPct} %)
+                    </span>
+                  </div>
+                )}
 
                 {/* Top-Right Active Phase Card (Target W, Target RPM, Phase Countdown & Progress Bar!) */}
                 <div
@@ -1269,13 +1327,18 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                     </div>
                   </div>
 
-                  <div className="mono" style={{ display: 'flex', gap: 12, fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                  <div className="mono" style={{ display: 'flex', gap: 10, flexWrap: 'wrap', fontSize: 12.5, color: 'var(--text-secondary)' }}>
                     <span>
                       Ziel <strong style={{ color: '#38bdf8' }}>{Math.round(hudWorkout.ftp * activeInterval.targetFtpPct)} W</strong>
                     </span>
                     {activeInterval.cadenceTarget && (
                       <span>
                         Kadenz <strong style={{ color: '#fbbf24' }}>{activeInterval.cadenceTarget} RPM</strong>
+                      </span>
+                    )}
+                    {hudWorkout.activeIntervalAccuracyPct !== undefined && (
+                      <span style={{ marginLeft: 'auto', fontSize: 11.5, color: hudWorkout.activeIntervalAccuracyPct >= 80 ? '#fbbf24' : 'var(--text-tertiary)' }}>
+                        ★ {hudWorkout.activeIntervalAccuracyPct} %
                       </span>
                     )}
                   </div>
@@ -1631,7 +1694,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                     >
                       <Check size={22} />
                     </div>
-                    <div>
+                    <div style={{ flex: 1 }}>
                       <div style={{ fontSize: 11, fontWeight: 700, color: '#4ade80', textTransform: 'uppercase' }}>
                         Training abgeschlossen · Du rollst locker weiter
                       </div>
@@ -1639,6 +1702,23 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                         {workoutCompleteOverlay.workoutTitle}
                       </h3>
                     </div>
+                    {workoutCompleteOverlay.maxStars !== undefined && workoutCompleteOverlay.maxStars > 0 && (
+                      <div
+                        className="mono"
+                        style={{
+                          padding: '6px 12px',
+                          borderRadius: 999,
+                          background: 'rgba(251, 191, 36, 0.16)',
+                          border: '1px solid rgba(251, 191, 36, 0.45)',
+                          color: '#fde68a',
+                          fontSize: 13,
+                          fontWeight: 800,
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        ★ {workoutCompleteOverlay.starsEarned ?? 0}/{workoutCompleteOverlay.maxStars}
+                      </div>
+                    )}
                   </div>
 
                   {/* Stats Grid */}

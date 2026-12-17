@@ -145,9 +145,21 @@ export interface StructuredWorkout {
   intensityFactor: number;
   scheduledDay?: string; // e.g. 'Heute', 'Di', 'Do'
   completed?: boolean;
+  completedAt?: string; // YYYY-MM-DD
+  completedSource?: 'formbuilder' | 'whoop' | 'manual';
+  completedStars?: number;
+  completedMaxStars?: number;
   intervals: WorkoutInterval[];
   rationale?: string;
   options?: WorkoutOptionPreview[];
+}
+
+export interface CompletedWorkoutRecord {
+  completed: boolean;
+  completedAt: string; // YYYY-MM-DD
+  source: 'formbuilder' | 'whoop' | 'manual';
+  stars?: number;
+  maxStars?: number;
 }
 
 export interface RoutePoint {
@@ -251,6 +263,9 @@ export interface RideActivity {
   tss: number;
   efficiencyFactor?: number; // NP / avgHr
   aerobicDecouplingPct?: number; // Pw:Hr drift %
+  workoutId?: string;
+  intervalStars?: number;
+  intervalMaxStars?: number;
   stravaSynced: boolean;
   stravaActivityId?: string;
 }

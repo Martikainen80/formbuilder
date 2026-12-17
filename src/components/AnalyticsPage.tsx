@@ -1,6 +1,23 @@
-import React, { useMemo, useState } from 'react';
-import { Activity, ArrowDownRight, ArrowRight, ArrowUpRight, HeartPulse, Mountain, Route, Share2, Sparkles, Zap } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  ArrowDownRight,
+  ArrowRight,
+  ArrowUpRight,
+  Award,
+  HeartPulse,
+  Mountain,
+  Route,
+  Share2,
+  Shield,
+  Sparkles,
+  Star,
+  Trash2,
+  Trophy,
+  Zap,
+} from 'lucide-react';
 import { evaluateFitnessProfile, getKarvonenHrZones } from '../services/fitness/physiologyEngine';
+import type { GamificationSummary } from '../services/gamification/gamificationEngine';
 import type { FormSummary, PmcPoint, RideActivity, RiderProfile, WhoopDayMetric } from '../types/cycling';
 import { FitnessProfileCard } from './FitnessProfileCard';
 import { PmcChart } from './PmcChart';
@@ -12,7 +29,11 @@ interface AnalyticsPageProps {
   whoopHistory: WhoopDayMetric[];
   activities: RideActivity[];
   activityFeedback: Record<string, string>;
+  gamification?: GamificationSummary;
+  openGamificationOnMount?: boolean;
+  onConsumedOpenGamification?: () => void;
   onGenerateActivityFeedback: (activity: RideActivity) => Promise<void>;
+  onDeleteActivity?: (activityId: string) => void;
   onUpdateProfile: (next: RiderProfile) => void;
   onAdoptTierGoal: (goalStatement: string, targetFtp: number) => void;
   onSyncStrava: (activityId: string) => void;
@@ -102,7 +123,11 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
   whoopHistory,
   activities,
   activityFeedback,
+  gamification,
+  openGamificationOnMount,
+  onConsumedOpenGamification,
   onGenerateActivityFeedback,
+  onDeleteActivity,
   onUpdateProfile,
   onAdoptTierGoal,
   onSyncStrava,
@@ -110,7 +135,19 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
   const [chartTab, setChartTab] = useState<'efficiency' | 'pmc' | 'whoop'>('efficiency');
   const [historyFilter, setHistoryFilter] = useState<'all' | 'formbuilder' | 'whoop'>('all');
   const [showProDetails, setShowProDetails] = useState(false);
+  const [showGamification, setShowGamification] = useState(Boolean(openGamificationOnMount));
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [loadingFeedbackId, setLoadingFeedbackId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (openGamificationOnMount) {
+      setShowGamification(true);
+      onConsumedOpenGamification?.();
+      window.setTimeout(() => {
+        document.getElementById('gamification-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 120);
+    }
+  }, [openGamificationOnMount, onConsumedOpenGamification]);
 
   const handleRequestFeedback = async (act: RideActivity) => {
     if (loadingFeedbackId) return;
@@ -650,6 +687,11 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
                           Strain {act.whoopStrain}
                         </span>
                       )}
+                      {act.intervalStars !== undefined && act.intervalMaxStars && act.intervalMaxStars > 0 && (
+                        <span className="tag tag-amber mono" style={{ fontSize: 10.5 }}>
+                          ★ {act.intervalStars}/{act.intervalMaxStars}
+                        </span>
+                      )}
                     </div>
                     <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginTop: 3 }}>
                       {act.date} · {act.durationMin} min
@@ -707,6 +749,40 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
                           Strava TCX
                         </button>
                       ))}
+
+                    {!isWhoopOnly && onDeleteActivity && (
+                      confirmDeleteId === act.id ? (
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            onClick={() => {
+                              onDeleteActivity(act.id);
+                              setConfirmDeleteId(null);
+                            }}
+                          >
+                            Löschen
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => setConfirmDeleteId(null)}
+                          >
+                            Abbrechen
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => setConfirmDeleteId(act.id)}
+                          title="Einheit aus der Historie entfernen"
+                          aria-label="Einheit löschen"
+                        >
+                          <Trash2 size={13} color="var(--text-tertiary)" />
+                        </button>
+                      )
+                    )}
                   </div>
 
                   {activityFeedback[act.id] && (
@@ -739,6 +815,213 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
           )}
         </div>
       </section>
+
+      {/* 3.5 COLLAPSIBLE PRO-ATHLETE GAMIFICATION (Level, XP, Streaks, Challenges & Badges) */}
+      {gamification && (
+        <section id="gamification-section" className="surface-card">
+          <div className="card-header" style={{ marginBottom: showGamification ? 16 : 0, flexWrap: 'wrap', gap: 10 }}>
+            <div>
+              <span className="card-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                <Trophy size={16} color="#fbbf24" />
+                Fahrer-Level, Streaks &amp; Monats-Challenges
+              </span>
+              <div className="card-meta mono">
+                Level {gamification.level} ({gamification.title}) · {gamification.xp.toLocaleString('de-CH')} XP · Streak{' '}
+                {gamification.weekStreak}W · {gamification.unlockedBadgesCount}/{gamification.badges.length} Badges
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setShowGamification((v) => !v)}
+            >
+              {showGamification ? 'Details ausblenden' : 'Details öffnen'}
+            </button>
+          </div>
+
+          {showGamification && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+              {/* Level & XP Progress */}
+              <div
+                style={{
+                  padding: 14,
+                  borderRadius: 12,
+                  background: 'linear-gradient(135deg, rgba(251, 191, 36, 0.1), var(--bg-surface-elevated))',
+                  border: '1px solid rgba(251, 191, 36, 0.28)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <div
+                      style={{
+                        width: 38,
+                        height: 38,
+                        borderRadius: 10,
+                        background: 'rgba(251, 191, 36, 0.18)',
+                        border: '1px solid rgba(251, 191, 36, 0.45)',
+                        display: 'grid',
+                        placeItems: 'center',
+                        color: '#fbbf24',
+                      }}
+                    >
+                      <Award size={20} />
+                    </div>
+                    <div>
+                      <div style={{ fontSize: 15, fontWeight: 700 }}>
+                        Level {gamification.level} · {gamification.title}
+                      </div>
+                      <div className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                        {gamification.xp.toLocaleString('de-CH')} Form-XP · noch{' '}
+                        {Math.max(0, gamification.xpForNextLevel - gamification.xpIntoLevel).toLocaleString('de-CH')} XP bis Level{' '}
+                        {gamification.level + 1}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <span className="tag tag-amber mono">
+                      ★ {gamification.totalStarsEarned} Sterne
+                    </span>
+                    <span className="tag tag-blue mono">
+                      Streak {gamification.weekStreak}W
+                    </span>
+                    {gamification.whoopShieldActive && (
+                      <span
+                        className="tag tag-green"
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                        title={gamification.whoopShieldReason ?? 'WHOOP-Schutzschild aktiv'}
+                      >
+                        <Shield size={11} />
+                        WHOOP-Schutzschild aktiv
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div style={{ height: 8, borderRadius: 999, background: 'rgba(255,255,255,0.08)', overflow: 'hidden' }}>
+                  <div
+                    style={{
+                      width: `${gamification.levelProgressPct}%`,
+                      height: '100%',
+                      borderRadius: 999,
+                      background: 'linear-gradient(90deg, #f59e0b, #fde047)',
+                    }}
+                  />
+                </div>
+              </div>
+
+              {/* Monthly Challenges */}
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 8 }}>
+                  Monats-Challenges ({gamification.monthLabel})
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 10 }}>
+                  {gamification.monthlyChallenges.map((ch) => (
+                    <div
+                      key={ch.id}
+                      style={{
+                        padding: 12,
+                        borderRadius: 10,
+                        background: ch.completed ? 'rgba(34, 197, 94, 0.08)' : 'var(--bg-surface-elevated)',
+                        border: ch.completed
+                          ? '1px solid rgba(34, 197, 94, 0.35)'
+                          : '1px solid var(--border-subtle)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                        <strong style={{ fontSize: 13 }}>{ch.title}</strong>
+                        <span
+                          className="mono"
+                          style={{
+                            fontSize: 11.5,
+                            fontWeight: 700,
+                            color: ch.completed ? '#4ade80' : '#fbbf24',
+                          }}
+                        >
+                          {ch.completed ? '✓ Geschafft' : `${ch.pct} %`}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>{ch.description}</div>
+                      <div style={{ height: 6, borderRadius: 999, background: 'rgba(255,255,255,0.08)', overflow: 'hidden' }}>
+                        <div
+                          style={{
+                            width: `${ch.pct}%`,
+                            height: '100%',
+                            borderRadius: 999,
+                            background: ch.completed ? '#22c55e' : '#38bdf8',
+                          }}
+                        />
+                      </div>
+                      <div className="mono" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                        {ch.current.toLocaleString('de-CH')} / {ch.target.toLocaleString('de-CH')} {ch.unit}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Performance Badges */}
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 8 }}>
+                  Leistungs-Badges ({gamification.unlockedBadgesCount}/{gamification.badges.length})
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(195px, 1fr))', gap: 10 }}>
+                  {gamification.badges.map((b) => {
+                    const accent =
+                      b.tier === 'gold'
+                        ? '#fbbf24'
+                        : b.tier === 'emerald'
+                        ? '#4ade80'
+                        : b.tier === 'sky'
+                        ? '#38bdf8'
+                        : '#cbd5e1';
+                    return (
+                      <div
+                        key={b.id}
+                        style={{
+                          padding: 11,
+                          borderRadius: 10,
+                          background: b.unlocked ? 'var(--bg-surface-elevated)' : 'rgba(255,255,255,0.015)',
+                          border: b.unlocked ? `1px solid ${accent}55` : '1px solid var(--border-subtle)',
+                          opacity: b.unlocked ? 1 : 0.52,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 4,
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <Star
+                            size={13}
+                            color={b.unlocked ? accent : 'var(--text-tertiary)'}
+                            fill={b.unlocked ? accent : 'none'}
+                          />
+                          <strong style={{ fontSize: 12.5, color: b.unlocked ? 'var(--text-primary)' : 'var(--text-secondary)' }}>
+                            {b.title}
+                          </strong>
+                        </div>
+                        <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)', lineHeight: 1.35 }}>
+                          {b.description}
+                        </div>
+                        {b.meta && (
+                          <div className="mono" style={{ fontSize: 10.5, color: b.unlocked ? accent : 'var(--text-tertiary)', marginTop: 2 }}>
+                            {b.meta}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       {/* 4. COLLAPSIBLE PRO DETAILS (Fitnessvergleich & Karvonen-HF-Zonen) */}
       <section className="surface-card">

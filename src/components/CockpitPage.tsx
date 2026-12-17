@@ -261,6 +261,14 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   const stopHudVoiceRef = useRef<(() => void) | null>(null);
   const [workoutCompleteOverlay, setWorkoutCompleteOverlay] = useState<WorkoutCompleteOverlayState | null>(null);
   const workoutCompletedShownRef = useRef(false);
+  const [intervalStars, setIntervalStars] = useState<Record<number, number>>({});
+  const [activeIntervalAccuracyPct, setActiveIntervalAccuracyPct] = useState<number>(100);
+  const [starBanner, setStarBanner] = useState<{ title: string; stars: number; accuracyPct: number } | null>(null);
+  const intervalAccuracyRef = useRef<{ idx: number; hitSec: number; totalSec: number }>({
+    idx: -1,
+    hitSec: 0,
+    totalSec: 0,
+  });
   const lastCoachIntervalRef = useRef<number>(-1);
   const lastHalfwayIntervalRef = useRef<number>(-1);
   const lastOneMinIntervalRef = useRef<number>(-1);
@@ -1202,6 +1210,13 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   ]);
 
   const handleFinishRide = () => {
+    if (telemetry.elapsedSec < 5) {
+      setIsRunning(false);
+      setShowFinishConfirm(false);
+      setWorkoutCompleteOverlay(null);
+      setKinoHud(false);
+      return;
+    }
     setIsRunning(false);
     autoPausedRef.current = false;
     zeroPowerSecRef.current = 0;
@@ -1220,11 +1235,27 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       (activeWorkout.id.toLowerCase().includes('ramp') || /ramp/i.test(activeWorkout.title));
     const phys = computeRidePhysiology(trackpointsRef.current, profile.ftp, isRampTest);
 
-    const title = mode === 'erg' ? activeWorkout.title : selectedRoute.name;
+    const finalStarsMap = { ...intervalStars };
+    const acc = intervalAccuracyRef.current;
+    if (hasStructuredWorkout && acc.idx >= 0 && acc.totalSec >= 10 && finalStarsMap[acc.idx] === undefined) {
+      const pct = Math.round((acc.hitSec / acc.totalSec) * 100);
+      finalStarsMap[acc.idx] = pct >= 80 ? 1 : pct >= 55 ? 0.5 : 0;
+    }
+    const starsEarned = hasStructuredWorkout
+      ? Number(
+          Object.values(finalStarsMap)
+            .reduce((s, v) => s + v, 0)
+            .toFixed(1)
+        )
+      : undefined;
+
+    const nowDate = new Date();
+    const localIso = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}-${String(nowDate.getDate()).padStart(2, '0')}`;
+    const title = hasStructuredWorkout ? activeWorkout.title : selectedRoute.name;
     const activity: RideActivity = {
       id: `act-${Date.now()}`,
-      date: new Date().toLocaleDateString('de-CH'),
-      isoDate: new Date().toISOString().slice(0, 10),
+      date: nowDate.toLocaleDateString('de-CH'),
+      isoDate: localIso,
       title,
       mode,
       durationMin,
@@ -1236,6 +1267,9 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       tss,
       efficiencyFactor: phys.efficiencyFactor,
       aerobicDecouplingPct: phys.aerobicDecouplingPct,
+      workoutId: hasStructuredWorkout ? activeWorkout.id : undefined,
+      intervalStars: starsEarned,
+      intervalMaxStars: hasStructuredWorkout ? activeWorkout.intervals.length : undefined,
       stravaSynced: false,
     };
 
@@ -1265,6 +1299,10 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     lastHalfwayIntervalRef.current = -1;
     lastOneMinIntervalRef.current = -1;
     lastTelemetryCueSecRef.current = 0;
+    setIntervalStars({});
+    setActiveIntervalAccuracyPct(100);
+    setStarBanner(null);
+    intervalAccuracyRef.current = { idx: -1, hitSec: 0, totalSec: 0 };
 
     // Reset live telemetry & accumulators cleanly so "Fahrt pausiert" NEVER lingers after finishing!
     trackpointsRef.current = [];
@@ -1315,6 +1353,10 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     lastHalfwayIntervalRef.current = -1;
     lastOneMinIntervalRef.current = -1;
     lastTelemetryCueSecRef.current = 0;
+    setIntervalStars({});
+    setActiveIntervalAccuracyPct(100);
+    setStarBanner(null);
+    intervalAccuracyRef.current = { idx: -1, hitSec: 0, totalSec: 0 };
     zeroPowerSecRef.current = 0;
     localStorage.removeItem(RIDE_AUTOSAVE_KEY);
     setRecoverableRide(null);
@@ -1439,6 +1481,63 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     triggerCoachMilestone,
   ]);
 
+  // Live Zwift-Style Interval Stars: track Watt & RPM accuracy per interval -> award ★ / ½★
+  useEffect(() => {
+    if (!hasStructuredWorkout || !isRunning || telemetry.elapsedSec <= 0 || !currentInterval) return;
+
+    const acc = intervalAccuracyRef.current;
+    if (acc.idx !== currentIntervalIndex) {
+      if (acc.idx >= 0 && acc.totalSec >= 10) {
+        const finishedIv = activeWorkout.intervals[acc.idx];
+        const pct = Math.round((acc.hitSec / acc.totalSec) * 100);
+        const stars = pct >= 80 ? 1 : pct >= 55 ? 0.5 : 0;
+        setIntervalStars((prev) => ({ ...prev, [acc.idx]: stars }));
+        if (stars >= 0.5 && finishedIv) {
+          setStarBanner({ title: finishedIv.name, stars, accuracyPct: pct });
+          window.setTimeout(() => {
+            setStarBanner((curr) => (curr?.title === finishedIv.name ? null : curr));
+          }, 5000);
+          if (stars === 1 && finishedIv.zone >= 3 && audioCoachEnabled) {
+            triggerCoachMilestone(
+              `Goldener Stern für ${finishedIv.name}! ${pct} Prozent sauber im Zielbereich — genau so!`
+            );
+          }
+        }
+      }
+      intervalAccuracyRef.current = { idx: currentIntervalIndex, hitSec: 0, totalSec: 0 };
+      setActiveIntervalAccuracyPct(100);
+    }
+
+    const powerTol = Math.max(12, Math.round(targetWatts * 0.1));
+    const powerOk = Math.abs(telemetry.powerWatts - targetWatts) <= powerTol;
+    const cadenceTarget = currentInterval.cadenceTarget;
+    const cadenceOk =
+      !cadenceTarget || telemetry.cadenceRpm <= 0
+        ? true
+        : Math.abs(telemetry.cadenceRpm - cadenceTarget) <= 10;
+
+    intervalAccuracyRef.current.totalSec += 1;
+    if (powerOk && cadenceOk) {
+      intervalAccuracyRef.current.hitSec += 1;
+    }
+    const livePct = Math.round(
+      (intervalAccuracyRef.current.hitSec / Math.max(1, intervalAccuracyRef.current.totalSec)) * 100
+    );
+    setActiveIntervalAccuracyPct(livePct);
+  }, [
+    hasStructuredWorkout,
+    isRunning,
+    telemetry.elapsedSec,
+    telemetry.powerWatts,
+    telemetry.cadenceRpm,
+    currentIntervalIndex,
+    currentInterval,
+    targetWatts,
+    activeWorkout.intervals,
+    audioCoachEnabled,
+    triggerCoachMilestone,
+  ]);
+
   // Zwift-Style Workout Completion: keep rolling softly in background + show Gemini Coach summary!
   useEffect(() => {
     if (
@@ -1465,6 +1564,21 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     );
     const normalizedPower = Math.round(avgPower * 1.04);
 
+    // Finalize the last interval's star score
+    const finalStarsMap = { ...intervalStars };
+    const acc = intervalAccuracyRef.current;
+    if (acc.idx >= 0 && acc.totalSec >= 10 && finalStarsMap[acc.idx] === undefined) {
+      const pct = Math.round((acc.hitSec / acc.totalSec) * 100);
+      finalStarsMap[acc.idx] = pct >= 80 ? 1 : pct >= 55 ? 0.5 : 0;
+      setIntervalStars(finalStarsMap);
+    }
+    const starsEarned = Number(
+      Object.values(finalStarsMap)
+        .reduce((s, v) => s + v, 0)
+        .toFixed(1)
+    );
+    const maxStars = activeWorkout.intervals.length;
+
     setWorkoutCompleteOverlay({
       workoutTitle: activeWorkout.title,
       durationMin,
@@ -1474,6 +1588,8 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       normalizedPower,
       avgHr,
       tss,
+      starsEarned,
+      maxStars,
       coachSummary: null,
       coachLoading: true,
       onContinueRiding: () => {
@@ -1571,6 +1687,9 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       remainingWorkoutSec: workoutRemainingSec,
       workoutProgressPct,
       targetCadenceRpm: currentInterval.cadenceTarget ?? 0,
+      intervalStars,
+      activeIntervalAccuracyPct,
+      starBanner,
     };
   }, [
     hasStructuredWorkout,
@@ -1583,6 +1702,9 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     profile.ftp,
     currentIntervalIndex,
     workoutRemainingSec,
+    intervalStars,
+    activeIntervalAccuracyPct,
+    starBanner,
   ]);
 
   const handleSendToStrava = async () => {
