@@ -8,35 +8,26 @@ import {
   Heart,
   MapPin,
   Maximize2,
-  Mic,
-  MicOff,
-  Minimize2,
-  Minus,
   Mountain,
   Pause,
   Play,
-  Plus,
   Share2,
   ShieldCheck,
-  SkipForward,
-  SlidersHorizontal,
   Square,
   Volume2,
   VolumeX,
   Zap,
 } from 'lucide-react';
-import { getPowerZone, VIRTUAL_ROUTES, ZONE_META } from '../data/mockData';
+import { VIRTUAL_ROUTES } from '../data/mockData';
 import { ftmsController, getBluetoothSupport } from '../services/bluetooth/ftms';
 import {
   computeVirtualShiftEffectiveGrade,
   DEFAULT_VIRTUAL_GEAR,
-  getVirtualGear,
   VIRTUAL_GEARS,
 } from '../services/bluetooth/virtualShifting';
 import {
   computeRidePhysiology,
   getKarvonenHrZones,
-  getKarvonenZoneForBpm,
 } from '../services/fitness/physiologyEngine';
 import { calculateRealisticSpeedKmh } from '../services/fitness/cyclingPhysics';
 import {
@@ -260,7 +251,6 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   const resumedFromKmRef = useRef(0);
   const announcedMilestonesRef = useRef<Set<string>>(new Set());
 
-  const [focusMode, setFocusMode] = useState(false);
   const [kinoHud, setKinoHud] = useState(false);
   const [showFinishConfirm, setShowFinishConfirm] = useState(false);
   const [audioCoachEnabled, setAudioCoachEnabled] = useState(true);
@@ -277,9 +267,6 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   const lastTelemetryCueSecRef = useRef<number>(0);
   const zeroPowerSecRef = useRef(0);
   const [recoverableRide, setRecoverableRide] = useState<RideAutosaveSnapshot | null>(() => loadRideAutosave());
-  const [voiceListening, setVoiceListening] = useState(false);
-  const stopCockpitVoiceRef = useRef<(() => void) | null>(null);
-  const speechSupported = isSpeechRecognitionSupported();
   const [isRunning, setIsRunning] = useState(false);
   const [isSimulator, setIsSimulator] = useState(false);
   const [hrSensorName, setHrSensorName] = useState<string | null>(null);
@@ -287,7 +274,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   const [ergBiasPct, setErgBiasPct] = useState(100);
   const [hrGuardAuto, setHrGuardAuto] = useState(true);
   const [virtualGear, setVirtualGear] = useState<number>(DEFAULT_VIRTUAL_GEAR);
-  const [trainerDifficultyPct, setTrainerDifficultyPct] = useState<number>(75);
+  const trainerDifficultyPct = 75;
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [stravaUploading, setStravaUploading] = useState(false);
   const [lastSavedRide, setLastSavedRide] = useState<{
@@ -319,19 +306,6 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     elapsedSec: 0,
     targetPowerWatts: Math.round(profile.ftp * (activeWorkout.intervals[0]?.targetFtpPct ?? 0.6)),
     currentGradePct: selectedRoute.points[0]?.gradePct ?? 5.0,
-  });
-
-  const [liveStats, setLiveStats] = useState({
-    power3s: 0,
-    avgPower: 0,
-    maxPower: 0,
-    normalizedPower: 0,
-    intensityFactor: 0,
-    liveTss: 0,
-    avgHr: 0,
-    maxHr: 0,
-    workKj: 0,
-    efficiencyFactor: 0,
   });
 
   const trackpointsRef = useRef<RecordedTrackpoint[]>([]);
@@ -410,8 +384,6 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       ),
     [telemetry.currentGradePct, trainerDifficultyPct, virtualGear]
   );
-
-  const currentGearMeta = useMemo(() => getVirtualGear(virtualGear), [virtualGear]);
 
   // Push ERG target power (structured workouts only) or free/SIM road grade to real FTMS smart trainer
   useEffect(() => {
@@ -505,36 +477,11 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
               Math.max(1, recentHr30Ref.current.length)
           )
         );
-        const slice3 = recentPower30Ref.current.slice(-3);
-        const power3s = Math.round(slice3.reduce((s, v) => s + v, 0) / Math.max(1, slice3.length));
         const avg30 =
           recentPower30Ref.current.reduce((s, v) => s + v, 0) /
           Math.max(1, recentPower30Ref.current.length);
         rolling30Pow4SumRef.current += Math.pow(avg30, 4);
         rolling30CountRef.current += 1;
-
-        const avgPower = Math.round(powerSumRef.current / sampleCountRef.current);
-        const avgHr = Math.round(hrSumRef.current / sampleCountRef.current);
-        const np = Math.round(Math.pow(rolling30Pow4SumRef.current / rolling30CountRef.current, 0.25));
-        const intensityFactor = Number((np / Math.max(1, profile.ftp)).toFixed(2));
-        const liveTss = Math.round(
-          ((nextElapsed * np * intensityFactor) / (Math.max(1, profile.ftp) * 3600)) * 100
-        );
-        const workKj = Math.round(powerSumRef.current / 1000);
-        const ef = avgHr > 0 ? Number((np / avgHr).toFixed(2)) : 0;
-
-        setLiveStats({
-          power3s,
-          avgPower,
-          maxPower: maxPowerRef.current,
-          normalizedPower: np,
-          intensityFactor,
-          liveTss,
-          avgHr,
-          maxHr: maxHrRef.current,
-          workKj,
-          efficiencyFactor: ef,
-        });
 
         return {
           powerWatts: power,
@@ -1152,14 +1099,6 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     }
   };
 
-  const handleSkipInterval = () => {
-    let acc = 0;
-    for (let i = 0; i <= currentIntervalIndex; i++) {
-      acc += activeWorkout.intervals[i].durationSec;
-    }
-    setTelemetry((prev) => ({ ...prev, elapsedSec: acc }));
-  };
-
   // Keep screen awake on iPhone/iPad/Desktop during active rides
   useEffect(() => {
     if (isRunning) {
@@ -1169,7 +1108,6 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     }
     return () => {
       releaseWakeLock();
-      stopCockpitVoiceRef.current?.();
       stopCoachSpeech();
     };
   }, [isRunning]);
@@ -1187,84 +1125,11 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     }
   }, [audioCoachEnabled, isRunning, mode, intervalRemainingSec, nextInterval, profile.ftp, ergBiasPct]);
 
-  // Hands-free Voice Commands directly inside the Live Ride Cockpit
-  const handleToggleCockpitVoice = () => {
-    if (voiceListening) {
-      stopCockpitVoiceRef.current?.();
-      setVoiceListening(false);
-      return;
-    }
-    stopCoachSpeech();
-    setVoiceListening(true);
-    stopCockpitVoiceRef.current = startVoiceListening({
-      onFinal: (spoken) => {
-        setVoiceListening(false);
-        const lower = spoken.toLowerCase();
-        if (lower.includes('leichter') || lower.includes('weniger') || lower.includes('runter')) {
-          if (mode === 'erg') {
-            setErgBiasPct((b) => Math.max(70, b - 5));
-            const msg = 'Verstanden, ich senke den ERG-Widerstand um 5 Prozent.';
-            setStatusMessage(`Sprachbefehl ("${spoken}"): ${msg}`);
-            if (audioCoachEnabled) speakCoachText(msg);
-          } else {
-            handleShiftGear(-1);
-            if (audioCoachEnabled) speakCoachText('Einen Gang leichter geschaltet.');
-          }
-        } else if (lower.includes('härter') || lower.includes('mehr') || lower.includes('schwerer') || lower.includes('hoch')) {
-          if (mode === 'erg') {
-            setErgBiasPct((b) => Math.min(130, b + 5));
-            const msg = 'Stark! Ich erhöhe den ERG-Widerstand um 5 Prozent.';
-            setStatusMessage(`Sprachbefehl ("${spoken}"): ${msg}`);
-            if (audioCoachEnabled) speakCoachText(msg);
-          } else {
-            handleShiftGear(1);
-            if (audioCoachEnabled) speakCoachText('Einen Gang schwerer geschaltet.');
-          }
-        } else if (lower.includes('nächstes') || lower.includes('überspring')) {
-          handleSkipInterval();
-          const msg = 'Springe zum nächsten Intervall.';
-          setStatusMessage(`Sprachbefehl ("${spoken}"): ${msg}`);
-          if (audioCoachEnabled) speakCoachText(msg);
-        } else if (lower.includes('pause') || lower.includes('stopp')) {
-          setIsRunning(false);
-          const msg = 'Fahrt pausiert. Trink einen Schluck!';
-          setStatusMessage(`Sprachbefehl ("${spoken}"): ${msg}`);
-          if (audioCoachEnabled) speakCoachText(msg);
-        } else if (lower.includes('weiter') || lower.includes('start')) {
-          setIsRunning(true);
-          const msg = 'Weiter geht es, sauber treten!';
-          setStatusMessage(`Sprachbefehl ("${spoken}"): ${msg}`);
-          if (audioCoachEnabled) speakCoachText(msg);
-        } else {
-          const summaryMsg = `Aktuell ${telemetry.powerWatts} Watt bei ${telemetry.heartRateBpm} Puls und ${telemetry.cadenceRpm} Trittfrequenz. Noch ${formatDuration(
-            intervalRemainingSec
-          )} in diesem Intervall.`;
-          setStatusMessage(`Coach-Antwort auf "${spoken}": ${summaryMsg}`);
-          if (audioCoachEnabled) speakCoachText(summaryMsg);
-        }
-      },
-      onEnd: () => setVoiceListening(false),
-      onError: (err) => {
-        setStatusMessage(err);
-        setVoiceListening(false);
-      },
-    });
-  };
-
   // Smart Z2 HF-Guard 2.0:
   // 1) 120s HR-Recovery cooldown after any hard interval (zone >= 3)
   // 2) Uses 30s smoothed HR; waits 60s above (z2HrCeiling + 3) before stepping down -3%
   // 3) Gently steps back up +3% (max 100%) after 90s at least 5 bpm below z2HrCeiling
   const currentZoneNum = currentInterval?.zone ?? 3;
-  const [hrRecoveryRemainingSec, setHrRecoveryRemainingSec] = useState(0);
-  const [highHrCountdownSec, setHighHrCountdownSec] = useState(60);
-
-  const isZ2HrHigh =
-    mode === 'erg' &&
-    isRunning &&
-    currentZoneNum <= 2 &&
-    hrRecoveryRemainingSec === 0 &&
-    hr30sAvg > z2HrCeiling + 3;
 
   useEffect(() => {
     if (mode !== 'erg' || !isRunning) {
@@ -1277,8 +1142,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       lastHardIntervalEndSecRef.current = telemetry.elapsedSec;
       highHrSecondsRef.current = 0;
       lowHrSecondsRef.current = 0;
-      const t = window.setTimeout(() => setHrRecoveryRemainingSec(0), 0);
-      return () => window.clearTimeout(t);
+      return;
     }
 
     const secSinceHard = telemetry.elapsedSec - lastHardIntervalEndSecRef.current;
@@ -1290,20 +1154,16 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     if (recoveryRem > 0) {
       highHrSecondsRef.current = 0;
       lowHrSecondsRef.current = 0;
-      const t = window.setTimeout(() => setHrRecoveryRemainingSec(recoveryRem), 0);
-      return () => window.clearTimeout(t);
+      return;
     }
 
     if (hr30sAvg > z2HrCeiling + 3) {
       highHrSecondsRef.current += 1;
       lowHrSecondsRef.current = 0;
-      const remaining = Math.max(1, 60 - highHrSecondsRef.current);
       if (hrGuardAuto && highHrSecondsRef.current >= 60 && ergBiasPct > 79) {
         highHrSecondsRef.current = 0;
         const nextBias = Math.max(79, ergBiasPct - 3);
         const t = window.setTimeout(() => {
-          setHrRecoveryRemainingSec(0);
-          setHighHrCountdownSec(60);
           setErgBiasPct(nextBias);
           setStatusMessage(
             `Smart HF-Guard: 30s-Ø-Puls 60s über Z2-Limit (${z2HrCeiling} bpm) — ERG sanft auf ${nextBias} % (−3 %) gesenkt.`
@@ -1311,11 +1171,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         }, 0);
         return () => window.clearTimeout(t);
       }
-      const t = window.setTimeout(() => {
-        setHrRecoveryRemainingSec(0);
-        setHighHrCountdownSec(remaining);
-      }, 0);
-      return () => window.clearTimeout(t);
+      return;
     } else if (ergBiasPct < 100 && hr30sAvg <= z2HrCeiling - 5) {
       lowHrSecondsRef.current += 1;
       highHrSecondsRef.current = 0;
@@ -1323,8 +1179,6 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         lowHrSecondsRef.current = 0;
         const nextBias = Math.min(100, ergBiasPct + 3);
         const t = window.setTimeout(() => {
-          setHrRecoveryRemainingSec(0);
-          setHighHrCountdownSec(60);
           setErgBiasPct(nextBias);
           setStatusMessage(
             `Smart HF-Guard: Puls stabil unter Z2-Limit — ERG sanft wieder auf ${nextBias} % (+3 %) erhöht.`
@@ -1336,12 +1190,6 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       highHrSecondsRef.current = 0;
       lowHrSecondsRef.current = 0;
     }
-
-    const t = window.setTimeout(() => {
-      setHrRecoveryRemainingSec(0);
-      setHighHrCountdownSec(60);
-    }, 0);
-    return () => window.clearTimeout(t);
   }, [
     telemetry.elapsedSec,
     mode,
@@ -1761,16 +1609,13 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     }
   };
 
-  const currentZone = getPowerZone(telemetry.powerWatts, profile.ftp);
-  const zoneInfo = ZONE_META[currentZone];
-
   return (
     <>
       <header className="page-header">
         <div>
-          <h1 className="page-title">Live-Ride Cockpit</h1>
+          <h1 className="page-title">Live-Ride</h1>
           <p className="page-subtitle">
-            KICKR CORE & Tacx NEO (FTMS), Zwift Ride Virtual Shifting (24 Gänge) und Google Maps / Street View.
+            Geräte verbinden, Training &amp; Strecke wählen und direkt ins Vollbild-Profi-HUD starten.
           </p>
         </div>
 
@@ -1779,19 +1624,11 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
             <>
               <button
                 type="button"
-                className="btn btn-primary btn-sm"
-                onClick={() => {
-                  autoPausedRef.current = false;
-                  zeroPowerSecRef.current = 0;
-                  setIsRunning((r) => {
-                    const next = !r;
-                    if (next) setKinoHud(true);
-                    return next;
-                  });
-                }}
+                className="btn btn-accent btn-sm"
+                onClick={() => setKinoHud(true)}
               >
-                {isRunning ? <Pause size={14} /> : <Play size={14} />}
-                {isRunning ? 'Pause' : 'Fortsetzen'}
+                <Maximize2 size={14} />
+                Zurück ins Profi-HUD
               </button>
               <button
                 type="button"
@@ -1803,16 +1640,6 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
               </button>
             </>
           )}
-
-          <button
-            id="btn-toggle-focus-mode"
-            className={`btn btn-sm ${focusMode ? 'btn-accent' : 'btn-secondary'}`}
-            onClick={() => setFocusMode((v) => !v)}
-            title="Blendet Verbindungsleisten aus, damit alle Live-Werte auf einen Bildschirm passen"
-          >
-            {focusMode ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-            {focusMode ? 'Normalansicht' : 'Fokus-Modus'}
-          </button>
 
           <div className="cockpit-mode-tabs" role="tablist">
             <button
@@ -1833,7 +1660,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
               onClick={() => setMode('sim')}
             >
               <Mountain size={14} />
-              3D-Strecke (SIM)
+              SIM Strecke
             </button>
           </div>
         </div>
@@ -1853,8 +1680,15 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
             )
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" className="btn btn-accent btn-sm" onClick={handleRestoreRide}>
-              Fahrt fortsetzen
+            <button
+              type="button"
+              className="btn btn-accent btn-sm"
+              onClick={() => {
+                handleRestoreRide();
+                setKinoHud(true);
+              }}
+            >
+              Fahrt im HUD fortsetzen
             </button>
             <button type="button" className="btn btn-secondary btn-sm" onClick={handleDiscardRecovery}>
               Verwerfen
@@ -1864,139 +1698,19 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       )}
 
       {/* iOS / Web Bluetooth Info Banner */}
-      {!focusMode && !btSupport.supported && (
+      {!btSupport.supported && (
         <div className="notice-banner warn">
           <AlertTriangle size={18} color="#f59e0b" style={{ flexShrink: 0, marginTop: 2 }} />
           <div>
-            <strong>Hinweis für iPhone / iPad & Browser:</strong> {btSupport.reason}
+            <strong>Hinweis für iPhone / iPad &amp; Browser:</strong> {btSupport.reason}
           </div>
         </div>
-      )}
-
-      {/* Trainer & Sensor Connection Bar */}
-      {!focusMode && (
-        <section className="cockpit-controls">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <button
-              id="btn-connect-trainer"
-              className="btn btn-secondary btn-sm"
-              onClick={handleConnectTrainer}
-              disabled={!btSupport.supported}
-            >
-              {trainerConnected ? <BluetoothConnected size={15} color="#22c55e" /> : <Bluetooth size={15} />}
-              {trainerConnected ? trainerLabel : 'KICKR / Tacx verbinden'}
-            </button>
-
-            <button
-              id="btn-connect-zwift"
-              className="btn btn-secondary btn-sm"
-              onClick={handleConnectZwiftController}
-              disabled={!btSupport.supported}
-              title="Zwift Ride Lenker-Schalthebel oder Zwift Click per Bluetooth verbinden"
-            >
-              <Gamepad2 size={15} color={zwiftCtrlName ? '#22c55e' : undefined} />
-              {zwiftCtrlName ? zwiftCtrlName : 'Zwift Ride Schaltung'}
-            </button>
-
-            <button
-              id="btn-connect-hr"
-              className="btn btn-secondary btn-sm"
-              onClick={handleConnectHr}
-              disabled={!btSupport.supported}
-            >
-              <Heart size={14} color={hrSensorName ? '#ef4444' : undefined} />
-              {hrSensorName ? hrSensorName : 'Whoop / HF-Gurt'}
-            </button>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            {mode === 'erg' && (
-              <select
-                aria-label="Workout wählen"
-                className="text-input"
-                style={{ width: 'auto', maxWidth: 260, padding: '7px 10px', fontSize: 12.5 }}
-                value={activeWorkout.id}
-                onChange={(e) => {
-                  const found = workouts.find((w) => w.id === e.target.value);
-                  if (found) onSelectWorkout(found);
-                }}
-              >
-                {workouts.map((w) => {
-                  const prefix =
-                    w.id === 'wo-free-ride-z2'
-                      ? 'Frei · '
-                      : w.id === 'wo-ftp-ramp-test'
-                      ? 'Test · '
-                      : w.scheduledDay && todayKey && w.scheduledDay === todayKey
-                      ? `Heute (${w.scheduledDay}) · `
-                      : w.scheduledDay
-                      ? `${w.scheduledDay} · `
-                      : '';
-                  return (
-                    <option key={w.id} value={w.id}>
-                      {w.id === 'wo-free-ride-z2'
-                        ? 'Freies Fahren (ohne Zeit- & Wattlimit)'
-                        : `${prefix}${w.title} (${w.durationMin}m)`}
-                    </option>
-                  );
-                })}
-              </select>
-            )}
-
-            <select
-              aria-label="Strecke wählen"
-              className="text-input"
-              style={{ width: 'auto', maxWidth: 250, padding: '7px 10px', fontSize: 12.5 }}
-              value={selectedRoute.id}
-              onChange={(e) => {
-                onSelectRouteId(e.target.value);
-                if (mode === 'sim') {
-                  setTelemetry((p) => ({ ...p, distanceKm: 0, elevationGainM: 0 }));
-                }
-              }}
-            >
-              {routes.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.name} ({r.distanceKm} km · {r.avgGradePct} %)
-                </option>
-              ))}
-            </select>
-
-            <select
-              aria-label="Ziel-Pacer-Bot wählen"
-              className="text-input"
-              style={{ width: 'auto', padding: '7px 10px', fontSize: 12.5 }}
-              value={pacerWkg ?? ''}
-              onChange={(e) => setPacerWkg(e.target.value ? Number(e.target.value) : null)}
-              title="Optionaler Ziel-Pacer-Ghost mit konstantem W/kg-Tempo"
-            >
-              <option value="">Pacer: Aus</option>
-              <option value="2.5">Pacer: 2.5 W/kg</option>
-              <option value="3.0">Pacer: 3.0 W/kg</option>
-              <option value="3.5">Pacer: 3.5 W/kg</option>
-              <option value="4.0">Pacer: 4.0 W/kg</option>
-              <option value="4.5">Pacer: 4.5 W/kg</option>
-            </select>
-
-            {onOpenRoutesPage && (
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={onOpenRoutesPage}
-                title="Eigene Routen planen oder GPX importieren"
-              >
-                <MapPin size={14} />
-                Strecken
-              </button>
-            )}
-          </div>
-        </section>
       )}
 
       {statusMessage && <div className="notice-banner">{statusMessage}</div>}
 
       {/* Multi-Day Etappen-Tour Resume Banner */}
-      {!focusMode && savedEtappeKm > 0.5 && telemetry.elapsedSec === 0 && (
+      {savedEtappeKm > 0.5 && telemetry.elapsedSec === 0 && (
         <div
           className="notice-banner"
           style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, fontSize: 12.5 }}
@@ -2031,16 +1745,11 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         </div>
       )}
 
-      {!focusMode && isTodayRestDay && mode === 'erg' && telemetry.elapsedSec === 0 && activeWorkout.id !== 'wo-free-ride-z2' && (
+      {/* Rest-day hint */}
+      {isTodayRestDay && mode === 'erg' && telemetry.elapsedSec === 0 && !isFreeRide && (
         <div
           className="notice-banner"
-          style={{
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: 8,
-            fontSize: 12.5,
-          }}
+          style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, fontSize: 12.5 }}
         >
           <span>
             <strong>Heute ({todayKey}) ist Ruhetag im Plan</strong> — dein nächstes geplantes Training (
@@ -2062,486 +1771,362 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         </div>
       )}
 
-      {/* Primary Live Telemetry (4 Large High-Contrast Tiles) */}
-      <section className="telemetry-grid" aria-label="Live-Telemetrie">
-        <div className="telemetry-tile primary">
-          <div className="telemetry-label">
-            <span>Leistung (3s: {liveStats.power3s || telemetry.powerWatts} W)</span>
-            <span className="tag" style={{ color: zoneInfo.color, borderColor: `${zoneInfo.color}44` }}>
-              {zoneInfo.short} · {Math.round((telemetry.powerWatts / Math.max(1, profile.ftp)) * 100)} %
+      {/* Clean 1-Screen Launchpad (Startrampe) */}
+      <section className="grid-2" style={{ alignItems: 'stretch' }}>
+        {/* Step 1: Devices & Preferences */}
+        <div className="surface-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="card-header" style={{ marginBottom: 0 }}>
+            <div>
+              <span className="card-title">1. Rolle &amp; Sensoren</span>
+              <div className="card-meta">Wahoo KICKR CORE, Tacx NEO, Zwift Ride &amp; Pulsgurt</div>
+            </div>
+            <span className={`tag ${trainerConnected ? 'tag-green' : 'tag-blue'}`}>
+              {trainerConnected ? 'Verbunden' : 'Bereit'}
             </span>
           </div>
-          <div className="telemetry-value">
-            {telemetry.powerWatts}
-            <span className="kpi-unit">W</span>
-          </div>
-          <div className="telemetry-sub">
-            <span className="mono">{(telemetry.powerWatts / profile.weightKg).toFixed(2)} W/kg</span>
-            <span className="mono" style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
-              {hasStructuredWorkout
-                ? `Ziel ${targetWatts} W`
-                : isFreeRide
-                ? 'Freies Fahren'
-                : `Gang ${virtualGear} (${currentGearMeta.label})`}
-            </span>
-          </div>
-        </div>
 
-        <div className="telemetry-tile">
-          <div className="telemetry-label">
-            <span>Herzfrequenz</span>
-            {(() => {
-              const kz = getKarvonenZoneForBpm(telemetry.heartRateBpm, profile.maxHr, profile.restingHrBaseline);
-              return (
-                <span className="tag" style={{ color: kz.color, borderColor: `${kz.color}44` }}>
-                  HF-Z{kz.zone} · {Math.round((telemetry.heartRateBpm / Math.max(1, profile.maxHr)) * 100)} %
-                </span>
-              );
-            })()}
-          </div>
-          <div className="telemetry-value">
-            {telemetry.heartRateBpm}
-            <span className="kpi-unit">bpm</span>
-          </div>
-          <div className="telemetry-sub">
-            <span>Z2-Limit {z2HrCeiling} bpm</span>
-            <span className="mono">Ø {liveStats.avgHr || telemetry.heartRateBpm} · Max {liveStats.maxHr || telemetry.heartRateBpm}</span>
-          </div>
-        </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <button
+              id="btn-connect-trainer"
+              type="button"
+              className={`btn ${trainerConnected ? 'btn-accent' : 'btn-secondary'}`}
+              style={{ justifyContent: 'space-between' }}
+              onClick={handleConnectTrainer}
+              disabled={!btSupport.supported}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                {trainerConnected ? <BluetoothConnected size={16} /> : <Bluetooth size={16} />}
+                {trainerConnected ? trainerLabel : 'Smart Trainer verbinden (KICKR / Tacx)'}
+              </span>
+              <span className="mono" style={{ fontSize: 11.5 }}>
+                {trainerConnected ? `${telemetry.powerWatts} W` : 'BLE'}
+              </span>
+            </button>
 
-        <div className="telemetry-tile">
-          <div className="telemetry-label">
-            <span>Trittfrequenz</span>
-            {mode === 'erg' ? (
-              <span
-                className="mono"
-                style={{
-                  fontSize: 11,
-                  fontWeight: 700,
-                  padding: '1px 7px',
-                  borderRadius: 999,
-                  background:
-                    telemetry.cadenceRpm > 0 &&
-                    Math.abs(telemetry.cadenceRpm - (currentInterval?.cadenceTarget ?? 90)) <= 6
-                      ? 'rgba(34, 197, 94, 0.18)'
-                      : 'rgba(56, 189, 248, 0.16)',
-                  color:
-                    telemetry.cadenceRpm > 0 &&
-                    Math.abs(telemetry.cadenceRpm - (currentInterval?.cadenceTarget ?? 90)) <= 6
-                      ? '#4ade80'
-                      : '#38bdf8',
-                }}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <button
+                id="btn-connect-hr"
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={handleConnectHr}
+                disabled={!btSupport.supported}
               >
-                Ziel {currentInterval?.cadenceTarget ?? 90} rpm
-              </span>
-            ) : (
-              <span className="mono" style={{ color: 'var(--text-secondary)' }}>
-                {telemetry.speedKmh.toFixed(1)} km/h
-              </span>
+                <Heart size={14} color={hrSensorName ? '#ef4444' : undefined} />
+                {hrSensorName ? `${hrSensorName} (${telemetry.heartRateBpm || '–'})` : 'Whoop / HF-Gurt'}
+              </button>
+
+              <button
+                id="btn-connect-zwift"
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={handleConnectZwiftController}
+                disabled={!btSupport.supported}
+                title="Zwift Ride Lenker-Schalthebel oder Zwift Click per Bluetooth verbinden"
+              >
+                <Gamepad2 size={14} color={zwiftCtrlName ? '#22c55e' : undefined} />
+                {zwiftCtrlName ? zwiftCtrlName : 'Zwift Schaltung'}
+              </button>
+            </div>
+          </div>
+
+          {/* Compact Ride Options */}
+          <div
+            style={{
+              display: 'flex',
+              gap: 6,
+              flexWrap: 'wrap',
+              paddingTop: 10,
+              borderTop: '1px solid var(--border-subtle)',
+              marginTop: 'auto',
+            }}
+          >
+            <button
+              id="btn-toggle-autopause"
+              type="button"
+              className={`btn btn-sm ${autoPauseEnabled ? 'btn-secondary' : 'btn-ghost'}`}
+              onClick={() => setAutoPauseEnabled((v) => !v)}
+            >
+              <Pause size={13} color={autoPauseEnabled ? '#4ade80' : undefined} />
+              Auto-Pause: {autoPauseEnabled ? 'AN' : 'AUS'}
+            </button>
+
+            <button
+              id="btn-toggle-audio-coach"
+              type="button"
+              className={`btn btn-sm ${audioCoachEnabled ? 'btn-secondary' : 'btn-ghost'}`}
+              onClick={() => {
+                if (audioCoachEnabled) stopCoachSpeech();
+                setAudioCoachEnabled((v) => !v);
+              }}
+            >
+              {audioCoachEnabled ? <Volume2 size={13} color="#38bdf8" /> : <VolumeX size={13} />}
+              Coach-Stimme: {audioCoachEnabled ? 'AN' : 'AUS'}
+            </button>
+
+            {mode === 'erg' && (
+              <button
+                id="btn-toggle-hr-guard"
+                type="button"
+                className={`btn btn-sm ${hrGuardAuto ? 'btn-secondary' : 'btn-ghost'}`}
+                onClick={() => setHrGuardAuto((v) => !v)}
+                title="Senkt im Z1/Z2-Training die ERG-Watt sanft ab, falls dein Puls zu hoch steigt"
+              >
+                <ShieldCheck size={13} color={hrGuardAuto ? '#4ade80' : undefined} />
+                Z2 HF-Guard: {hrGuardAuto ? 'AUTO' : 'AUS'}
+              </button>
             )}
           </div>
-          <div className="telemetry-value">
-            {telemetry.cadenceRpm}
-            <span className="kpi-unit">rpm</span>
-          </div>
-          <div className="telemetry-sub">
-            <span>
-              {mode === 'erg'
-                ? telemetry.cadenceRpm === 0
-                  ? 'Bereit zum Antreten'
-                  : telemetry.cadenceRpm < (currentInterval?.cadenceTarget ?? 90) - 6
-                  ? '↑ Etwas schneller treten'
-                  : telemetry.cadenceRpm > (currentInterval?.cadenceTarget ?? 90) + 6
-                  ? '↓ Etwas ruhiger / kraftvoller'
-                  : '✓ Perfekte Kadenz'
-                : `Steigung ${telemetry.currentGradePct.toFixed(1)} %`}
-            </span>
-            <span>{mode === 'sim' ? `Rolle ${effectiveGradePct.toFixed(1)} %` : `${telemetry.speedKmh.toFixed(1)} km/h`}</span>
-          </div>
         </div>
 
-        <div className="telemetry-tile">
-          <div className="telemetry-label">
-            <span>{hasStructuredWorkout ? 'Intervall-Restzeit' : 'Fahrtzeit'}</span>
-            <span className="mono" style={{ color: 'var(--text-secondary)' }}>
-              {hasStructuredWorkout ? `Gesamt ${formatDuration(telemetry.elapsedSec)}` : `${telemetry.distanceKm.toFixed(2)} km`}
-            </span>
-          </div>
-          <div className="telemetry-value">
-            {hasStructuredWorkout ? formatDuration(intervalRemainingSec) : formatDuration(telemetry.elapsedSec)}
-          </div>
-          <div className="telemetry-sub">
-            <span className="mono">
-              {hasStructuredWorkout ? `Noch ${formatDuration(workoutRemainingSec)}` : `${Math.round(telemetry.elevationGainM)} hm`}
-            </span>
-            <span className="mono">{telemetry.distanceKm.toFixed(2)} km</span>
-          </div>
-        </div>
-      </section>
-
-      {/* Pro 8-Cell Live Metrics Strip (All Cycling KPIs Visible at Once) */}
-      <section className="pro-metrics-strip" aria-label="Erweiterte Live-Kennzahlen">
-        <div className="pro-metric-cell">
-          <span className="pro-metric-label">Ø Watt</span>
-          <span className="pro-metric-val">{liveStats.avgPower} W</span>
-          <span className="pro-metric-sub">Max {liveStats.maxPower} W</span>
-        </div>
-        <div className="pro-metric-cell">
-          <span className="pro-metric-label">NP (30s)</span>
-          <span className="pro-metric-val" style={{ color: '#38bdf8' }}>{liveStats.normalizedPower} W</span>
-          <span className="pro-metric-sub">FTP {profile.ftp} W</span>
-        </div>
-        <div className="pro-metric-cell">
-          <span className="pro-metric-label">IF</span>
-          <span className="pro-metric-val">{liveStats.intensityFactor.toFixed(2)}</span>
-          <span className="pro-metric-sub">Intensität</span>
-        </div>
-        <div className="pro-metric-cell">
-          <span className="pro-metric-label">Live TSS</span>
-          <span className="pro-metric-val" style={{ color: '#fbbf24' }}>{liveStats.liveTss}</span>
-          <span className="pro-metric-sub">Ziel {activeWorkout.tss}</span>
-        </div>
-        <div className="pro-metric-cell">
-          <span className="pro-metric-label">Arbeit</span>
-          <span className="pro-metric-val">{liveStats.workKj} kJ</span>
-          <span className="pro-metric-sub">≈ {liveStats.workKj} kcal</span>
-        </div>
-        <div className="pro-metric-cell">
-          <span className="pro-metric-label">Live EF</span>
-          <span className="pro-metric-val">{liveStats.efficiencyFactor.toFixed(2)}</span>
-          <span className="pro-metric-sub">NP / Ø HF</span>
-        </div>
-        <div className="pro-metric-cell">
-          <span className="pro-metric-label">Distanz</span>
-          <span className="pro-metric-val">{telemetry.distanceKm.toFixed(1)} km</span>
-          <span className="pro-metric-sub">{telemetry.speedKmh.toFixed(1)} km/h</span>
-        </div>
-        <div className="pro-metric-cell">
-          <span className="pro-metric-label">Höhenmeter</span>
-          <span className="pro-metric-val">{Math.round(telemetry.elevationGainM)} m</span>
-          <span className="pro-metric-sub">
-            {mode === 'sim' ? `${telemetry.currentGradePct.toFixed(1)} %` : `ERG ${ergBiasPct} %`}
-          </span>
-        </div>
-      </section>
-
-      {/* Virtual 24-Speed Shifting + Grade Realism Bar (SIM Mode for Zwift Ride / Cog) */}
-      {mode === 'sim' && (
-        <section
-          className="surface-card surface-card-tight"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 18,
-            flexWrap: 'wrap',
-          }}
-        >
-          {/* 24-Gear Virtual Shifter */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+        {/* Step 2: Training & Route */}
+        <div className="surface-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="card-header" style={{ marginBottom: 0 }}>
             <div>
-              <div style={{ fontSize: 11, textTransform: 'uppercase', color: 'var(--text-tertiary)', fontWeight: 600 }}>
-                Virtuelle Schaltung (Zwift Ride / Cog)
-              </div>
-              <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                Übersetzung <span className="mono">{currentGearMeta.label}</span> · Tasten ↑/↓ oder Zwift-Hebel
+              <span className="card-title">2. Training &amp; Strecke</span>
+              <div className="card-meta">
+                {isFreeRide
+                  ? 'SIM-Modus · Echte Steigungs-Simulation ohne Zeit- & Wattlimit'
+                  : `ERG-Modus · ${activeWorkout.durationMin} min · ${activeWorkout.tss} TSS`}
               </div>
             </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <button
-                id="btn-gear-down"
-                className="btn btn-secondary btn-lg"
-                onClick={() => handleShiftGear(-1)}
-                disabled={virtualGear <= 1}
-                aria-label="Runterschalten (leichterer Gang)"
-                style={{ minWidth: 52 }}
-              >
-                <Minus size={18} />
+            {onOpenRoutesPage && (
+              <button type="button" className="btn btn-ghost btn-sm" onClick={onOpenRoutesPage}>
+                <MapPin size={13} />
+                Strecken
               </button>
+            )}
+          </div>
 
-              <div
-                style={{
-                  minWidth: 84,
-                  textAlign: 'center',
-                  padding: '6px 12px',
-                  borderRadius: 10,
-                  background: 'var(--bg-canvas)',
-                  border: '1px solid var(--border-default)',
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <select
+              aria-label="Workout wählen"
+              className="text-input"
+              style={{ padding: '9px 12px', fontSize: 13 }}
+              value={activeWorkout.id}
+              onChange={(e) => {
+                const found = workouts.find((w) => w.id === e.target.value);
+                if (found) onSelectWorkout(found);
+              }}
+            >
+              {workouts.map((w) => {
+                const prefix =
+                  w.id === 'wo-free-ride-z2'
+                    ? 'Frei · '
+                    : w.id === 'wo-ftp-ramp-test'
+                    ? 'Test · '
+                    : w.scheduledDay && todayKey && w.scheduledDay === todayKey
+                    ? `Heute (${w.scheduledDay}) · `
+                    : w.scheduledDay
+                    ? `${w.scheduledDay} · `
+                    : '';
+                return (
+                  <option key={w.id} value={w.id}>
+                    {w.id === 'wo-free-ride-z2'
+                      ? 'Freies Fahren (SIM · ohne Zeit- & Wattlimit)'
+                      : `${prefix}${w.title} (${w.durationMin} min)`}
+                  </option>
+                );
+              })}
+            </select>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 8 }}>
+              <select
+                aria-label="Strecke wählen"
+                className="text-input"
+                style={{ padding: '9px 12px', fontSize: 13 }}
+                value={selectedRoute.id}
+                onChange={(e) => {
+                  onSelectRouteId(e.target.value);
+                  if (mode === 'sim') {
+                    setTelemetry((p) => ({ ...p, distanceKm: 0, elevationGainM: 0 }));
+                  }
                 }}
               >
-                <div className="mono" style={{ fontSize: 22, fontWeight: 700, lineHeight: 1.1 }}>
-                  {virtualGear}
-                  <span style={{ fontSize: 12, color: 'var(--text-tertiary)', fontWeight: 500 }}>/24</span>
-                </div>
-                <div style={{ fontSize: 10, color: 'var(--text-tertiary)', textTransform: 'uppercase' }}>Gang</div>
-              </div>
+                {routes.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name} ({r.distanceKm} km · {r.elevationGainM} hm)
+                  </option>
+                ))}
+              </select>
 
-              <button
-                id="btn-gear-up"
-                className="btn btn-secondary btn-lg"
-                onClick={() => handleShiftGear(1)}
-                disabled={virtualGear >= VIRTUAL_GEARS.length}
-                aria-label="Hochschalten (schwererer Gang)"
-                style={{ minWidth: 52 }}
+              <select
+                aria-label="Ziel-Pacer-Bot wählen"
+                className="text-input"
+                style={{ width: 'auto', padding: '9px 10px', fontSize: 12.5 }}
+                value={pacerWkg ?? ''}
+                onChange={(e) => setPacerWkg(e.target.value ? Number(e.target.value) : null)}
+                title="Optionaler Ziel-Pacer-Ghost"
               >
-                <Plus size={18} />
-              </button>
+                <option value="">Pacer: Aus</option>
+                <option value="2.5">2.5 W/kg</option>
+                <option value="3.0">3.0 W/kg</option>
+                <option value="3.5">3.5 W/kg</option>
+                <option value="4.0">4.0 W/kg</option>
+                <option value="4.5">4.5 W/kg</option>
+              </select>
             </div>
           </div>
 
-          {/* Trainer Difficulty / Grade Realism Slider */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flex: '1 1 240px', maxWidth: 360 }}>
-            <SlidersHorizontal size={16} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
-            <div style={{ flex: 1 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 4 }}>
-                <span style={{ color: 'var(--text-secondary)' }}>Steigungs-Realismus</span>
-                <strong className="mono" style={{ color: 'var(--accent-brand)' }}>
-                  {trainerDifficultyPct} %
-                </strong>
-              </div>
-              <input
-                id="slider-trainer-difficulty"
-                type="range"
-                min={25}
-                max={100}
-                step={5}
-                value={trainerDifficultyPct}
-                onChange={(e) => setTrainerDifficultyPct(Number(e.target.value))}
-                style={{ width: '100%', accentColor: '#38bdf8' }}
+          {/* Compact Workout Profile Preview OR Route Info */}
+          {hasStructuredWorkout ? (
+            <div style={{ marginTop: 2 }}>
+              <WorkoutBars
+                intervals={activeWorkout.intervals}
+                height={58}
+                elapsedSec={telemetry.elapsedSec}
+                activeIntervalIndex={currentIntervalIndex}
               />
             </div>
-          </div>
-        </section>
-      )}
+          ) : (
+            <div
+              className="mono"
+              style={{
+                padding: '10px 12px',
+                borderRadius: 10,
+                background: 'var(--bg-canvas)',
+                border: '1px solid var(--border-subtle)',
+                display: 'flex',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 8,
+                fontSize: 12,
+                color: 'var(--text-secondary)',
+                marginTop: 'auto',
+              }}
+            >
+              <span>
+                <strong style={{ color: '#38bdf8' }}>{selectedRoute.distanceKm} km</strong> Distanz
+              </span>
+              <span>
+                <strong style={{ color: '#4ade80' }}>{selectedRoute.elevationGainM} hm</strong> Aufstieg
+              </span>
+              <span>
+                Ø <strong>{selectedRoute.avgGradePct} %</strong> · Max {selectedRoute.maxGradePct} %
+              </span>
+            </div>
+          )}
+        </div>
+      </section>
 
-      {/* Smart Z2 HF-Guard 2.0 Status / Alert */}
-      {hrRecoveryRemainingSec > 0 && (
-        <div className="notice-banner" style={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
-          <span>
-            <strong>HR-Recovery-Fenster aktiv ({hrRecoveryRemainingSec}s):</strong> Nach deinem harten Intervall
-            pausiert der Z2 HF-Guard automatisch, damit dein Puls in Ruhe absinken kann.
+      {/* Primary Launch Bar -> Opens Fullscreen Pro HUD directly! */}
+      <section
+        className="surface-card"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 12,
+          padding: '16px 20px',
+          borderColor: 'rgba(56, 189, 248, 0.38)',
+          background: 'linear-gradient(135deg, rgba(14, 165, 233, 0.12), rgba(15, 23, 42, 0.85))',
+        }}
+      >
+        <div>
+          <strong style={{ fontSize: 15.5, display: 'block' }}>
+            {isFreeRide ? `Freie Fahrt · ${selectedRoute.name}` : `${activeWorkout.title} · ${selectedRoute.name}`}
+          </strong>
+          <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+            {isRunning
+              ? `Fahrt läuft (${formatDuration(telemetry.elapsedSec)}) — klicke zum Zurückkehren ins Profi-HUD.`
+              : telemetry.elapsedSec > 0
+              ? `Fahrt pausiert bei ${formatDuration(telemetry.elapsedSec)} — im Profi-HUD fortsetzen oder beenden.`
+              : 'Startet direkt im Vollbild-Profi-HUD mit 3D-Satellitenkarte, Zwift-Phasen & Live-Voice-Coach.'}
           </span>
         </div>
-      )}
 
-      {isZ2HrHigh && (
-        <div className="notice-banner warn" style={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <AlertTriangle size={18} color="#f59e0b" />
-            <span>
-              <strong>30s-Ø-Puls über Z2-Limit ({hr30sAvg} bpm · Limit {z2HrCeiling} bpm):</strong>{' '}
-              {hrGuardAuto
-                ? `Auto-Senkung (−3 %) in ${highHrCountdownSec}s, falls Puls oben bleibt.`
-                : 'Kühlung/Trinken prüfen oder ERG sanft absenken.'}
-            </span>
-          </div>
-          <button
-            className="btn btn-secondary btn-sm"
-            onClick={() => setErgBiasPct((b) => Math.max(75, b - 3))}
-          >
-            ERG sofort −3 %
-          </button>
-        </div>
-      )}
-
-      {/* Google Maps 3D-Satellit + Zwift-Grade Pro HUD */}
-      <GoogleRouteStage
-        route={selectedRoute}
-        currentDistanceKm={telemetry.distanceKm}
-        currentGradePct={telemetry.currentGradePct}
-        effectiveGradePct={effectiveGradePct}
-        controlMode={mode}
-        isFreeRide={isFreeRide}
-        apiKey={googleMapsApiKey}
-        viewMode={mapViewMode}
-        onChangeViewMode={setMapViewMode}
-        kinoHud={kinoHud}
-        onChangeKinoHud={setKinoHud}
-        compact={hasStructuredWorkout}
-        ghosts={liveGhosts}
-        kmStats={kmStats}
-        coachBannerText={coachBannerText}
-        liveSegmentHud={liveSegmentHud}
-        hudWorkout={hudWorkoutProgress}
-        workoutCompleteOverlay={workoutCompleteOverlay}
-        onResolvedRoute={(snapped) =>
-          setSnappedRouteMap((prev) => ({ ...prev, [snapped.id]: snapped }))
-        }
-        hudTelemetry={{
-          powerWatts: telemetry.powerWatts,
-          targetWatts: hasStructuredWorkout ? targetWatts : 0,
-          heartRateBpm: telemetry.heartRateBpm,
-          cadenceRpm: telemetry.cadenceRpm,
-          speedKmh: telemetry.speedKmh,
-          elapsedSec: telemetry.elapsedSec,
-          isRunning,
-          audioEnabled: audioCoachEnabled,
-          coachListening: coachVoiceListening,
-          coachThinking: coachVoiceThinking,
-          speechSupported: isSpeechRecognitionSupported(),
-          onTogglePlay: () => {
-            autoPausedRef.current = false;
-            zeroPowerSecRef.current = 0;
-            setIsRunning((r) => !r);
-          },
-          onToggleAudio: () => {
-            if (audioCoachEnabled) stopCoachSpeech();
-            setAudioCoachEnabled((v) => !v);
-          },
-          onAskCoachVoice: handleAskCoachVoice,
-          onRequestFinish: handleRequestFinish,
-        }}
-        hudWorkoutSlot={
-          hasStructuredWorkout ? (
-            <WorkoutBars
-              intervals={activeWorkout.intervals}
-              height={46}
-              elapsedSec={telemetry.elapsedSec}
-              activeIntervalIndex={currentIntervalIndex}
-            />
-          ) : undefined
-        }
-      />
-
-      {/* ERG Workout Interval Bars (only shown for structured plan workouts — hidden in Freies Fahren & SIM) */}
-      {hasStructuredWorkout && (
-        <section className="surface-card">
-          <div className="card-header">
-            <div>
-              <div className="card-title">
-                {activeWorkout.title} — {currentInterval?.name}
-              </div>
-              <div className="card-meta">
-                {currentInterval?.coachCue || 'Gleichmässige Leistung halten – Rolle regelt Widerstand automatisch.'}
-              </div>
-            </div>
-            <div style={{ textAlign: 'right' }}>
-              <div className="mono" style={{ fontSize: 18, fontWeight: 700 }}>
-                {formatDuration(intervalRemainingSec)}
-              </div>
-              <div className="card-meta">
-                {nextInterval
-                  ? `Danach: ${nextInterval.name} · ${Math.round(profile.ftp * nextInterval.targetFtpPct * (ergBiasPct / 100))} W (${formatDuration(nextInterval.durationSec)})`
-                  : 'Letztes Intervall'}
-              </div>
-            </div>
-          </div>
-
-          <WorkoutBars
-            intervals={activeWorkout.intervals}
-            height={108}
-            elapsedSec={telemetry.elapsedSec}
-            activeIntervalIndex={currentIntervalIndex}
-          />
-        </section>
-      )}
-
-      {/* Playback & Strava Export Controls */}
-      <section className="cockpit-controls">
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <button
             id="btn-ride-play-pause"
+            type="button"
             className="btn btn-primary btn-lg"
+            style={{ padding: '12px 24px', fontSize: 15 }}
             onClick={() => {
               autoPausedRef.current = false;
               zeroPowerSecRef.current = 0;
-              setIsRunning((r) => {
-                const next = !r;
-                if (next) setKinoHud(true);
-                return next;
-              });
+              if (!isRunning) {
+                setIsRunning(true);
+              }
+              setKinoHud(true);
             }}
           >
-            {isRunning ? <Pause size={16} /> : <Play size={16} />}
-            {isRunning ? 'Pause' : telemetry.elapsedSec > 0 ? 'Fortsetzen' : 'Fahrt starten'}
+            <Play size={17} />
+            {isRunning
+              ? 'Profi-HUD öffnen'
+              : telemetry.elapsedSec > 0
+              ? 'Fortsetzen (Profi-HUD)'
+              : 'Fahrt starten (Profi-HUD)'}
           </button>
 
-          {mode === 'erg' && (
-            <button className="btn btn-secondary" onClick={handleSkipInterval}>
-              <SkipForward size={15} />
-              Nächstes Intervall
-            </button>
-          )}
-
           {telemetry.elapsedSec > 0 && (
-            <button id="btn-ride-finish" className="btn btn-danger" onClick={handleRequestFinish}>
+            <button id="btn-ride-finish" type="button" className="btn btn-danger" onClick={handleRequestFinish}>
               <Square size={14} />
               Beenden
             </button>
           )}
+        </div>
+      </section>
 
-          <button
-            id="btn-toggle-autopause"
-            className={`btn btn-sm ${autoPauseEnabled ? 'btn-secondary' : 'btn-ghost'}`}
-            onClick={() => setAutoPauseEnabled((v) => !v)}
-            title="Pausiert die Fahrt automatisch nach 5 Sek. bei 0 Watt und startet wieder, sobald du antrittst"
-          >
-            <Pause size={14} color={autoPauseEnabled ? '#4ade80' : undefined} />
-            Auto-Pause: {autoPauseEnabled ? 'AN' : 'AUS'}
-          </button>
-
-          <button
-            id="btn-toggle-audio-coach"
-            className={`btn btn-sm ${audioCoachEnabled ? 'btn-secondary' : 'btn-ghost'}`}
-            onClick={() => {
+      {/* Fullscreen Zwift-Grade Pro HUD (mounted only when HUD is active!) */}
+      {kinoHud && (
+        <GoogleRouteStage
+          route={selectedRoute}
+          currentDistanceKm={telemetry.distanceKm}
+          currentGradePct={telemetry.currentGradePct}
+          effectiveGradePct={effectiveGradePct}
+          controlMode={mode}
+          isFreeRide={isFreeRide}
+          apiKey={googleMapsApiKey}
+          viewMode={mapViewMode}
+          onChangeViewMode={setMapViewMode}
+          kinoHud={kinoHud}
+          onChangeKinoHud={setKinoHud}
+          compact={hasStructuredWorkout}
+          ghosts={liveGhosts}
+          kmStats={kmStats}
+          coachBannerText={coachBannerText}
+          liveSegmentHud={liveSegmentHud}
+          hudWorkout={hudWorkoutProgress}
+          workoutCompleteOverlay={workoutCompleteOverlay}
+          onResolvedRoute={(snapped) =>
+            setSnappedRouteMap((prev) => ({ ...prev, [snapped.id]: snapped }))
+          }
+          hudTelemetry={{
+            powerWatts: telemetry.powerWatts,
+            targetWatts: hasStructuredWorkout ? targetWatts : 0,
+            heartRateBpm: telemetry.heartRateBpm,
+            cadenceRpm: telemetry.cadenceRpm,
+            speedKmh: telemetry.speedKmh,
+            elapsedSec: telemetry.elapsedSec,
+            isRunning,
+            audioEnabled: audioCoachEnabled,
+            coachListening: coachVoiceListening,
+            coachThinking: coachVoiceThinking,
+            speechSupported: isSpeechRecognitionSupported(),
+            onTogglePlay: () => {
+              autoPausedRef.current = false;
+              zeroPowerSecRef.current = 0;
+              setIsRunning((r) => !r);
+            },
+            onToggleAudio: () => {
               if (audioCoachEnabled) stopCoachSpeech();
               setAudioCoachEnabled((v) => !v);
-            }}
-            title="3-2-1 Intervall-Signaltöne & gesprochene Coach-Ansagen"
-          >
-            {audioCoachEnabled ? <Volume2 size={14} color="#38bdf8" /> : <VolumeX size={14} />}
-            Audio: {audioCoachEnabled ? 'AN' : 'AUS'}
-          </button>
-
-          {speechSupported && (
-            <button
-              id="btn-cockpit-voice"
-              className={`btn btn-sm ${voiceListening ? 'btn-danger' : 'btn-secondary'}`}
-              onClick={handleToggleCockpitVoice}
-              title="Sag z.B. 'leichter', 'härter', 'nächstes Intervall', 'Pause' oder 'Status'"
-            >
-              {voiceListening ? <MicOff size={14} /> : <Mic size={14} />}
-              {voiceListening ? 'Höre zu...' : 'Coach sprechen'}
-            </button>
-          )}
-        </div>
-
-        {mode === 'erg' && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-            <button
-              id="btn-toggle-hr-guard"
-              className={`btn btn-sm ${hrGuardAuto ? 'btn-accent' : 'btn-secondary'}`}
-              onClick={() => setHrGuardAuto((v) => !v)}
-              title="Senkt im Z1/Z2-Training die ERG-Watt sanft ab, falls dein Puls zu hoch steigt"
-            >
-              <ShieldCheck size={14} />
-              Z2 HF-Guard: {hrGuardAuto ? 'AUTO' : 'AUS'}
-            </button>
-
-            <div className="bias-group">
-              <span style={{ fontSize: 12, color: 'var(--text-secondary)', marginRight: 4 }}>ERG:</span>
-              <button
-                className="btn btn-secondary btn-sm"
-                onClick={() => setErgBiasPct((b) => Math.max(70, b - 5))}
-                aria-label="Intensität minus 5 Prozent"
-              >
-                <Minus size={14} />
-              </button>
-              <span className="mono" style={{ minWidth: 46, textAlign: 'center', fontWeight: 700 }}>
-                {ergBiasPct} %
-              </span>
-              <button
-                className="btn btn-secondary btn-sm"
-                onClick={() => setErgBiasPct((b) => Math.min(130, b + 5))}
-                aria-label="Intensität plus 5 Prozent"
-              >
-                <Plus size={14} />
-              </button>
-            </div>
-          </div>
-        )}
-      </section>
+            },
+            onAskCoachVoice: handleAskCoachVoice,
+            onRequestFinish: handleRequestFinish,
+          }}
+          hudWorkoutSlot={
+            hasStructuredWorkout ? (
+              <WorkoutBars
+                intervals={activeWorkout.intervals}
+                height={46}
+                elapsedSec={telemetry.elapsedSec}
+                activeIntervalIndex={currentIntervalIndex}
+              />
+            ) : undefined
+          }
+        />
+      )}
 
       {/* Post-Ride Physiology, Auto-eFTP & Strava Export Bar */}
       {lastSavedRide && (
