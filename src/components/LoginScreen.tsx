@@ -1,21 +1,33 @@
-import React from 'react';
-import { Activity, LogIn, ShieldCheck } from 'lucide-react';
+import React, { useState } from 'react';
+import { Activity, KeyRound, LogIn, ShieldCheck } from 'lucide-react';
 
 interface LoginScreenProps {
   loading: boolean;
   error: string | null;
   onGoogleSignIn: () => void;
+  onEmailSignIn: (email: string, password: string, register: boolean) => void;
 }
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({
   loading,
   error,
   onGoogleSignIn,
+  onEmailSignIn,
 }) => {
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [registerMode, setRegisterMode] = useState(false);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!email.trim() || password.length < 6) return;
+    onEmailSignIn(email.trim(), password, registerMode);
+  };
+
   return (
     <div
       style={{
-        minHeight: '100vh',
+        minHeight: '100dvh',
         display: 'grid',
         placeItems: 'center',
         padding: 20,
@@ -28,14 +40,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         style={{
           width: '100%',
           maxWidth: 420,
-          padding: 32,
+          padding: 28,
           display: 'flex',
           flexDirection: 'column',
-          gap: 20,
+          gap: 18,
           textAlign: 'center',
         }}
       >
-        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
           <div className="brand-mark" style={{ width: 48, height: 48, borderRadius: 14 }}>
             <Activity size={24} />
           </div>
@@ -51,7 +63,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
         <div
           style={{
-            padding: '12px 14px',
+            padding: '11px 13px',
             borderRadius: 12,
             background: 'var(--bg-canvas)',
             border: '1px solid var(--border-subtle)',
@@ -65,8 +77,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         >
           <ShieldCheck size={18} color="#22c55e" style={{ flexShrink: 0 }} />
           <span>
-            Geschützter Athletenbereich — melde dich mit deinem Google-Konto an, um deine Trainingsdaten,
-            Saisonplanung und deinen KI-Coach zu laden.
+            Geschützter Athletenbereich — melde dich mit Google oder per E-Mail &amp; Passwort (ideal für
+            Bluefy auf iPhone/iPad) an.
           </span>
         </div>
 
@@ -78,17 +90,73 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
         <button
           id="btn-login-google"
+          type="button"
           className="btn btn-primary btn-lg"
           onClick={onGoogleSignIn}
           disabled={loading}
-          style={{ width: '100%', padding: '13px 18px', fontSize: 14.5 }}
+          style={{ width: '100%', padding: '12px 18px', fontSize: 14.5 }}
         >
           <LogIn size={17} />
           {loading ? 'Anmeldung läuft...' : 'Mit Google anmelden'}
         </button>
 
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            color: 'var(--text-tertiary)',
+            fontSize: 11.5,
+          }}
+        >
+          <span style={{ flex: 1, height: 1, background: 'var(--border-subtle)' }} />
+          <span>oder für Bluefy / iOS</span>
+          <span style={{ flex: 1, height: 1, background: 'var(--border-subtle)' }} />
+        </div>
+
+        <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 10, textAlign: 'left' }}>
+          <input
+            type="email"
+            autoComplete="email"
+            className="text-input"
+            style={{ fontSize: 16, padding: '10px 13px' }}
+            placeholder="E-Mail-Adresse"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            required
+          />
+          <input
+            type="password"
+            autoComplete={registerMode ? 'new-password' : 'current-password'}
+            className="text-input"
+            style={{ fontSize: 16, padding: '10px 13px' }}
+            placeholder="Passwort (mind. 6 Zeichen)"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            minLength={6}
+            required
+          />
+          <button
+            type="submit"
+            className="btn btn-secondary"
+            disabled={loading || !email.trim() || password.length < 6}
+            style={{ width: '100%', padding: '11px 16px', fontSize: 14 }}
+          >
+            <KeyRound size={15} />
+            {registerMode ? 'Mit E-Mail registrieren' : 'Mit E-Mail & Passwort anmelden'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}
+            onClick={() => setRegisterMode((m) => !m)}
+          >
+            {registerMode ? 'Schon ein Konto? Hier anmelden' : 'Noch kein Passwort? In Chrome unter Einstellungen setzen'}
+          </button>
+        </form>
+
         <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
-          Cloud-Sync via Firebase (Zürich) · iPhone, iPad & Desktop
+          Cloud-Sync via Firebase (Zürich) · iPhone, iPad &amp; Desktop
         </div>
       </main>
     </div>

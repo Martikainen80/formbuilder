@@ -48,8 +48,14 @@ import {
   generateMultiWeekPlan,
 } from './services/fitness/planGenerator';
 import {
+  completeGoogleRedirectIfPending,
+  formatFirebaseAuthError,
+  hasPasswordProvider,
+  linkPasswordToCurrentUser,
   loadCloudUserState,
+  registerWithEmailPassword,
   saveCloudUserState,
+  signInWithEmailPassword,
   signInWithGoogle,
   signOutUser,
   subscribeToAuth,
@@ -865,15 +871,46 @@ export default function App() {
 
   const wkg = (profile.ftp / profile.weightKg).toFixed(2);
 
+  const [passwordLinked, setPasswordLinked] = useState(false);
+
+  useEffect(() => {
+    completeGoogleRedirectIfPending();
+  }, []);
+
   const handleGoogleLogin = async () => {
     setAuthError(null);
     setSigningIn(true);
     try {
       await signInWithGoogle();
     } catch (err: any) {
-      setAuthError(err?.message || 'Google-Anmeldung fehlgeschlagen.');
+      setAuthError(formatFirebaseAuthError(err));
     } finally {
       setSigningIn(false);
+    }
+  };
+
+  const handleEmailLogin = async (email: string, password: string, register: boolean) => {
+    setAuthError(null);
+    setSigningIn(true);
+    try {
+      if (register) {
+        await registerWithEmailPassword(email, password);
+      } else {
+        await signInWithEmailPassword(email, password);
+      }
+    } catch (err: any) {
+      setAuthError(formatFirebaseAuthError(err));
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleLinkPassword = async (password: string) => {
+    try {
+      await linkPasswordToCurrentUser(password);
+      setPasswordLinked(true);
+    } catch (err: any) {
+      throw new Error(formatFirebaseAuthError(err));
     }
   };
 
@@ -900,6 +937,7 @@ export default function App() {
         loading={signingIn}
         error={authError}
         onGoogleSignIn={handleGoogleLogin}
+        onEmailSignIn={handleEmailLogin}
       />
     );
   }
@@ -1267,6 +1305,7 @@ export default function App() {
                 profile={profile}
                 integrations={integrations}
                 authEmail={authUser?.email ?? null}
+                hasPasswordLogin={passwordLinked || hasPasswordProvider(authUser)}
                 cloudSyncStatus={cloudSyncStatus}
                 lastSyncedAt={lastSyncedAt}
                 authError={authError}
@@ -1274,7 +1313,9 @@ export default function App() {
                 whoopSyncing={whoopSyncing}
                 whoopStatusMsg={whoopStatusMsg}
                 onGoogleSignIn={handleGoogleLogin}
+                onLinkPassword={handleLinkPassword}
                 onSignOut={async () => {
+                  setPasswordLinked(false);
                   await signOutUser();
                 }}
                 onConnectWhoop={() => {

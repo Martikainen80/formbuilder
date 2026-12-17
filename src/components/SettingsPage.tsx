@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { CheckCircle2, Cloud, KeyRound, Link2, LogIn, LogOut, RefreshCw } from 'lucide-react';
 import { isFirebaseConfigured } from '../services/firebase/client';
 import type { IntegrationState, RiderProfile, TrainerModel } from '../types/cycling';
@@ -8,6 +8,7 @@ interface SettingsPageProps {
   profile: RiderProfile;
   integrations: IntegrationState;
   authEmail: string | null;
+  hasPasswordLogin: boolean;
   cloudSyncStatus: 'idle' | 'syncing' | 'synced' | 'error';
   lastSyncedAt: string | null;
   authError: string | null;
@@ -15,6 +16,7 @@ interface SettingsPageProps {
   whoopSyncing: boolean;
   whoopStatusMsg: string | null;
   onGoogleSignIn: () => void;
+  onLinkPassword: (password: string) => Promise<void>;
   onSignOut: () => void;
   onConnectWhoop: () => void;
   onSyncWhoop: () => void;
@@ -26,6 +28,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   profile,
   integrations,
   authEmail,
+  hasPasswordLogin,
   cloudSyncStatus,
   lastSyncedAt,
   authError,
@@ -33,12 +36,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   whoopSyncing,
   whoopStatusMsg,
   onGoogleSignIn,
+  onLinkPassword,
   onSignOut,
   onConnectWhoop,
   onSyncWhoop,
   onUpdateProfile,
   onUpdateIntegrations,
 }) => {
+  const [bluefyPw, setBluefyPw] = useState('');
+  const [linkingPw, setLinkingPw] = useState(false);
+  const [pwMessage, setPwMessage] = useState<string | null>(null);
   const isFirebaseHost =
     typeof window !== 'undefined' &&
     (window.location.hostname.endsWith('.web.app') ||
@@ -236,6 +243,73 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
             {authError && (
               <div style={{ fontSize: 12, color: '#fca5a5', padding: '0 4px' }}>{authError}</div>
+            )}
+
+            {/* Bluefy iOS Login (Link Password to existing Google Account) */}
+            {authEmail && (
+              <div className="list-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: 13 }}>Bluefy-Login (iPhone / iPad Web Bluetooth)</div>
+                    <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
+                      {hasPasswordLogin
+                        ? `Aktiv — melde dich in Bluefy einfach mit ${authEmail} + deinem Passwort an.`
+                        : 'Setze einmal ein Passwort für dein bestehendes Konto, um dich in Bluefy ohne Google-Popup anzumelden.'}
+                    </div>
+                  </div>
+                  {hasPasswordLogin && (
+                    <span className="tag tag-green">
+                      <CheckCircle2 size={12} /> Bereit für Bluefy
+                    </span>
+                  )}
+                </div>
+
+                {!hasPasswordLogin && (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (bluefyPw.length < 6) return;
+                      setLinkingPw(true);
+                      setPwMessage(null);
+                      try {
+                        await onLinkPassword(bluefyPw);
+                        setBluefyPw('');
+                        setPwMessage('Passwort gespeichert! Du kannst dich jetzt in Bluefy mit deiner E-Mail & diesem Passwort anmelden.');
+                      } catch (err: any) {
+                        setPwMessage(err?.message || 'Passwort konnte nicht gesetzt werden.');
+                      } finally {
+                        setLinkingPw(false);
+                      }
+                    }}
+                    style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}
+                  >
+                    <input
+                      type="password"
+                      className="text-input"
+                      style={{ flex: '1 1 180px', padding: '7px 11px', fontSize: 14 }}
+                      placeholder="Neues Bluefy-Passwort (mind. 6 Zeichen)"
+                      value={bluefyPw}
+                      onChange={(e) => setBluefyPw(e.target.value)}
+                      minLength={6}
+                      required
+                    />
+                    <button
+                      type="submit"
+                      className="btn btn-accent btn-sm"
+                      disabled={linkingPw || bluefyPw.length < 6}
+                    >
+                      <KeyRound size={13} />
+                      {linkingPw ? 'Speichere...' : 'Passwort festlegen'}
+                    </button>
+                  </form>
+                )}
+
+                {pwMessage && (
+                  <div style={{ fontSize: 11.5, color: pwMessage.includes('gespeichert') ? '#4ade80' : '#f59e0b' }}>
+                    {pwMessage}
+                  </div>
+                )}
+              </div>
             )}
 
             {/* Google Vertex AI / Gemini Cloud Function */}
