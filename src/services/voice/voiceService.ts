@@ -92,80 +92,63 @@ const FUNCTIONS_BASE =
   (import.meta.env.VITE_API_BASE_URL as string | undefined) ||
   `https://europe-west6-${PROJECT_ID}.cloudfunctions.net`;
 
-let sharedAudio: HTMLAudioElement | null = null;
+let sharedAudioCtx: AudioContext | null = null;
+let activeAudioSource: AudioBufferSourceNode | null = null;
+let speechSeq = 0;
 let cloudTtsFailures = 0;
 const ttsCache = new Map<string, string>();
 
-// Tiny valid silent MP3 data URI used to unlock HTMLAudioElement inside a user click gesture
-const SILENT_AUDIO_URI =
-  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+function getOrCreateAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  const Ctx = window.AudioContext || (window as any).webkitAudioContext;
+  if (!Ctx) return null;
+  if (!sharedAudioCtx) {
+    sharedAudioCtx = new Ctx();
+  }
+  return sharedAudioCtx;
+}
 
 /**
- * Must be called synchronously inside a user click (e.g. "Fahrt starten") so iOS/Safari/Chrome
- * allow subsequent async Google Cloud Neural2 MP3 playback without autoplay blocks.
+ * Must be called synchronously inside a user click (e.g. "Fahrt starten" or "Coach fragen")
+ * so iOS / Bluefy / Safari / Chrome permanently unlock Web Audio API for the entire ride.
  */
 export function unlockCoachAudio(): void {
-  if (typeof window === 'undefined') return;
+  const ctx = getOrCreateAudioContext();
+  if (!ctx) return;
   try {
-    if (!sharedAudio) {
-      sharedAudio = new Audio();
-      sharedAudio.preload = 'auto';
+    if (ctx.state === 'suspended') {
+      void ctx.resume();
     }
-    sharedAudio.src = SILENT_AUDIO_URI;
-    sharedAudio.volume = 0.01;
-    const p = sharedAudio.play();
-    if (p && typeof p.then === 'function') {
-      p.then(() => {
-        if (sharedAudio) {
-          sharedAudio.pause();
-          sharedAudio.currentTime = 0;
-          sharedAudio.volume = 1.0;
-        }
-      }).catch(() => {
-        if (sharedAudio) sharedAudio.volume = 1.0;
-      });
-    }
+    // Play a 1-sample silent buffer to permanently unlock AudioContext on iOS/WebKit
+    const silentBuf = ctx.createBuffer(1, 1, 22050);
+    const src = ctx.createBufferSource();
+    src.buffer = silentBuf;
+    src.connect(ctx.destination);
+    src.start(0);
   } catch {
-    // Ignore unlock failures
+    // Ignore unlock errors
   }
 }
 
-function speakViaBrowserFallback(clean: string, onEnd?: () => void): void {
-  if (!isSpeechSynthesisSupported()) {
-    onEnd?.();
-    return;
+function base64ToArrayBuffer(b64: string): ArrayBuffer {
+  const bin = window.atob(b64);
+  const len = bin.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = bin.charCodeAt(i);
   }
-  try {
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(clean);
-    utter.lang = 'de-CH';
-    utter.rate = 1.03;
-    utter.pitch = 1.0;
-    utter.onend = () => onEnd?.();
-    utter.onerror = () => onEnd?.();
-
-    const voices = window.speechSynthesis.getVoices();
-    const preferred =
-      voices.find((v) => v.lang.toLowerCase().startsWith('de') && /google|neural|natural|anna|helena|markus|petra|siri/i.test(v.name)) ||
-      voices.find((v) => v.lang.toLowerCase().startsWith('de-ch')) ||
-      voices.find((v) => v.lang.toLowerCase().startsWith('de'));
-    if (preferred) {
-      utter.voice = preferred;
-    }
-    window.speechSynthesis.speak(utter);
-  } catch {
-    onEnd?.();
-  }
+  return bytes.buffer;
 }
 
 /**
- * Speaks a German coaching message aloud using Google Cloud Neural2 Studio Voice (via coachSpeak),
- * with seamless fallback to local browser voice only if offline or unavailable.
+ * Speaks a German coaching message aloud using Google Cloud Neural2 Studio Voice (via coachSpeak)
+ * over the permanently unlocked Web Audio API AudioContext.
+ * Never falls back to the metallic legacy browser voice — if offline, text banner remains visible.
  */
 export function speakCoachText(rawText: string, onEnd?: () => void): void {
   const clean = rawText
     .replace(/\*\*/g, '')
-    .replace(/[*_`#🏆⛰️🎤🚴]/g, '')
+    .replace(/[*_`#🏆⛰️🎤🚴★½]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
   if (!clean) {
@@ -174,35 +157,45 @@ export function speakCoachText(rawText: string, onEnd?: () => void): void {
   }
 
   stopCoachSpeech();
+  const seq = ++speechSeq;
 
-  const playBase64Mp3 = (b64: string) => {
+  const playBase64Mp3 = async (b64: string) => {
+    if (seq !== speechSeq) return;
+    const ctx = getOrCreateAudioContext();
+    if (!ctx) {
+      onEnd?.();
+      return;
+    }
     try {
-      const audio = sharedAudio ?? new Audio();
-      sharedAudio = audio;
-      audio.volume = 1.0;
-      audio.src = `data:audio/mp3;base64,${b64}`;
-      audio.onended = () => {
-        onEnd?.();
+      if (ctx.state === 'suspended') {
+        await ctx.resume();
+      }
+      if (seq !== speechSeq) return;
+      const arrayBuf = base64ToArrayBuffer(b64);
+      const audioBuffer = await ctx.decodeAudioData(arrayBuf.slice(0));
+      if (seq !== speechSeq) return;
+      const source = ctx.createBufferSource();
+      source.buffer = audioBuffer;
+      source.connect(ctx.destination);
+      activeAudioSource = source;
+      source.onended = () => {
+        if (activeAudioSource === source) activeAudioSource = null;
+        if (seq === speechSeq) onEnd?.();
       };
-      audio.onerror = () => {
-        speakViaBrowserFallback(clean, onEnd);
-      };
-      audio.play().catch((err) => {
-        console.warn('[FormBuilder Voice] Audio playback blocked, falling back:', err?.message || err);
-        speakViaBrowserFallback(clean, onEnd);
-      });
-    } catch {
-      speakViaBrowserFallback(clean, onEnd);
+      source.start(0);
+    } catch (err: any) {
+      console.warn('[FormBuilder Voice] Web Audio decode/play error:', err?.message || err);
+      onEnd?.();
     }
   };
 
   if (ttsCache.has(clean)) {
-    playBase64Mp3(ttsCache.get(clean)!);
+    void playBase64Mp3(ttsCache.get(clean)!);
     return;
   }
 
   if (cloudTtsFailures >= 3 || !auth?.currentUser) {
-    speakViaBrowserFallback(clean, onEnd);
+    onEnd?.();
     return;
   }
 
@@ -210,6 +203,7 @@ export function speakCoachText(rawText: string, onEnd?: () => void): void {
   auth.currentUser
     .getIdToken()
     .then(async (idToken) => {
+      if (seq !== speechSeq) return;
       const controller = new AbortController();
       const timeout = window.setTimeout(() => controller.abort(), 9000);
       try {
@@ -223,76 +217,81 @@ export function speakCoachText(rawText: string, onEnd?: () => void): void {
           signal: controller.signal,
         });
         window.clearTimeout(timeout);
+        if (seq !== speechSeq) return;
         if (!res.ok) {
           const errDetail = await res.text().catch(() => '');
           console.warn(`[FormBuilder Voice] coachSpeak HTTP ${res.status}:`, errDetail);
           if (res.status === 403 || res.status === 404) {
             cloudTtsFailures += 1;
           }
-          throw new Error(`TTS HTTP ${res.status}`);
+          onEnd?.();
+          return;
         }
         cloudTtsFailures = 0;
         const data = (await res.json()) as { audioContent?: string };
-        if (!data.audioContent) throw new Error('No audioContent');
+        if (!data.audioContent) {
+          onEnd?.();
+          return;
+        }
         if (ttsCache.size > 40) {
           const firstKey = ttsCache.keys().next().value;
           if (firstKey) ttsCache.delete(firstKey);
         }
         ttsCache.set(clean, data.audioContent);
-        playBase64Mp3(data.audioContent);
+        void playBase64Mp3(data.audioContent);
       } catch (err: any) {
         window.clearTimeout(timeout);
-        console.warn('[FormBuilder Voice] Cloud TTS fallback triggered:', err?.message || err);
-        speakViaBrowserFallback(clean, onEnd);
+        console.warn('[FormBuilder Voice] Cloud TTS request failed:', err?.message || err);
+        onEnd?.();
       }
     })
     .catch(() => {
-      speakViaBrowserFallback(clean, onEnd);
+      onEnd?.();
     });
 }
 
 export function stopCoachSpeech(): void {
-  if (sharedAudio) {
+  speechSeq += 1;
+  if (activeAudioSource) {
     try {
-      sharedAudio.pause();
-      sharedAudio.currentTime = 0;
+      activeAudioSource.onended = null;
+      activeAudioSource.stop();
+      activeAudioSource.disconnect();
+    } catch {
+      // Ignore already stopped
+    }
+    activeAudioSource = null;
+  }
+  if (isSpeechSynthesisSupported()) {
+    try {
+      window.speechSynthesis.cancel();
     } catch {
       // Ignore
     }
-  }
-  if (!isSpeechSynthesisSupported()) return;
-  try {
-    window.speechSynthesis.cancel();
-  } catch {
-    // Ignore
   }
 }
 
 /**
  * Crisp Web Audio API beep for 3-2-1 interval countdowns.
  */
-let sharedAudioCtx: AudioContext | null = null;
-
 export function playCountdownBeep(high = false): void {
-  if (typeof window === 'undefined') return;
-  const Ctx = window.AudioContext || (window as any).webkitAudioContext;
-  if (!Ctx) return;
+  const ctx = getOrCreateAudioContext();
+  if (!ctx) return;
   try {
-    if (!sharedAudioCtx) sharedAudioCtx = new Ctx();
-    if (sharedAudioCtx.state === 'suspended') {
-      sharedAudioCtx.resume();
+    if (ctx.state === 'suspended') {
+      void ctx.resume();
     }
-    const osc = sharedAudioCtx.createOscillator();
-    const gain = sharedAudioCtx.createGain();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
     osc.type = 'sine';
     osc.frequency.value = high ? 980 : 660;
-    gain.gain.setValueAtTime(0.001, sharedAudioCtx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.14, sharedAudioCtx.currentTime + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.001, sharedAudioCtx.currentTime + (high ? 0.22 : 0.12));
+    gain.gain.setValueAtTime(0.001, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.14, ctx.currentTime + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + (high ? 0.22 : 0.12));
     osc.connect(gain);
-    gain.connect(sharedAudioCtx.destination);
+    gain.connect(ctx.destination);
     osc.start();
-    osc.stop(sharedAudioCtx.currentTime + (high ? 0.24 : 0.14));
+    osc.stop(ctx.currentTime + (high ? 0.24 : 0.14));
   } catch {
     // Ignore audio context autoplay errors
   }

@@ -73,11 +73,9 @@ import {
 } from './GoogleRouteStage';
 import {
   askLiveRideGemini,
-  buildIntervalHalfwayCue,
-  buildIntervalOneMinLeftCue,
-  buildIntervalStartCue,
-  buildLiveTelemetryCoachingCue,
+  generateLiveRideCoachCue,
   generateWorkoutCompleteSummary,
+  type LiveCoachEventType,
   type LiveRideCoachSnapshot,
 } from '../services/coach/liveRideCoach';
 import {
@@ -1310,6 +1308,9 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     lastHalfwayIntervalRef.current = -1;
     lastOneMinIntervalRef.current = -1;
     lastTelemetryCueSecRef.current = 0;
+    recentCoachCuesRef.current = [];
+    lastAnyCueSecRef.current = -999;
+    phaseStartHrRef.current = 0;
     setIntervalStars({});
     setActiveIntervalAccuracyPct(100);
     setStarBanner(null);
@@ -1425,7 +1426,58 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     intervalZone: hasStructuredWorkout ? currentInterval?.zone : undefined,
   });
 
-  // Intelligent Live Coach: interval start, halftime, 1-min countdown & real live telemetry feedback!
+  const recentCoachCuesRef = useRef<string[]>([]);
+  const lastAnyCueSecRef = useRef<number>(-999);
+  const phaseStartHrRef = useRef<number>(0);
+  const coachCueInFlightRef = useRef<boolean>(false);
+
+  const fireGeminiLiveCue = useCallback(
+    (
+      eventType: LiveCoachEventType,
+      snap: LiveRideCoachSnapshot,
+      extra?: {
+        nextIntervalName?: string;
+        nextIntervalWatts?: number;
+        starAccuracyPct?: number;
+        finishedIntervalName?: string;
+      }
+    ) => {
+      if (coachCueInFlightRef.current) return;
+      coachCueInFlightRef.current = true;
+
+      let hrTrendNote: string | undefined;
+      if (snap.heartRateBpm > 0 && phaseStartHrRef.current > 0) {
+        const diff = snap.heartRateBpm - phaseStartHrRef.current;
+        if (Math.abs(diff) <= 3) {
+          hrTrendNote = `sehr stabil seit Phasenstart (${phaseStartHrRef.current} → ${snap.heartRateBpm} bpm)`;
+        } else if (diff > 3) {
+          hrTrendNote = `um +${diff} bpm gestiegen seit Phasenstart`;
+        } else {
+          hrTrendNote = `um ${diff} bpm gesunken seit Phasenstart`;
+        }
+      }
+
+      void generateLiveRideCoachCue({
+        eventType,
+        snap,
+        recentCues: recentCoachCuesRef.current,
+        hrTrendNote,
+        ...extra,
+      })
+        .then((cue) => {
+          if (!cue) return;
+          recentCoachCuesRef.current = [...recentCoachCuesRef.current.slice(-9), cue];
+          lastAnyCueSecRef.current = snap.elapsedSec;
+          triggerCoachMilestone(cue);
+        })
+        .finally(() => {
+          coachCueInFlightRef.current = false;
+        });
+    },
+    [triggerCoachMilestone]
+  );
+
+  // Intelligent Live Gemini Coach: fresh, non-repetitive phase cues, halftime, final min & telemetry insights!
   useEffect(() => {
     if (!isRunning || telemetry.elapsedSec < 3) return;
 
@@ -1434,13 +1486,9 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     if (hasStructuredWorkout && currentInterval) {
       if (lastCoachIntervalRef.current !== currentIntervalIndex) {
         lastCoachIntervalRef.current = currentIntervalIndex;
-        const cue = buildIntervalStartCue(
-          currentInterval,
-          targetWatts,
-          currentIntervalIndex,
-          activeWorkout.intervals.length
-        );
-        triggerCoachMilestone(cue);
+        phaseStartHrRef.current = telemetry.heartRateBpm;
+        lastTelemetryCueSecRef.current = telemetry.elapsedSec;
+        fireGeminiLiveCue('phase_start', snap);
         return;
       }
 
@@ -1454,7 +1502,8 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         lastHalfwayIntervalRef.current !== currentIntervalIndex
       ) {
         lastHalfwayIntervalRef.current = currentIntervalIndex;
-        triggerCoachMilestone(buildIntervalHalfwayCue(snap));
+        lastTelemetryCueSecRef.current = telemetry.elapsedSec;
+        fireGeminiLiveCue('phase_halfway', snap);
         return;
       }
 
@@ -1465,31 +1514,49 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         lastOneMinIntervalRef.current !== currentIntervalIndex
       ) {
         lastOneMinIntervalRef.current = currentIntervalIndex;
-        triggerCoachMilestone(buildIntervalOneMinLeftCue(snap));
+        lastTelemetryCueSecRef.current = telemetry.elapsedSec;
+        const nextW = nextInterval
+          ? Math.round(profile.ftp * nextInterval.targetFtpPct * (ergBiasPct / 100))
+          : undefined;
+        fireGeminiLiveCue('phase_one_min', snap, {
+          nextIntervalName: nextInterval?.name,
+          nextIntervalWatts: nextW,
+        });
         return;
       }
     }
 
+    // Conversational telemetry insight every ~3.5 minutes (never right after a phase change or other cue)
     if (
-      telemetry.elapsedSec >= 90 &&
-      telemetry.elapsedSec - lastTelemetryCueSecRef.current >= 150
+      telemetry.elapsedSec >= 120 &&
+      telemetry.elapsedSec - lastTelemetryCueSecRef.current >= 210 &&
+      telemetry.elapsedSec - lastAnyCueSecRef.current >= 60 &&
+      telemetry.powerWatts >= 40
     ) {
-      const cue = buildLiveTelemetryCoachingCue(snap);
-      if (cue) {
-        lastTelemetryCueSecRef.current = telemetry.elapsedSec;
-        triggerCoachMilestone(cue);
-      }
+      lastTelemetryCueSecRef.current = telemetry.elapsedSec;
+      const nextW = nextInterval
+        ? Math.round(profile.ftp * nextInterval.targetFtpPct * (ergBiasPct / 100))
+        : undefined;
+      fireGeminiLiveCue('telemetry_check', snap, {
+        nextIntervalName: nextInterval?.name,
+        nextIntervalWatts: nextW,
+      });
     }
   }, [
     isRunning,
     telemetry.elapsedSec,
+    telemetry.heartRateBpm,
+    telemetry.powerWatts,
     hasStructuredWorkout,
     currentIntervalIndex,
     currentInterval,
+    nextInterval,
     intervalRemainingSec,
     targetWatts,
+    profile.ftp,
+    ergBiasPct,
     activeWorkout.intervals.length,
-    triggerCoachMilestone,
+    fireGeminiLiveCue,
   ]);
 
   // Live Zwift-Style Interval Stars: track Watt & RPM accuracy per interval -> award ★ / ½★
@@ -1508,11 +1575,6 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
           window.setTimeout(() => {
             setStarBanner((curr) => (curr?.title === finishedIv.name ? null : curr));
           }, 5000);
-          if (stars === 1 && finishedIv.zone >= 3 && audioCoachEnabled) {
-            triggerCoachMilestone(
-              `Goldener Stern für ${finishedIv.name}! ${pct} Prozent sauber im Zielbereich — genau so!`
-            );
-          }
         }
       }
       intervalAccuracyRef.current = { idx: currentIntervalIndex, hitSec: 0, totalSec: 0 };

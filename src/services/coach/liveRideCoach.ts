@@ -148,6 +148,119 @@ export function buildLiveTelemetryCoachingCue(snap: LiveRideCoachSnapshot): stri
   return null;
 }
 
+export type LiveCoachEventType =
+  | 'phase_start'
+  | 'phase_halfway'
+  | 'phase_one_min'
+  | 'telemetry_check'
+  | 'interval_star';
+
+export interface LiveCoachCueRequest {
+  eventType: LiveCoachEventType;
+  snap: LiveRideCoachSnapshot;
+  recentCues: string[];
+  hrTrendNote?: string;
+  nextIntervalName?: string;
+  nextIntervalWatts?: number;
+  starAccuracyPct?: number;
+  finishedIntervalName?: string;
+}
+
+const TELEMETRY_ANGLES = [
+  'Puls-Stabilität & aerobe Effizienz kommentieren (steigt der Puls oder bleibt er ruhig?)',
+  'Lockerheit, Schultern, Griff & Trittfrequenz-Rhythmus mit leichtem Augenzwinkern prüfen',
+  'Trink-Erinnerung (Bidon) verpackt mit den aktuellen Fortschritts- oder Streckendaten',
+  'Einen kurzen Ausblick auf den restlichen Block oder die nächste Phase geben',
+  'Einen motivierenden Schweizer Radsport-Spruch zur aktuellen Steigung/Distanz & Leistung machen',
+];
+
+/**
+ * Generates a genuinely fresh, charismatic, lightly witty, and 100% telemetry-grounded
+ * live coaching cue via Gemini 3.5 Flash Lite — with explicit anti-repetition memory
+ * of the last 8 spoken cues during this ride.
+ */
+export async function generateLiveRideCoachCue(req: LiveCoachCueRequest): Promise<string | null> {
+  const { eventType, snap, recentCues, hrTrendNote, nextIntervalName, nextIntervalWatts, starAccuracyPct, finishedIntervalName } = req;
+  const wkg = (snap.powerWatts / Math.max(40, snap.weightKg)).toFixed(2);
+  const durStr = snap.intervalDurationSec ? formatMinSec(snap.intervalDurationSec) : '';
+  const remIvStr = snap.intervalRemainingSec != null ? formatMinSec(snap.intervalRemainingSec) : '';
+  const remWoStr = snap.remainingWorkoutSec > 0 ? formatMinSec(snap.remainingWorkoutSec) : 'Freies Fahren';
+
+  let eventInstruction = '';
+  if (eventType === 'phase_start') {
+    eventInstruction = `EREIGNIS: Neue Trainingsphase startet JETZT: "${snap.intervalName}" (Phase ${(snap.intervalIndex ?? 0) + 1}/${snap.totalIntervals ?? 1}, Zone ${snap.intervalZone ?? 2}, Dauer ${durStr}, Ziel ${snap.targetWatts} W${snap.targetCadenceRpm ? `, Ziel-Kadenz ${snap.targetCadenceRpm} RPM` : ''}). Erkläre knackig & locker die Fakten (Dauer, Watt, RPM) und was diese Phase im Körper bewirkt — mit leichtem Charme.`;
+  } else if (eventType === 'phase_halfway') {
+    eventInstruction = `EREIGNIS: Halbzeit im harten Block "${snap.intervalName}" (noch ${remIvStr}). Bewerte kurz Leistung (${snap.powerWatts} W vs. Ziel ${snap.targetWatts} W), Puls (${snap.heartRateBpm || '–'} bpm${hrTrendNote ? `, ${hrTrendNote}` : ''}) und Kadenz (${snap.cadenceRpm} RPM).`;
+  } else if (eventType === 'phase_one_min') {
+    eventInstruction = `EREIGNIS: Letzte 60 Sekunden in "${snap.intervalName}"! Push den Athleten charmant ins Ziel${nextIntervalName ? ` (danach folgt ${nextIntervalName}${nextIntervalWatts ? ` bei ${nextIntervalWatts} W` : ''})` : ''}.`;
+  } else if (eventType === 'interval_star') {
+    eventInstruction = `EREIGNIS: Der Athlet hat gerade einen Goldenen Intervall-Stern für "${finishedIntervalName || snap.intervalName}" geholt (${starAccuracyPct ?? 90} % sauber im Zielbereich)! Kurzes, echtes Lob mit Witz.`;
+  } else {
+    const angle = TELEMETRY_ANGLES[recentCues.length % TELEMETRY_ANGLES.length];
+    eventInstruction = `EREIGNIS: Kurzer Live-Zwischenkommentar während der Fahrt. FOKUS DIESMAL: ${angle}. Beziehe dich auf echte Live-Zahlen.`;
+  }
+
+  const recentBlock =
+    recentCues.length > 0
+      ? `BEREITS GESAGTE ANSAGEN IN DIESER FAHRT (STRENGES WIEDERHOLUNGSVERBOT — benutze KEINE gleichen Einstiege, Floskeln oder Metaphern wie hier!):\n${recentCues
+          .slice(-8)
+          .map((c, i) => `${i + 1}. "${c}"`)
+          .join('\n')}`
+      : 'Noch keine vorherigen Ansagen in dieser Fahrt.';
+
+  const prompt = `Du bist ein lockerer, charismatischer, moderner Schweizer Radsport-Coach im Ohr deines Athleten WÄHREND einer Indoor-Fahrt.
+STIL:
+- Natürliches Schweizer Hochdeutsch (immer "ss" statt "ß", du-Form).
+- MAXIMAL 1 bis 2 kurze, knackige Sätze (perfekt zum Anhören beim Treten, unter 28 Wörtern!).
+- Locker, witzig mit trockenem Radsport-Humor, aber 100 % sachlich bei den Fakten — kein Kitsch, keine Roboter-Floskeln, kein Markdown, keine Emojis.
+
+${eventInstruction}
+
+ECHTE LIVE-TELEMETRIE:
+- Training: ${snap.isFreeRide ? 'Freies Fahren (SIM)' : `${snap.workoutTitle} (${snap.controlMode.toUpperCase()})`}
+- Strecke: ${snap.routeName} (Steigung ${snap.currentGradePct.toFixed(1)} %, Distanz ${snap.distanceKm.toFixed(1)} km, ${snap.elevationGainM} hm)
+- Leistung: ${snap.powerWatts} W (${wkg} W/kg) | Ziel: ${snap.targetWatts > 0 ? `${snap.targetWatts} W` : 'frei'} | FTP: ${snap.ftp} W
+- Kadenz: ${snap.cadenceRpm} RPM | Ziel-Kadenz: ${snap.targetCadenceRpm > 0 ? `${snap.targetCadenceRpm} RPM` : 'frei'}
+- Puls: ${snap.heartRateBpm > 0 ? `${snap.heartRateBpm} bpm` : 'nicht verbunden'} (Max ${snap.maxHr} bpm)${hrTrendNote ? ` · Trend: ${hrTrendNote}` : ''}
+- Restzeit Workout: ${remWoStr}
+
+${recentBlock}
+
+Gib NUR den gesprochenen Coach-Text zurück (ohne Anführungszeichen, ohne Präfix wie "Coach:").`;
+
+  if (isFirebaseConfigured && ai) {
+    try {
+      const model = getGenerativeModel(ai, { model: 'gemini-3.5-flash-lite' });
+      const res = await model.generateContent(prompt);
+      const txt = res.response
+        .text()
+        .replace(/^["«„]|["»“]$/g, '')
+        .replace(/^Coach:\s*/i, '')
+        .trim();
+      if (txt && txt.length >= 12) {
+        return txt;
+      }
+    } catch {
+      // Fall through to deterministic varied fallback
+    }
+  }
+
+  // Varied fallback only if Gemini is offline
+  if (eventType === 'phase_start') {
+    return `${snap.intervalName || 'Nächste Phase'}: ${durStr} bei ${snap.targetWatts} Watt${snap.targetCadenceRpm ? ` und ${snap.targetCadenceRpm} RPM` : ''}. Locker bleiben und sauber im Rhythmus rollen!`;
+  }
+  if (eventType === 'phase_halfway') {
+    return buildIntervalHalfwayCue(snap);
+  }
+  if (eventType === 'phase_one_min') {
+    return buildIntervalOneMinLeftCue(snap);
+  }
+  if (eventType === 'interval_star') {
+    return `Goldener Stern für ${finishedIntervalName || 'dieses Intervall'} mit ${starAccuracyPct ?? 90} Prozent Präzision — blitzsauber!`;
+  }
+  return buildLiveTelemetryCoachingCue(snap);
+}
+
 /**
  * Interactive in-HUD Voice Q&A: answers the rider's spoken question live with real telemetry.
  */
