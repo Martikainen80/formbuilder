@@ -158,6 +158,54 @@ export const CoachPage: React.FC<CoachPageProps> = ({
   const [showWeekEditor, setShowWeekEditor] = useState(false);
   const [focusExpanded, setFocusExpanded] = useState(false);
   const [newMemoryText, setNewMemoryText] = useState('');
+  const [pendingProposals, setPendingProposals] = useState<
+    Record<
+      string,
+      {
+        actions: CoachActionPayload[];
+        previews: string[];
+        status: 'pending' | 'applied' | 'dismissed';
+        appliedLabels?: string[];
+      }
+    >
+  >({});
+
+  const describeProposedAction = (act: CoachActionPayload): string => {
+    const todayKey = (['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'] as const)[new Date().getDay()];
+    if (act.type === 'adjust_workout_intensity' && typeof act.deltaPct === 'number') {
+      const targetDay = act.day ?? todayKey;
+      const week0 = plannedWeeks[0];
+      const wo =
+        week0?.workouts.find((w) => w.scheduledDay === targetDay) ??
+        week0?.workouts.find((w) => !w.completed) ??
+        week0?.workouts[0];
+      const sign = act.deltaPct > 0 ? `+${Math.round(act.deltaPct)}` : `${Math.round(act.deltaPct)}`;
+      return wo
+        ? `${wo.scheduledDay ?? 'Heute'} · «${wo.title}» (${wo.durationMin} min) — Ziel-Watt um ${sign} % anpassen`
+        : `Heutiges Training — Ziel-Watt um ${sign} % anpassen`;
+    }
+    if (act.type === 'update_ftp') {
+      const nextFtp =
+        typeof act.newFtpWatts === 'number'
+          ? Math.round(act.newFtpWatts)
+          : typeof act.deltaPct === 'number'
+          ? Math.round(profile.ftp * (1 + act.deltaPct / 100))
+          : profile.ftp;
+      return `Profil-FTP anpassen: ${profile.ftp} W → ${nextFtp} W`;
+    }
+    if (act.type === 'update_week_availability' && act.changes) {
+      const parts = Object.entries(act.changes).map(([d, m]) => `${d} ${m === 0 ? 'Ruhe' : `${m}m`}`);
+      return `${(act.weekIndex ?? 0) === 0 ? 'Diese Woche' : `Woche ${(act.weekIndex ?? 0) + 1}`} anpassen (${parts.join(', ')})`;
+    }
+    if (act.type === 'update_default_availability' && act.changes) {
+      const parts = Object.entries(act.changes).map(([d, m]) => `${d} ${m === 0 ? 'Ruhe' : `${m}m`}`);
+      return `Standard-Woche anpassen (${parts.join(', ')})`;
+    }
+    if (act.type === 'update_weekly_focus' && act.focusTitle) {
+      return `Wochenfokus ändern: «${act.focusTitle}»`;
+    }
+    return 'Trainingsplan anpassen';
+  };
 
   const stopListenRef = useRef<(() => void) | null>(null);
   const conversationModeRef = useRef(false);
@@ -302,10 +350,12 @@ export const CoachPage: React.FC<CoachPageProps> = ({
       setAiStatus(reply.source === 'gemini-live' ? 'live' : 'fallback');
       setAiErrorDetail(reply.errorDetail ?? null);
 
+      const allActions = reply.actions ?? [];
+      const autoMemoryActions = allActions.filter((a) => a.type === 'add_memory');
+      const proposalActions = allActions.filter((a) => a.type !== 'add_memory');
+
       const appliedActions =
-        reply.actions && reply.actions.length > 0
-          ? onExecuteCoachActions(reply.actions)
-          : [];
+        autoMemoryActions.length > 0 ? onExecuteCoachActions(autoMemoryActions) : [];
 
       const replyStamp = new Date().toLocaleString('de-CH', {
         day: '2-digit',
@@ -314,8 +364,9 @@ export const CoachPage: React.FC<CoachPageProps> = ({
         minute: '2-digit',
       });
 
+      const msgId = `a-${Date.now()}`;
       const assistantMsg: CoachMessage = {
-        id: `a-${Date.now()}`,
+        id: msgId,
         role: 'assistant',
         timestamp: replyStamp,
         text: reply.text,
@@ -323,6 +374,17 @@ export const CoachPage: React.FC<CoachPageProps> = ({
       if (reply.readinessVerdict) assistantMsg.readinessVerdict = reply.readinessVerdict;
       if (reply.suggestedWorkout) assistantMsg.suggestedWorkout = reply.suggestedWorkout;
       if (appliedActions.length > 0) assistantMsg.appliedActions = appliedActions;
+
+      if (proposalActions.length > 0) {
+        setPendingProposals((prev) => ({
+          ...prev,
+          [msgId]: {
+            actions: proposalActions,
+            previews: proposalActions.map(describeProposedAction),
+            status: 'pending',
+          },
+        }));
+      }
 
       onAddMessage(assistantMsg);
 
@@ -668,6 +730,85 @@ export const CoachPage: React.FC<CoachPageProps> = ({
                     ))}
                   </div>
                 )}
+
+                {pendingProposals[msg.id] && (() => {
+                  const prop = pendingProposals[msg.id];
+                  if (prop.status === 'applied') {
+                    return (
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 10 }}>
+                        {(prop.appliedLabels && prop.appliedLabels.length > 0 ? prop.appliedLabels : prop.previews).map(
+                          (lbl, idx) => (
+                            <span key={idx} className="tag tag-green" style={{ fontSize: 11.5 }}>
+                              <CheckCircle2 size={12} /> {lbl}
+                            </span>
+                          )
+                        )}
+                      </div>
+                    );
+                  }
+                  if (prop.status === 'dismissed') {
+                    return (
+                      <div style={{ marginTop: 8, fontSize: 11.5, color: 'var(--text-tertiary)' }}>
+                        Vorschlag verworfen — nichts geändert.
+                      </div>
+                    );
+                  }
+                  return (
+                    <div
+                      style={{
+                        marginTop: 12,
+                        padding: 12,
+                        borderRadius: 11,
+                        background: 'rgba(251, 191, 36, 0.08)',
+                        border: '1px solid rgba(251, 191, 36, 0.35)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 8,
+                      }}
+                    >
+                      <div style={{ fontSize: 11.5, fontWeight: 700, color: '#fbbf24' }}>
+                        Vorgeschlagene Anpassung (noch nicht übernommen):
+                      </div>
+                      <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12.5, color: 'var(--text-primary)', display: 'grid', gap: 4 }}>
+                        {prop.previews.map((line, i) => (
+                          <li key={i}>{line}</li>
+                        ))}
+                      </ul>
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 2 }}>
+                        <button
+                          type="button"
+                          className="btn btn-accent btn-sm"
+                          onClick={() => {
+                            const res = onExecuteCoachActions(prop.actions);
+                            setPendingProposals((prev) => ({
+                              ...prev,
+                              [msg.id]: {
+                                ...prop,
+                                status: 'applied',
+                                appliedLabels: res.map((r) => r.label),
+                              },
+                            }));
+                          }}
+                        >
+                          <CheckCircle2 size={13} />
+                          Jetzt anpassen
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() =>
+                            setPendingProposals((prev) => ({
+                              ...prev,
+                              [msg.id]: { ...prop, status: 'dismissed' },
+                            }))
+                          }
+                        >
+                          Abbrechen
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {msg.suggestedWorkout && (
                   <div
