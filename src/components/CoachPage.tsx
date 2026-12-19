@@ -641,7 +641,10 @@ export const CoachPage: React.FC<CoachPageProps> = ({
                       type="button"
                       className="btn btn-ghost btn-sm"
                       style={{ padding: '2px 6px' }}
-                      onClick={() => speakCoachText(msg.text)}
+                      onClick={() => {
+                        unlockCoachAudio();
+                        speakCoachText(msg.text);
+                      }}
                       title="Antwort vorlesen"
                       aria-label="Antwort vorlesen"
                     >

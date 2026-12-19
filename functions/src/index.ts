@@ -473,40 +473,53 @@ export const coachSpeak = onRequest({ region: REGION, cors: true }, async (req, 
     const text = rawText.slice(0, 600);
     const accessToken = await getGcpMetadataAccessToken();
 
-    const ttsRes = await fetch('https://texttospeech.googleapis.com/v1/text:synthesize', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'x-goog-user-project': 'formbuilder-caa85',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        input: { text },
-        voice: {
-          languageCode: 'de-DE',
-          name: 'de-DE-Neural2-B',
-        },
-        audioConfig: {
-          audioEncoding: 'MP3',
-          speakingRate: 1.03,
-          pitch: -0.4,
-        },
-      }),
-    });
+    const voiceCandidates: Array<{ name: string; supportsPitch: boolean }> = [
+      { name: 'de-DE-Chirp3-HD-Orus', supportsPitch: false },
+      { name: 'de-DE-Studio-B', supportsPitch: false },
+      { name: 'de-DE-Neural2-B', supportsPitch: true },
+    ];
 
-    if (!ttsRes.ok) {
-      const errTxt = await ttsRes.text().catch(() => '');
-      res.status(ttsRes.status).json({ error: `TTS Fehler (${ttsRes.status}): ${errTxt.slice(0, 180)}` });
-      return;
+    let lastStatus = 500;
+    let lastErr = '';
+    for (const candidate of voiceCandidates) {
+      const audioConfig: Record<string, unknown> = {
+        audioEncoding: 'MP3',
+        speakingRate: 1.02,
+      };
+      if (candidate.supportsPitch) {
+        audioConfig.pitch = -0.4;
+      }
+
+      const ttsRes = await fetch('https://texttospeech.googleapis.com/v1/text:synthesize', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'x-goog-user-project': 'formbuilder-caa85',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          input: { text },
+          voice: {
+            languageCode: 'de-DE',
+            name: candidate.name,
+          },
+          audioConfig,
+        }),
+      });
+
+      if (ttsRes.ok) {
+        const ttsJson = (await ttsRes.json()) as { audioContent?: string };
+        if (ttsJson.audioContent) {
+          res.status(200).json({ audioContent: ttsJson.audioContent, voice: candidate.name });
+          return;
+        }
+      } else {
+        lastStatus = ttsRes.status;
+        lastErr = await ttsRes.text().catch(() => '');
+      }
     }
 
-    const ttsJson = (await ttsRes.json()) as { audioContent?: string };
-    if (!ttsJson.audioContent) {
-      res.status(500).json({ error: 'Keine Audiodaten von TTS erhalten.' });
-      return;
-    }
-
-    res.status(200).json({ audioContent: ttsJson.audioContent });
+    res.status(lastStatus).json({ error: `TTS Fehler (${lastStatus}): ${lastErr.slice(0, 180)}` });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || 'Coach TTS Fehler' });
   }

@@ -302,7 +302,13 @@ export interface WeeklyFocusGoal {
 }
 
 export interface CoachActionSummary {
-  type: 'update_week_availability' | 'update_default_availability' | 'add_memory' | 'update_weekly_focus';
+  type:
+    | 'update_week_availability'
+    | 'update_default_availability'
+    | 'add_memory'
+    | 'update_weekly_focus'
+    | 'adjust_workout_intensity'
+    | 'update_ftp';
   label: string;
 }
 

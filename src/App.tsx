@@ -191,6 +191,9 @@ export default function App() {
   const [workoutVariantOverrides, setWorkoutVariantOverrides] = useState<Record<string, number>>(() =>
     loadSaved<Record<string, number>>('fb_workout_variants', {})
   );
+  const [workoutIntensityOverrides, setWorkoutIntensityOverrides] = useState<Record<string, number>>(() =>
+    loadSaved<Record<string, number>>('fb_workout_intensity', {})
+  );
   const [rebalanceCurrentWeekEasy, setRebalanceCurrentWeekEasy] = useState(false);
   const [rebalanceSuggestion, setRebalanceSuggestion] = useState<RebalanceSuggestion | null>(null);
   const [ftpUpdateNotice, setFtpUpdateNotice] = useState<string | null>(null);
@@ -348,6 +351,7 @@ export default function App() {
           if (remote.weekOverrides) setWeekOverrides(remote.weekOverrides);
           if (Array.isArray(remote.pauseWeeks)) setPauseWeeks(remote.pauseWeeks);
           if (remote.workoutVariantOverrides) setWorkoutVariantOverrides(remote.workoutVariantOverrides);
+          if (remote.workoutIntensityOverrides) setWorkoutIntensityOverrides(remote.workoutIntensityOverrides);
           if (remote.completedWorkouts) setCompletedWorkouts(remote.completedWorkouts);
           if (Array.isArray(remote.customRoutes)) setCustomRoutes(remote.customRoutes);
           if (Array.isArray(remote.routeAttempts)) setRouteAttempts(remote.routeAttempts);
@@ -468,6 +472,7 @@ export default function App() {
           weekOverrides,
           pauseWeeks,
           workoutVariantOverrides,
+          workoutIntensityOverrides,
           completedWorkouts,
           customRoutes,
           routeAttempts,
@@ -497,6 +502,7 @@ export default function App() {
     weekOverrides,
     pauseWeeks,
     workoutVariantOverrides,
+    workoutIntensityOverrides,
     completedWorkouts,
     customRoutes,
     routeAttempts,
@@ -520,6 +526,7 @@ export default function App() {
       localStorage.setItem('fb_week_overrides', JSON.stringify(weekOverrides));
       localStorage.setItem('fb_pause_weeks', JSON.stringify(pauseWeeks));
       localStorage.setItem('fb_workout_variants', JSON.stringify(workoutVariantOverrides));
+      localStorage.setItem('fb_workout_intensity', JSON.stringify(workoutIntensityOverrides));
       localStorage.setItem('fb_completed_workouts', JSON.stringify(completedWorkouts));
       localStorage.setItem('fb_activities', JSON.stringify(activities));
       localStorage.setItem('fb_coach_memory', JSON.stringify(coachMemory));
@@ -538,6 +545,7 @@ export default function App() {
     weekOverrides,
     pauseWeeks,
     workoutVariantOverrides,
+    workoutIntensityOverrides,
     completedWorkouts,
     activities,
     coachMemory,
@@ -643,10 +651,38 @@ export default function App() {
     ]
   );
 
-  const plannedWeeks = useMemo(
-    () => enrichPlannedWeeksWithCompletion(rawPlannedWeeks, mergedActivities, completedWorkouts),
-    [rawPlannedWeeks, mergedActivities, completedWorkouts]
-  );
+  const plannedWeeks = useMemo(() => {
+    const withCompletion = enrichPlannedWeeksWithCompletion(
+      rawPlannedWeeks,
+      mergedActivities,
+      completedWorkouts
+    );
+    if (Object.keys(workoutIntensityOverrides).length === 0) return withCompletion;
+    return withCompletion.map((week) => {
+      const scaledWorkouts = week.workouts.map((wo) => {
+        const scalePct = workoutIntensityOverrides[wo.id];
+        if (!scalePct || scalePct === 100) return wo;
+        const factor = scalePct / 100;
+        const delta = scalePct - 100;
+        const sign = delta > 0 ? `+${delta}` : `${delta}`;
+        return {
+          ...wo,
+          subtitle: `${wo.subtitle} · Coach angepasst (${sign} %)`,
+          tss: Math.max(10, Math.round(wo.tss * factor * factor)),
+          intensityFactor: Number((wo.intensityFactor * factor).toFixed(2)),
+          intervals: wo.intervals.map((iv) => ({
+            ...iv,
+            targetFtpPct: Number(Math.max(0.4, Math.min(1.5, iv.targetFtpPct * factor)).toFixed(3)),
+          })),
+        };
+      });
+      return {
+        ...week,
+        workouts: scaledWorkouts,
+        totalTss: scaledWorkouts.reduce((s, w) => s + w.tss, 0),
+      };
+    });
+  }, [rawPlannedWeeks, mergedActivities, completedWorkouts, workoutIntensityOverrides]);
 
   const gamificationSummary = useMemo(
     () =>
@@ -778,6 +814,47 @@ export default function App() {
           type: 'update_weekly_focus',
           label: `Wochenfokus aktualisiert: ${act.focusTitle}`,
         });
+      } else if (act.type === 'adjust_workout_intensity' && typeof act.deltaPct === 'number' && !Number.isNaN(act.deltaPct)) {
+        const clampedDelta = Math.max(-30, Math.min(15, Math.round(act.deltaPct)));
+        const targetDay = act.day && validDays.includes(act.day) ? act.day : todayKey;
+        const week0 = plannedWeeks[0];
+        const targetWo =
+          week0?.workouts.find((w) => w.scheduledDay === targetDay) ??
+          week0?.workouts.find((w) => !w.completed) ??
+          week0?.workouts[0];
+        if (targetWo) {
+          const prevScale = workoutIntensityOverrides[targetWo.id] ?? 100;
+          const nextScale = Math.max(70, Math.min(115, Math.round(prevScale * (1 + clampedDelta / 100))));
+          setWorkoutIntensityOverrides((prev) => ({
+            ...prev,
+            [targetWo.id]: nextScale,
+          }));
+          setSelectedWorkoutId(targetWo.id);
+          const sign = clampedDelta > 0 ? `+${clampedDelta}` : `${clampedDelta}`;
+          applied.push({
+            type: 'adjust_workout_intensity',
+            label: `${targetWo.scheduledDay ?? 'Heute'}: «${targetWo.title}» angepasst (${sign} % Ziel-Watt → ${nextScale} %)`,
+          });
+        }
+      } else if (act.type === 'update_ftp') {
+        const nextFtp =
+          typeof act.newFtpWatts === 'number' && !Number.isNaN(act.newFtpWatts)
+            ? Math.max(100, Math.min(500, Math.round(act.newFtpWatts)))
+            : typeof act.deltaPct === 'number' && !Number.isNaN(act.deltaPct)
+            ? Math.max(100, Math.min(500, Math.round(profile.ftp * (1 + act.deltaPct / 100))))
+            : null;
+        if (nextFtp && nextFtp !== profile.ftp) {
+          const oldFtp = profile.ftp;
+          setProfile((prev) => ({
+            ...prev,
+            ftp: nextFtp,
+            powerBests: { ...prev.powerBests, ftp: nextFtp },
+          }));
+          applied.push({
+            type: 'update_ftp',
+            label: `Profil-FTP angepasst: ${oldFtp} W → ${nextFtp} W`,
+          });
+        }
       }
     });
 

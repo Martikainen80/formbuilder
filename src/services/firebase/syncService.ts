@@ -37,6 +37,7 @@ export interface CloudUserState {
   weekOverrides: Record<number, WeeklyAvailability>;
   pauseWeeks?: number[];
   workoutVariantOverrides?: Record<string, number>;
+  workoutIntensityOverrides?: Record<string, number>;
   completedWorkouts?: Record<string, CompletedWorkoutRecord>;
   customRoutes?: VirtualRoute[];
   routeAttempts?: RouteAttempt[];

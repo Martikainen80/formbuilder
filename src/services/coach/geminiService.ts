@@ -19,7 +19,13 @@ import type {
 } from '../../types/cycling';
 
 export interface CoachActionPayload {
-  type: 'update_week_availability' | 'update_default_availability' | 'add_memory' | 'update_weekly_focus';
+  type:
+    | 'update_week_availability'
+    | 'update_default_availability'
+    | 'add_memory'
+    | 'update_weekly_focus'
+    | 'adjust_workout_intensity'
+    | 'update_ftp';
   weekIndex?: number; // 0 = current week, 1 = next week
   changes?: Partial<Record<WeekdayKey, number>>;
   noteText?: string;
@@ -27,6 +33,10 @@ export interface CoachActionPayload {
   focusTitle?: string;
   focusObjective?: string;
   targetTss?: number;
+  day?: WeekdayKey; // e.g. 'Sa' (omitted = today)
+  deltaPct?: number; // e.g. -7 for -7% intensity or FTP
+  newFtpWatts?: number; // exact FTP target in watts
+  reason?: string;
 }
 
 export interface CoachContext {
@@ -350,10 +360,16 @@ dann hänge ganz am Ende deiner Antwort einen \`\`\`coach_actions\`\`\` JSON-Arr
 \`\`\`coach_actions
 [
   { "type": "update_week_availability", "weekIndex": 0, "changes": { "Mi": 0, "Do": 75, "So": 150 } },
+  { "type": "adjust_workout_intensity", "deltaPct": -7, "reason": "Heute 7 % reduzierte Ziel-Watt" },
+  { "type": "update_ftp", "deltaPct": -7 },
   { "type": "add_memory", "noteCategory": "schedule", "noteText": "Mittwochs diese Woche geschäftlich unterwegs; bevorzugt lange Ausfahrten am Sonntag." }
 ]
 \`\`\`
-Gültige Wochentage in "changes": "Mo", "Di", "Mi", "Do", "Fr", "Sa", "So" (Wert = Minuten als Zahl, 0 = Ruhetag).
+WICHTIGE AKTION-REGELN:
+- Wenn der Athlet das heutige (oder ein geplantes) Training leichter/härter machen will (z. B. "Watt/FTP-Werte im heutigen Training um 7 % senken"), MUSST du \`{ "type": "adjust_workout_intensity", "deltaPct": -7, "reason": "..." }\` (optional mit \`"day": "Sa"\`) im \`coach_actions\`-Block ausgeben!
+- Wenn der Athlet explizit seine Profil-FTP dauerhaft ändern will (z. B. "Senke meine FTP auf 240 W" oder "Senke meine FTP um 7 %"), MUSST du \`{ "type": "update_ftp", "newFtpWatts": 240 }\` oder \`{ "type": "update_ftp", "deltaPct": -7 }\` im \`coach_actions\`-Block ausgeben!
+- Behaupte NIEMALS im Text, du hättest ein Training oder die FTP angepasst, ohne den passenden \`coach_actions\`-Block anzuhängen!
+Gültige Wochentage in "changes" / "day": "Mo", "Di", "Mi", "Do", "Fr", "Sa", "So" (Wert in "changes" = Minuten als Zahl, 0 = Ruhetag).
 Gültige "noteCategory": "preference" | "health" | "goal" | "feedback" | "schedule".
 
 OPTIONALER WORKOUT-ANHANG:
