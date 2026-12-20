@@ -168,7 +168,7 @@ export interface LiveCoachCueRequest {
 
 const TELEMETRY_ANGLES = [
   'Puls-Stabilität & aerobe Effizienz kommentieren (steigt der Puls oder bleibt er ruhig?)',
-  'Lockerheit, Schultern, Griff & Trittfrequenz-Rhythmus mit leichtem Augenzwinkern prüfen',
+  'Lockerheit, Schultern, Griff & Trittfrequenz-Rhythmus mit leichtem Augenzwinkern prüfen (nur korrigieren wenn mehr als ±5 RPM vom Ziel weg!)',
   'Trink-Erinnerung (Bidon) verpackt mit den aktuellen Fortschritts- oder Streckendaten',
   'Einen kurzen Ausblick auf den restlichen Block oder die nächste Phase geben',
   'Einen motivierenden Schweizer Radsport-Spruch zur aktuellen Steigung/Distanz & Leistung machen',
@@ -185,12 +185,22 @@ export async function generateLiveRideCoachCue(req: LiveCoachCueRequest): Promis
   const durStr = snap.intervalDurationSec ? formatMinSec(snap.intervalDurationSec) : '';
   const remIvStr = snap.intervalRemainingSec != null ? formatMinSec(snap.intervalRemainingSec) : '';
   const remWoStr = snap.remainingWorkoutSec > 0 ? formatMinSec(snap.remainingWorkoutSec) : 'Freies Fahren';
+  const cadenceInRange =
+    !snap.targetCadenceRpm ||
+    snap.cadenceRpm <= 0 ||
+    Math.abs(snap.cadenceRpm - snap.targetCadenceRpm) <= 5;
+  const cadenceStatus =
+    snap.targetCadenceRpm > 0 && snap.cadenceRpm > 0
+      ? cadenceInRange
+        ? `PERFEKT im ±5-RPM-Korridor (${snap.cadenceRpm} vs. Ziel ${snap.targetCadenceRpm} ±5 RPM — NICHT korrigieren!)`
+        : `ausserhalb ±5 RPM (${snap.cadenceRpm} vs. Ziel ${snap.targetCadenceRpm} ±5 RPM)`
+      : 'frei';
 
   let eventInstruction = '';
   if (eventType === 'phase_start') {
-    eventInstruction = `EREIGNIS: Neue Trainingsphase startet JETZT: "${snap.intervalName}" (Phase ${(snap.intervalIndex ?? 0) + 1}/${snap.totalIntervals ?? 1}, Zone ${snap.intervalZone ?? 2}, Dauer ${durStr}, Ziel ${snap.targetWatts} W${snap.targetCadenceRpm ? `, Ziel-Kadenz ${snap.targetCadenceRpm} RPM` : ''}). Erkläre knackig & locker die Fakten (Dauer, Watt, RPM) und was diese Phase im Körper bewirkt — mit leichtem Charme.`;
+    eventInstruction = `EREIGNIS: Neue Trainingsphase startet JETZT: "${snap.intervalName}" (Phase ${(snap.intervalIndex ?? 0) + 1}/${snap.totalIntervals ?? 1}, Zone ${snap.intervalZone ?? 2}, Dauer ${durStr}, Ziel ${snap.targetWatts} W${snap.targetCadenceRpm ? `, Ziel-Kadenz ${snap.targetCadenceRpm} ±5 RPM` : ''}). Erkläre knackig & locker die Fakten (Dauer, Watt, RPM) und was diese Phase im Körper bewirkt — mit leichtem Charme.`;
   } else if (eventType === 'phase_halfway') {
-    eventInstruction = `EREIGNIS: Halbzeit im harten Block "${snap.intervalName}" (noch ${remIvStr}). Bewerte kurz Leistung (${snap.powerWatts} W vs. Ziel ${snap.targetWatts} W), Puls (${snap.heartRateBpm || '–'} bpm${hrTrendNote ? `, ${hrTrendNote}` : ''}) und Kadenz (${snap.cadenceRpm} RPM).`;
+    eventInstruction = `EREIGNIS: Halbzeit im harten Block "${snap.intervalName}" (noch ${remIvStr}). Bewerte kurz Leistung (${snap.powerWatts} W vs. Ziel ${snap.targetWatts} W), Puls (${snap.heartRateBpm || '–'} bpm${hrTrendNote ? `, ${hrTrendNote}` : ''}) und Kadenz (${cadenceStatus}).`;
   } else if (eventType === 'phase_one_min') {
     eventInstruction = `EREIGNIS: Letzte 60 Sekunden in "${snap.intervalName}"! Push den Athleten charmant ins Ziel${nextIntervalName ? ` (danach folgt ${nextIntervalName}${nextIntervalWatts ? ` bei ${nextIntervalWatts} W` : ''})` : ''}.`;
   } else if (eventType === 'interval_star') {
@@ -213,14 +223,15 @@ STIL:
 - Natürliches Schweizer Hochdeutsch (immer "ss" statt "ß", du-Form).
 - MAXIMAL 1 bis 2 kurze, knackige Sätze (perfekt zum Anhören beim Treten, unter 28 Wörtern!).
 - Locker, witzig mit trockenem Radsport-Humor, aber 100 % sachlich bei den Fakten — kein Kitsch, keine Roboter-Floskeln, kein Markdown, keine Emojis.
+- KADENZ-REGEL (wie bei Zwift): Eine Abweichung von ±5 RPM um die Ziel-Kadenz ist PERFEKT — gib NIEMALS eine Kadenz-Korrektur, wenn die Kadenz innerhalb von ±5 RPM liegt!
 
 ${eventInstruction}
 
 ECHTE LIVE-TELEMETRIE:
-- Training: ${snap.isFreeRide ? 'Freies Fahren (SIM)' : `${snap.workoutTitle} (${snap.controlMode.toUpperCase()})`}
+- Training: ${snap.isFreeRide ? 'Freies Fahren (SIM)' : `${snap.workoutTitle} (ERG auf echter Strecke)`}
 - Strecke: ${snap.routeName} (Steigung ${snap.currentGradePct.toFixed(1)} %, Distanz ${snap.distanceKm.toFixed(1)} km, ${snap.elevationGainM} hm)
 - Leistung: ${snap.powerWatts} W (${wkg} W/kg) | Ziel: ${snap.targetWatts > 0 ? `${snap.targetWatts} W` : 'frei'} | FTP: ${snap.ftp} W
-- Kadenz: ${snap.cadenceRpm} RPM | Ziel-Kadenz: ${snap.targetCadenceRpm > 0 ? `${snap.targetCadenceRpm} RPM` : 'frei'}
+- Kadenz: ${snap.cadenceRpm} RPM | Status: ${cadenceStatus}
 - Puls: ${snap.heartRateBpm > 0 ? `${snap.heartRateBpm} bpm` : 'nicht verbunden'} (Max ${snap.maxHr} bpm)${hrTrendNote ? ` · Trend: ${hrTrendNote}` : ''}
 - Restzeit Workout: ${remWoStr}
 

@@ -416,10 +416,8 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         let grade = prev.currentGradePct;
 
         const endlessNow = getEndlessRoutePosition(selectedRoute.points, prev.distanceKm);
-        let currentAltitudeM = endlessNow.point.eleM;
-        if (mode === 'sim') {
-          grade = endlessNow.point.gradePct;
-        }
+        const currentAltitudeM = endlessNow.point.eleM;
+        grade = endlessNow.point.gradePct;
 
         if (isSimulator) {
           const gearFactor = 0.8 + (virtualGear / VIRTUAL_GEARS.length) * 0.45;
@@ -442,17 +440,17 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
           hr = Math.round(prev.heartRateBpm * 0.92 + targetHr * 0.08);
         }
 
-        // Realistic road-cycling physics (Martin et al. / Zwift-equivalent model)
+        // Realistic road-cycling physics (Martin et al. / Zwift-equivalent model) — ALWAYS follows real route gradient!
         const speedKmh = calculateRealisticSpeedKmh({
           powerWatts: power,
-          gradePct: mode === 'sim' ? grade : 0,
+          gradePct: grade,
           riderWeightKg: profile.weightKg,
           riderHeightCm: profile.heightCm,
-          altitudeM: mode === 'sim' ? currentAltitudeM : 500,
+          altitudeM: currentAltitudeM,
         });
         const deltaKm = speedKmh / 3600;
         const nextDistKm = Number((prev.distanceKm + deltaKm).toFixed(3));
-        const deltaEleM = mode === 'sim' && grade > 0 ? deltaKm * 1000 * (grade / 100) : 0;
+        const deltaEleM = grade > 0 ? deltaKm * 1000 * (grade / 100) : 0;
 
         // Record trackpoint for Strava TCX export
         const rp = getEndlessRoutePosition(selectedRoute.points, nextDistKm).point;
@@ -1836,27 +1834,29 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
             </>
           )}
 
-          <div className="cockpit-mode-tabs" role="tablist">
-            <button
-              id="tab-mode-erg"
-              role="tab"
-              aria-selected={mode === 'erg'}
-              className={`cockpit-mode-tab ${mode === 'erg' ? 'active' : ''}`}
-              onClick={() => setMode('erg')}
-            >
-              <Zap size={14} />
-              ERG Workout
-            </button>
-            <button
-              id="tab-mode-sim"
-              role="tab"
-              aria-selected={mode === 'sim'}
-              className={`cockpit-mode-tab ${mode === 'sim' ? 'active' : ''}`}
-              onClick={() => setMode('sim')}
-            >
-              <Mountain size={14} />
-              SIM Strecke
-            </button>
+          <div
+            className="tag mono"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '6px 12px',
+              borderRadius: 999,
+              fontSize: 12,
+              background: isFreeRide ? 'rgba(34, 197, 94, 0.14)' : 'rgba(56, 189, 248, 0.14)',
+              border: isFreeRide
+                ? '1px solid rgba(34, 197, 94, 0.35)'
+                : '1px solid rgba(56, 189, 248, 0.35)',
+              color: isFreeRide ? '#86efac' : '#7dd3fc',
+            }}
+            title={
+              isFreeRide
+                ? 'Freies Fahren: Rolle simuliert automatisch die echte Steigung der Strecke.'
+                : 'Strukturiertes Training: Rolle hält deine Ziel-Watt, Geschwindigkeit & Höhenmeter folgen der echten Strecke.'
+            }
+          >
+            {isFreeRide ? <Mountain size={14} /> : <Zap size={14} />}
+            {isFreeRide ? 'Freie Fahrt · Echte Steigung' : 'Training · Ziel-Watt auf echter Strecke'}
           </div>
         </div>
       </header>
@@ -2305,6 +2305,8 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
             heartRateBpm: telemetry.heartRateBpm,
             cadenceRpm: telemetry.cadenceRpm,
             speedKmh: telemetry.speedKmh,
+            distanceKm: telemetry.distanceKm,
+            elevationGainM: Math.round(telemetry.elevationGainM),
             elapsedSec: telemetry.elapsedSec,
             isRunning,
             waitingForPedal,

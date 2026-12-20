@@ -759,9 +759,20 @@ export default function App() {
         const wIdx = typeof act.weekIndex === 'number' && act.weekIndex >= 0 ? act.weekIndex : 0;
         const sanitized: Partial<WeeklyAvailability> = {};
         const dayParts: string[] = [];
+        const dayOrder: Record<WeekdayKey, number> = { Mo: 0, Di: 1, Mi: 2, Do: 3, Fr: 4, Sa: 5, So: 6 };
+        const todayOrder = (new Date().getDay() + 6) % 7;
+        const completedDaysWeek0 = new Set(
+          (plannedWeeks[0]?.workouts ?? [])
+            .filter((w) => w.completed && w.scheduledDay)
+            .map((w) => w.scheduledDay as WeekdayKey)
+        );
         validDays.forEach((d) => {
           const val = act.changes?.[d];
           if (typeof val === 'number' && !Number.isNaN(val)) {
+            // Never overwrite past days or already-completed trainings in current week (Week 0)!
+            if (wIdx === 0 && (dayOrder[d] < todayOrder || completedDaysWeek0.has(d))) {
+              return;
+            }
             const clamped = Math.max(0, Math.min(360, Math.round(val)));
             sanitized[d] = clamped;
             dayParts.push(`${d} ${clamped === 0 ? 'Ruhe' : `${clamped}m`}`);

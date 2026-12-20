@@ -97,6 +97,8 @@ export interface LiveHudTelemetry {
   heartRateBpm: number;
   cadenceRpm: number;
   speedKmh: number;
+  distanceKm?: number;
+  elevationGainM?: number;
   elapsedSec: number;
   isRunning: boolean;
   waitingForPedal?: boolean;
@@ -994,27 +996,43 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                       border: '1px solid rgba(255,255,255,0.12)',
                     }}
                   >
-                    <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>KADENZ · TEMPO</div>
+                    <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>KADENZ</div>
                     <div style={{ fontSize: 22, fontWeight: 800, lineHeight: 1.15 }}>
                       {hudTelemetry.cadenceRpm} <span style={{ fontSize: 12 }}>rpm</span>
-                      {showStructuredHud && hudWorkout && hudWorkout.targetCadenceRpm > 0 ? (
+                      {showStructuredHud && hudWorkout && hudWorkout.targetCadenceRpm > 0 && (
                         <span
                           style={{
-                            fontSize: 12,
+                            fontSize: 11.5,
                             marginLeft: 7,
                             color:
-                              Math.abs(hudTelemetry.cadenceRpm - hudWorkout.targetCadenceRpm) <= 6
+                              Math.abs(hudTelemetry.cadenceRpm - hudWorkout.targetCadenceRpm) <= 5
                                 ? '#4ade80'
                                 : '#fbbf24',
                           }}
                         >
-                          Ziel {hudWorkout.targetCadenceRpm}
-                        </span>
-                      ) : (
-                        <span style={{ fontSize: 12, color: 'var(--text-secondary)', marginLeft: 7 }}>
-                          {hudTelemetry.speedKmh.toFixed(1)} km/h
+                          Ziel {hudWorkout.targetCadenceRpm} ±5
                         </span>
                       )}
+                    </div>
+                  </div>
+
+                  <div
+                    className="mono"
+                    style={{
+                      padding: '8px 13px',
+                      borderRadius: 12,
+                      background: 'rgba(11, 13, 16, 0.82)',
+                      backdropFilter: 'blur(10px)',
+                      border: '1px solid rgba(255,255,255,0.12)',
+                    }}
+                  >
+                    <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>TEMPO · STRECKE</div>
+                    <div style={{ fontSize: 22, fontWeight: 800, lineHeight: 1.15, color: '#e2e8f0' }}>
+                      {hudTelemetry.speedKmh.toFixed(1)} <span style={{ fontSize: 12 }}>km/h</span>
+                      <span style={{ fontSize: 12, color: '#38bdf8', marginLeft: 8, fontWeight: 700 }}>
+                        {(hudTelemetry.distanceKm ?? currentDistanceKm).toFixed(1)} km
+                        {(hudTelemetry.elevationGainM ?? 0) > 0 ? ` · ${Math.round(hudTelemetry.elevationGainM!)} hm` : ''}
+                      </span>
                     </div>
                   </div>
 

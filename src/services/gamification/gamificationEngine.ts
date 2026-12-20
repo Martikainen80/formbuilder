@@ -164,10 +164,11 @@ export function enrichPlannedWeeksWithCompletion(
   const currentWeekActivities = activities.filter(
     (a) => getIsoWeekKeyForDate(getActivityIsoDate(a)) === currentIsoWeek && a.durationMin >= 10
   );
+  const dayOrder: Record<string, number> = { Mo: 0, Di: 1, Mi: 2, Do: 3, Fr: 4, Sa: 5, So: 6 };
 
-  return weeks.map((week, wIdx) => ({
-    ...week,
-    workouts: week.workouts.map((wo) => {
+  return weeks.map((week, wIdx) => {
+    const matchedActivityIds = new Set<string>();
+    const enrichedWorkouts = week.workouts.map((wo) => {
       const explicit = completedWorkouts[wo.id];
       if (explicit !== undefined) {
         return {
@@ -191,11 +192,12 @@ export function enrichPlannedWeeksWithCompletion(
           });
 
         if (dayMatch) {
+          matchedActivityIds.add(dayMatch.id);
           return {
             ...wo,
             completed: true,
             completedAt: getActivityIsoDate(dayMatch),
-            completedSource: dayMatch.source === 'whoop' ? 'whoop' : 'formbuilder',
+            completedSource: dayMatch.source === 'whoop' ? ('whoop' as const) : ('formbuilder' as const),
             completedStars: dayMatch.intervalStars,
             completedMaxStars: dayMatch.intervalMaxStars,
           };
@@ -203,8 +205,57 @@ export function enrichPlannedWeeksWithCompletion(
       }
 
       return wo;
-    }),
-  }));
+    });
+
+    // IRONCLAD PROTECTION FOR WEEK 0: Never lose an already-completed training when the Coach or user replans the week!
+    if (wIdx === 0 && currentWeekActivities.length > 0) {
+      const coveredDays = new Set(
+        enrichedWorkouts.filter((w) => w.completed && w.scheduledDay).map((w) => w.scheduledDay!)
+      );
+
+      currentWeekActivities.forEach((act) => {
+        if (matchedActivityIds.has(act.id)) return;
+        const actDay = getGermanWeekdayShort(getActivityIsoDate(act));
+        if (coveredDays.has(actDay)) return;
+
+        coveredDays.add(actDay);
+        const durSec = Math.max(600, act.durationMin * 60);
+        const avgZone: 1 | 2 | 3 | 4 =
+          act.tss >= 75 ? 4 : act.tss >= 50 ? 3 : act.durationMin >= 40 ? 2 : 1;
+        enrichedWorkouts.push({
+          id: `completed-${act.id}`,
+          title: act.title,
+          subtitle: `Absolvierte Einheit (${act.date}${act.avgPower > 0 ? ` · Ø ${act.avgPower} W` : ''}${act.avgHr > 0 ? ` · Ø ${act.avgHr} bpm` : ''})`,
+          category: avgZone >= 4 ? 'Threshold' : avgZone === 3 ? 'Sweet Spot' : 'Endurance',
+          durationMin: act.durationMin,
+          tss: act.tss,
+          intensityFactor: avgZone >= 4 ? 0.88 : avgZone === 3 ? 0.8 : 0.7,
+          scheduledDay: actDay,
+          completed: true,
+          completedAt: getActivityIsoDate(act),
+          completedSource: act.source === 'whoop' ? 'whoop' : 'formbuilder',
+          completedStars: act.intervalStars,
+          completedMaxStars: act.intervalMaxStars,
+          intervals: [
+            { id: `c-${act.id}-1`, name: 'Warm-up', durationSec: Math.round(durSec * 0.15), targetFtpPct: 0.58, zone: 1 },
+            { id: `c-${act.id}-2`, name: act.title, durationSec: Math.round(durSec * 0.75), targetFtpPct: avgZone >= 4 ? 0.9 : avgZone === 3 ? 0.82 : 0.68, zone: avgZone },
+            { id: `c-${act.id}-3`, name: 'Cool-down', durationSec: Math.round(durSec * 0.1), targetFtpPct: 0.52, zone: 1 },
+          ],
+        });
+      });
+
+      enrichedWorkouts.sort(
+        (a, b) => (dayOrder[a.scheduledDay ?? 'So'] ?? 7) - (dayOrder[b.scheduledDay ?? 'So'] ?? 7)
+      );
+    }
+
+    return {
+      ...week,
+      workouts: enrichedWorkouts,
+      totalMin: enrichedWorkouts.reduce((s, w) => s + w.durationMin, 0),
+      totalTss: enrichedWorkouts.reduce((s, w) => s + w.tss, 0),
+    };
+  });
 }
 
 /**
