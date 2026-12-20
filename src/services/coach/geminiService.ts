@@ -310,6 +310,16 @@ function buildHumanCoachSystemPrompt(ctx: CoachContext): string {
     ? `${ctx.weeklyFocus.weekKey} — "${ctx.weeklyFocus.title}" (Phase: ${ctx.weeklyFocus.phase}, Ziel: ${ctx.weeklyFocus.targetTss} TSS)\n  Leitlinie: ${ctx.weeklyFocus.objective}\n  Key-Sessions: ${ctx.weeklyFocus.keySessions.join(' · ')}`
     : 'Noch kein Wochenfokus gesetzt.';
 
+  const now = new Date();
+  const weekdayLong = now.toLocaleDateString('de-CH', { weekday: 'long' });
+  const weekdayShort = (['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'] as const)[now.getDay()];
+  const todayDateDe = now.toLocaleDateString('de-CH', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
+  const nowTimeDe = now.toLocaleTimeString('de-CH', { hour: '2-digit', minute: '2-digit' });
+
   return `Du bist der persönliche WorldTour-Radsport-Coach des Athleten in der App "FormBuilder".
 
 DEINE PERSÖNLICHKEIT & HALTUNG:
@@ -328,6 +338,7 @@ DEIN LANGZEIT-GEDÄCHTNIS (WAS DU DIR ÜBER DEN ATHLETEN GEMERKT HAST):
 ${memoryStr}${ctx.gamificationHint ? `\n\n${ctx.gamificationHint}` : ''}
 
 AKTUELLE ECHTZEIT-DATEN DEINES ATHLETEN:
+- HEUTIGES DATUM & UHRZEIT: ${weekdayLong} (${weekdayShort}), ${todayDateDe}, ${nowTimeDe} Uhr (Schweizer Zeit). Nutze immer exakt dieses heutige Datum und diesen Wochentag!
 - Profil: FTP ${ctx.profile.ftp} W, Gewicht ${ctx.profile.weightKg} kg (${fitEval.ftpWkg} W/kg), Grösse ${ctx.profile.heightCm} cm, Max-HF ${ctx.profile.maxHr} bpm, Ruhepuls-Baseline ${ctx.profile.restingHrBaseline} bpm.
 - Leistungsstufe (Coggan): ${fitEval.currentTier.name} (Stufe ${fitEval.currentTier.level}/7), Fahrertyp: ${fitEval.riderType}. Nächste Stufe: ${
     fitEval.nextTier ? `${fitEval.nextTier.name} (+${fitEval.wattsNeededForNext} W FTP oder -${fitEval.kgLossNeededForNext} kg)` : 'Top-Stufe'

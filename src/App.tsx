@@ -200,9 +200,29 @@ export default function App() {
 
   const [customWorkouts, setCustomWorkouts] = useState<StructuredWorkout[]>([]);
   const [selectedWorkoutId, setSelectedWorkoutId] = useState<string | null>(null);
-  const [todayKey] = useState<WeekdayKey>(
-    () => (['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'] as const)[new Date().getDay()]
-  );
+  const [todayIso, setTodayIso] = useState<string>(() => getLocalIsoDate());
+  useEffect(() => {
+    const syncDate = () => {
+      const next = getLocalIsoDate();
+      setTodayIso((prev) => (prev === next ? prev : next));
+    };
+    const timer = window.setInterval(syncDate, 60_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') syncDate();
+    };
+    window.addEventListener('focus', syncDate);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', syncDate);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, []);
+  const todayKey: WeekdayKey = useMemo(() => {
+    const [y, m, d] = todayIso.split('-').map(Number);
+    const dt = y && m && d ? new Date(y, m - 1, d) : new Date();
+    return (['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'] as const)[dt.getDay()];
+  }, [todayIso]);
   const [activities, setActivities] = useState<RideActivity[]>(() =>
     dedupeFormBuilderActivities(stripDemoActivities(loadSaved('fb_activities', INITIAL_ACTIVITIES)))
   );
@@ -623,9 +643,11 @@ export default function App() {
       },
     [whoopHistory, profile.restingHrBaseline]
   );
+  const todayDate = useMemo(() => new Date(`${todayIso}T12:00:00`), [todayIso]);
+
   const { series: pmcSeries, summary: formSummary, timeline } = useMemo(
-    () => calculatePmcAndForm(seasonPlan, seasonEvents, mergedActivities, latestWhoop),
-    [seasonPlan, seasonEvents, mergedActivities, latestWhoop]
+    () => calculatePmcAndForm(seasonPlan, seasonEvents, mergedActivities, latestWhoop, todayDate),
+    [seasonPlan, seasonEvents, mergedActivities, latestWhoop, todayDate]
   );
 
   // Live Multi-Week Adaptive Schedule up to Next A-Highlight (enriched with Golden Star completion)
@@ -638,7 +660,8 @@ export default function App() {
         weekOverrides,
         rebalanceCurrentWeekEasy,
         pauseWeeks,
-        workoutVariantOverrides
+        workoutVariantOverrides,
+        todayDate
       ),
     [
       seasonPlan,
@@ -648,6 +671,7 @@ export default function App() {
       rebalanceCurrentWeekEasy,
       pauseWeeks,
       workoutVariantOverrides,
+      todayDate,
     ]
   );
 

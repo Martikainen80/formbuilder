@@ -85,7 +85,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
 
   const dayKeys = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'] as const;
   const weekOrder = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'] as const;
-  const [todayKey] = React.useState(() => dayKeys[new Date().getDay()]);
+  const todayKey = dayKeys[new Date().getDay()];
   const todayOrderIdx = weekOrder.indexOf(todayKey);
 
   const scheduledToday = workouts.find(
