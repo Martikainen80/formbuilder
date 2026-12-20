@@ -78,6 +78,7 @@ import {
   type LiveCoachEventType,
   type LiveRideCoachSnapshot,
 } from '../services/coach/liveRideCoach';
+import { computeRideFuelingAdvice, RPE_OPTIONS } from '../services/coach/coachInsights';
 import {
   getLiveSegmentMatch,
   getRouteSegments,
@@ -2206,6 +2207,33 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
               </span>
             </div>
           )}
+
+          {(() => {
+            const fuel = computeRideFuelingAdvice(
+              isFreeRide ? 60 : activeWorkout.durationMin,
+              isFreeRide ? 'Free' : activeWorkout.category,
+              isFreeRide ? 45 : activeWorkout.tss
+            );
+            return (
+              <div
+                style={{
+                  padding: '8px 11px',
+                  borderRadius: 9,
+                  background: 'rgba(56, 189, 248, 0.06)',
+                  border: '1px solid rgba(56, 189, 248, 0.2)',
+                  fontSize: 11.5,
+                  color: 'var(--text-secondary)',
+                  lineHeight: 1.4,
+                }}
+              >
+                <strong style={{ color: '#38bdf8' }}>Fueling:</strong>{' '}
+                <span className="mono" style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
+                  {fuel.headline}
+                </span>{' '}
+                — {fuel.tip}
+              </div>
+            );
+          })()}
         </div>
       </section>
 
@@ -2392,6 +2420,50 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
                   ? 'Sende an Strava...'
                   : 'Direkt an Strava senden'}
               </button>
+            </div>
+          </div>
+
+          {/* 1-Click Subjective Feel (RPE) -> feeds Gemini Coach & FTP readiness */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 10,
+              padding: '10px 12px',
+              borderRadius: 10,
+              background: 'var(--bg-canvas)',
+              border: '1px solid var(--border-subtle)',
+            }}
+          >
+            <div style={{ fontSize: 12.5 }}>
+              <strong>Wie haben sich die Beine angefühlt?</strong>{' '}
+              <span style={{ color: 'var(--text-tertiary)' }}>(hilft deinem Coach bei der Steuerung)</span>
+            </div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {RPE_OPTIONS.map((opt) => {
+                const active = lastSavedRide.activity.rpe === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    className={`btn btn-sm ${active ? 'btn-accent' : 'btn-secondary'}`}
+                    style={
+                      active
+                        ? { borderColor: opt.color, color: opt.color, background: `${opt.color}22` }
+                        : undefined
+                    }
+                    onClick={() => {
+                      const updated: RideActivity = { ...lastSavedRide.activity, rpe: opt.value };
+                      onSaveActivity(updated);
+                      setLastSavedRide({ ...lastSavedRide, activity: updated });
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 

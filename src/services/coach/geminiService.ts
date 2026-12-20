@@ -240,13 +240,19 @@ function summarizeFourWeeksTraining(activities: RideActivity[]): string {
     )
     .join('\n');
 
+  const rpeMap: Record<number, string> = {
+    1: 'Gefühl: Leicht',
+    2: 'Gefühl: Genau richtig',
+    3: 'Gefühl: Hart',
+    4: 'Gefühl: Beine leer',
+  };
   const recentList = activities
     .slice(0, 6)
     .map(
       (r) =>
         `  * ${r.date}: ${r.title} (${r.durationMin}m, Ø ${r.avgPower} W, NP ${r.normalizedPower} W, HF ${r.avgHr}, ${r.tss} TSS${
           r.efficiencyFactor ? `, EF ${r.efficiencyFactor}` : ''
-        })`
+        }${r.rpe && rpeMap[r.rpe] ? `, ${rpeMap[r.rpe]}` : ''})`
     )
     .join('\n');
 

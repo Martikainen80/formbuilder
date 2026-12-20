@@ -17,6 +17,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { evaluateFitnessProfile, getKarvonenHrZones } from '../services/fitness/physiologyEngine';
+import { getRpeLabel } from '../services/coach/coachInsights';
 import type { GamificationSummary } from '../services/gamification/gamificationEngine';
 import type { FormSummary, PmcPoint, RideActivity, RiderProfile, WhoopDayMetric } from '../types/cycling';
 import { FitnessProfileCard } from './FitnessProfileCard';
@@ -690,6 +691,11 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
                       {act.intervalStars !== undefined && act.intervalMaxStars && act.intervalMaxStars > 0 && (
                         <span className="tag tag-amber mono" style={{ fontSize: 10.5 }}>
                           ★ {act.intervalStars}/{act.intervalMaxStars}
+                        </span>
+                      )}
+                      {act.rpe && (
+                        <span className="tag tag-blue" style={{ fontSize: 10.5 }}>
+                          Gefühl: {getRpeLabel(act.rpe)}
                         </span>
                       )}
                     </div>

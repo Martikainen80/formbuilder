@@ -1144,6 +1144,16 @@ export function generateMultiWeekPlan(
       return 'Coach-Wahl #1: Ideal für dein 80/20-Fundament — stärkt Mitochondrien & Fettstoffwechsel für die nächsten Wochen.';
     };
 
+    const blockPos = w % 4; // 0=Aufbau 1, 1=Aufbau 2, 2=Peak-Woche, 3=Deload
+    const blockProgressionFactor =
+      isDeload || prevWasPause || phase === 'Taper' || phase === 'Recovery'
+        ? 1.0
+        : blockPos === 0
+        ? 0.97
+        : blockPos === 2
+        ? 1.03
+        : 1.0;
+
     const buildSlotWithOptions = (
       slotId: string,
       day: WeekdayKey,
@@ -1154,7 +1164,20 @@ export function generateMultiWeekPlan(
     ): StructuredWorkout => {
       const optionCount = slotType === 'taper_opener' ? 1 : slotType === 'recovery' ? 2 : 3;
       const safeSelected = ((selectedOffset % optionCount) + optionCount) % optionCount;
-      const active = buildAdaptiveWorkout(slotId, day, slotType, mins, phase, baseVariant + safeSelected);
+      const rawActive = buildAdaptiveWorkout(slotId, day, slotType, mins, phase, baseVariant + safeSelected);
+      const isKeySlot = slotType === 'key_vo2' || slotType === 'key_sweetspot' || slotType === 'key_climb';
+      const active: StructuredWorkout =
+        isKeySlot && blockProgressionFactor !== 1.0
+          ? {
+              ...rawActive,
+              tss: Math.max(20, Math.round(rawActive.tss * blockProgressionFactor * blockProgressionFactor)),
+              intervals: rawActive.intervals.map((iv) =>
+                iv.zone >= 3
+                  ? { ...iv, targetFtpPct: Number((iv.targetFtpPct * blockProgressionFactor).toFixed(3)) }
+                  : iv
+              ),
+            }
+          : rawActive;
       if (optionCount <= 1) return active;
 
       const options = Array.from({ length: optionCount }, (_, optIdx) => {

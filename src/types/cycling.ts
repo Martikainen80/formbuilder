@@ -266,6 +266,8 @@ export interface RideActivity {
   workoutId?: string;
   intervalStars?: number;
   intervalMaxStars?: number;
+  rpe?: 1 | 2 | 3 | 4; // 1=Leicht, 2=Genau richtig, 3=Hart, 4=Beine leer
+  rpeNote?: string;
   stravaSynced: boolean;
   stravaActivityId?: string;
 }

@@ -1324,6 +1324,7 @@ export default function App() {
               whoopSyncing={whoopSyncing}
               onSyncWhoop={handleSyncWhoopLive}
               workouts={allAvailableWorkouts}
+              plannedWeeks={plannedWeeks}
               activities={mergedActivities}
               rebalanceSuggestion={rebalanceSuggestion}
               onAcceptRebalance={() => {
@@ -1331,6 +1332,11 @@ export default function App() {
                 setRebalanceSuggestion((prev) => (prev ? { ...prev, applied: true } : null));
               }}
               onDismissRebalance={() => setRebalanceSuggestion(null)}
+              onAdjustTodayWorkout={(deltaPct) => {
+                handleExecuteCoachActions([
+                  { type: 'adjust_workout_intensity', day: todayKey, deltaPct, reason: 'WHOOP Morgen-Briefing' },
+                ]);
+              }}
               onStartWorkout={handleStartWorkout}
               onNavigate={setActiveTab}
               onOpenCoachWithPrompt={(draft) => {

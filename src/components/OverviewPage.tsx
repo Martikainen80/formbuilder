@@ -28,6 +28,11 @@ import {
   buildSpontaneousExtendedWorkout,
   getWorkoutScienceBrief,
 } from '../services/fitness/planGenerator';
+import {
+  buildMorningCoachBriefing,
+  computeWeeklyBudgetAndReview,
+} from '../services/coach/coachInsights';
+import type { PlannedWeek } from '../types/cycling';
 import { WorkoutBars } from './WorkoutBars';
 
 interface OverviewPageProps {
@@ -38,10 +43,12 @@ interface OverviewPageProps {
   whoopSyncing?: boolean;
   onSyncWhoop?: () => void;
   workouts: StructuredWorkout[];
+  plannedWeeks?: PlannedWeek[];
   activities: RideActivity[];
   rebalanceSuggestion?: RebalanceSuggestion | null;
   onAcceptRebalance?: () => void;
   onDismissRebalance?: () => void;
+  onAdjustTodayWorkout?: (deltaPct: number) => void;
   onStartWorkout: (workout: StructuredWorkout) => void;
   onNavigate: (tab: NavTab) => void;
   onOpenCoachWithPrompt?: (draft: string) => void;
@@ -55,15 +62,19 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   whoopSyncing = false,
   onSyncWhoop,
   workouts,
+  plannedWeeks = [],
   activities,
   rebalanceSuggestion,
   onAcceptRebalance,
   onDismissRebalance,
+  onAdjustTodayWorkout,
   onStartWorkout,
   onNavigate,
   onOpenCoachWithPrompt,
 }) => {
   const [showScienceInfo, setShowScienceInfo] = useState(false);
+  const [showWeeklyReview, setShowWeeklyReview] = useState(false);
+  const [briefingAdjusted, setBriefingAdjusted] = useState(false);
   const hasWhoopData = whoopHistory.length > 0;
   const latestWhoop = whoopHistory[whoopHistory.length - 1] ?? {
     date: '–',
@@ -98,6 +109,21 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       return idx > todayOrderIdx;
     }) ?? workouts[0];
   const fallbackWorkout = scheduledToday ?? nextScheduledWorkout;
+
+  const morningBriefing = buildMorningCoachBriefing({
+    profile,
+    latestWhoop,
+    whoopHistory,
+    formSummary,
+    todayWorkout: scheduledToday,
+    activities,
+  });
+
+  const weeklyBudget = computeWeeklyBudgetAndReview({
+    plannedWeeks,
+    activities,
+    whoopHistory,
+  });
 
   const totalSessions = activities.length;
   const weeklyHours = Number(
@@ -139,6 +165,132 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
           </button>
         </div>
       </header>
+
+      {/* Proactive Morning Coach Check-in + Weekly Budget (Ist vs. Soll) */}
+      <section
+        className="surface-card"
+        style={{
+          padding: '14px 16px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 12,
+          borderColor:
+            morningBriefing.verdict === 'push'
+              ? 'rgba(34, 197, 94, 0.3)'
+              : morningBriefing.verdict === 'recover'
+              ? 'rgba(239, 68, 68, 0.35)'
+              : 'rgba(56, 189, 248, 0.28)',
+          background:
+            morningBriefing.verdict === 'push'
+              ? 'linear-gradient(135deg, rgba(34, 197, 94, 0.08), var(--bg-surface))'
+              : morningBriefing.verdict === 'recover'
+              ? 'linear-gradient(135deg, rgba(239, 68, 68, 0.09), var(--bg-surface))'
+              : 'linear-gradient(135deg, rgba(56, 189, 248, 0.08), var(--bg-surface))',
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
+          <div style={{ flex: 1, minWidth: 240 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginBottom: 4 }}>
+              <Sparkles size={14} color="#38bdf8" />
+              <strong style={{ fontSize: 13.5 }}>
+                {morningBriefing.greeting} · {morningBriefing.headline}
+              </strong>
+            </div>
+            <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5, color: 'var(--text-secondary)' }}>
+              {morningBriefing.message}
+            </p>
+          </div>
+
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            {morningBriefing.recommendedDeltaPct !== null && onAdjustTodayWorkout && !briefingAdjusted && (
+              <button
+                type="button"
+                className="btn btn-accent btn-sm"
+                onClick={() => {
+                  onAdjustTodayWorkout(morningBriefing.recommendedDeltaPct!);
+                  setBriefingAdjusted(true);
+                }}
+              >
+                Heute {morningBriefing.recommendedDeltaPct} % leichter
+              </button>
+            )}
+            {briefingAdjusted && (
+              <span className="tag tag-green" style={{ fontSize: 11.5 }}>
+                ✓ Heute angepasst
+              </span>
+            )}
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => setShowWeeklyReview((v) => !v)}
+            >
+              {showWeeklyReview ? 'Rückblick ausblenden' : 'Wochen-Rückblick'}
+            </button>
+          </div>
+        </div>
+
+        {/* Compact Weekly Ist vs. Soll Budget Bar */}
+        {weeklyBudget.plannedMin > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+            <div
+              className="mono"
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: 8,
+                fontSize: 11.5,
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <span>
+                <strong>Wochen-Budget:</strong> {(weeklyBudget.doneMin / 60).toFixed(1)} /{' '}
+                {(weeklyBudget.plannedMin / 60).toFixed(1)} h ({weeklyBudget.pctMin} %)
+              </span>
+              <span>
+                {weeklyBudget.doneTss} / {weeklyBudget.plannedTss} TSS · ★ {weeklyBudget.doneRidesCount}/
+                {weeklyBudget.plannedRidesCount}
+              </span>
+            </div>
+            <div style={{ height: 6, borderRadius: 999, background: 'rgba(255,255,255,0.08)', overflow: 'hidden' }}>
+              <div
+                style={{
+                  width: `${weeklyBudget.pctMin}%`,
+                  height: '100%',
+                  borderRadius: 999,
+                  background: weeklyBudget.pctMin >= 100 ? '#22c55e' : '#38bdf8',
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        {weeklyBudget.rampWarning && (
+          <div style={{ fontSize: 12, color: '#fbbf24', lineHeight: 1.4 }}>
+            ⚠ <strong>Überlastungs-Schutz:</strong> {weeklyBudget.rampWarning}
+          </div>
+        )}
+
+        {showWeeklyReview && (
+          <div
+            style={{
+              padding: '10px 12px',
+              borderRadius: 10,
+              background: 'var(--bg-canvas)',
+              border: '1px solid var(--border-subtle)',
+              fontSize: 12.5,
+              lineHeight: 1.5,
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <strong style={{ color: 'var(--text-primary)', display: 'block', marginBottom: 3 }}>
+              {weeklyBudget.reviewHeadline}
+            </strong>
+            {weeklyBudget.reviewText}
+          </div>
+        )}
+      </section>
 
       {rebalanceSuggestion && !rebalanceSuggestion.applied && (
         <div className="notice-banner warn" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
