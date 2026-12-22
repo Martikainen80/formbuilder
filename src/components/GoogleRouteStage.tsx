@@ -416,9 +416,9 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     polylineRef.current = new gmaps.Polyline({
       path: activeRoute.points.map((p) => ({ lat: p.lat, lng: p.lng })),
       geodesic: true,
-      strokeColor: '#38bdf8',
-      strokeOpacity: 0.85,
-      strokeWeight: 5,
+      strokeColor: '#fc6719',
+      strokeOpacity: 0.92,
+      strokeWeight: 6,
       zIndex: 2,
       map,
     });
@@ -429,9 +429,9 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     completedPolylineRef.current = new gmaps.Polyline({
       path: [],
       geodesic: true,
-      strokeColor: '#22c55e',
-      strokeOpacity: 0.96,
-      strokeWeight: 6,
+      strokeColor: '#ffb347',
+      strokeOpacity: 0.98,
+      strokeWeight: 6.5,
       zIndex: 5,
       map,
     });
@@ -444,9 +444,9 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
         title: 'Du (Live)',
         icon: {
           path: gmaps.SymbolPath.FORWARD_CLOSED_ARROW,
-          scale: 6.5,
+          scale: 7,
           rotation: 0,
-          fillColor: '#38bdf8',
+          fillColor: '#fc6719',
           fillOpacity: 1,
           strokeColor: '#ffffff',
           strokeWeight: 2.5,
@@ -510,9 +510,9 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     if (gmaps) {
       riderMarkerRef.current.setIcon({
         path: gmaps.SymbolPath.FORWARD_CLOSED_ARROW,
-        scale: 6.5,
+        scale: 7,
         rotation: currentHeading,
-        fillColor: '#38bdf8',
+        fillColor: '#fc6719',
         fillOpacity: 1,
         strokeColor: '#ffffff',
         strokeWeight: 2.5,
@@ -953,26 +953,43 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                   pointerEvents: 'none',
                 }}
               >
-                {/* Live Metrics Pills */}
+                {/* Live Metrics Pills — Zwift Broadcast Telemetry Cluster */}
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', pointerEvents: 'auto' }}>
                   <div
-                    className="mono"
                     style={{
-                      padding: '8px 13px',
+                      padding: '7px 14px',
                       borderRadius: 12,
-                      background: 'rgba(11, 13, 16, 0.82)',
-                      backdropFilter: 'blur(10px)',
-                      border: '1px solid rgba(56, 189, 248, 0.45)',
+                      background: 'linear-gradient(145deg, rgba(252, 103, 25, 0.2), rgba(14, 16, 20, 0.9))',
+                      backdropFilter: 'blur(12px)',
+                      border: '1.5px solid rgba(252, 103, 25, 0.72)',
+                      boxShadow: '0 8px 24px rgba(252, 103, 25, 0.22)',
                     }}
                   >
-                    <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>LEISTUNG</div>
-                    <div style={{ fontSize: 22, fontWeight: 800, color: '#38bdf8', lineHeight: 1.15 }}>
-                      {hudTelemetry.powerWatts} <span style={{ fontSize: 12 }}>W</span>
+                    <div className="mono" style={{ fontSize: 10, color: '#ff9c63', fontWeight: 700, letterSpacing: '0.06em' }}>
+                      LEISTUNG
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
+                      <span
+                        className="display"
+                        style={{
+                          fontSize: 32,
+                          fontWeight: 800,
+                          fontStyle: 'italic',
+                          color: '#ffffff',
+                          lineHeight: 0.98,
+                          fontVariantNumeric: 'tabular-nums',
+                        }}
+                      >
+                        {hudTelemetry.powerWatts}
+                      </span>
+                      <span className="mono" style={{ fontSize: 12, fontWeight: 700, color: '#fc6719' }}>W</span>
                       {showStructuredHud && hudTelemetry.targetWatts > 0 && (
                         <span
+                          className="mono"
                           style={{
-                            fontSize: 12,
-                            marginLeft: 7,
+                            fontSize: 11.5,
+                            marginLeft: 4,
+                            fontWeight: 700,
                             color:
                               Math.abs(hudTelemetry.powerWatts - hudTelemetry.targetWatts) <=
                               Math.max(10, hudTelemetry.targetWatts * 0.06)
@@ -987,23 +1004,27 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                   </div>
 
                   <div
-                    className="mono"
                     style={{
-                      padding: '8px 13px',
+                      padding: '7px 13px',
                       borderRadius: 12,
-                      background: 'rgba(11, 13, 16, 0.82)',
-                      backdropFilter: 'blur(10px)',
-                      border: '1px solid rgba(255,255,255,0.12)',
+                      background: 'rgba(14, 16, 20, 0.88)',
+                      backdropFilter: 'blur(12px)',
+                      border: '1px solid rgba(255,255,255,0.13)',
                     }}
                   >
-                    <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>KADENZ</div>
-                    <div style={{ fontSize: 22, fontWeight: 800, lineHeight: 1.15 }}>
-                      {hudTelemetry.cadenceRpm} <span style={{ fontSize: 12 }}>rpm</span>
+                    <div className="mono" style={{ fontSize: 10, color: 'var(--text-tertiary)', letterSpacing: '0.06em' }}>KADENZ</div>
+                    <div style={{ display: 'flex', alignItems: 'baseline', gap: 5 }}>
+                      <span className="display" style={{ fontSize: 28, fontWeight: 800, fontStyle: 'italic', lineHeight: 1.0, fontVariantNumeric: 'tabular-nums' }}>
+                        {hudTelemetry.cadenceRpm}
+                      </span>
+                      <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>rpm</span>
                       {showStructuredHud && hudWorkout && hudWorkout.targetCadenceRpm > 0 && (
                         <span
+                          className="mono"
                           style={{
-                            fontSize: 11.5,
-                            marginLeft: 7,
+                            fontSize: 11,
+                            marginLeft: 4,
+                            fontWeight: 700,
                             color:
                               Math.abs(hudTelemetry.cadenceRpm - hudWorkout.targetCadenceRpm) <= 5
                                 ? '#4ade80'
@@ -1017,19 +1038,21 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                   </div>
 
                   <div
-                    className="mono"
                     style={{
-                      padding: '8px 13px',
+                      padding: '7px 13px',
                       borderRadius: 12,
-                      background: 'rgba(11, 13, 16, 0.82)',
-                      backdropFilter: 'blur(10px)',
-                      border: '1px solid rgba(255,255,255,0.12)',
+                      background: 'rgba(14, 16, 20, 0.88)',
+                      backdropFilter: 'blur(12px)',
+                      border: '1px solid rgba(255,255,255,0.13)',
                     }}
                   >
-                    <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>TEMPO · STRECKE</div>
-                    <div style={{ fontSize: 22, fontWeight: 800, lineHeight: 1.15, color: '#e2e8f0' }}>
-                      {hudTelemetry.speedKmh.toFixed(1)} <span style={{ fontSize: 12 }}>km/h</span>
-                      <span style={{ fontSize: 12, color: '#38bdf8', marginLeft: 8, fontWeight: 700 }}>
+                    <div className="mono" style={{ fontSize: 10, color: 'var(--text-tertiary)', letterSpacing: '0.06em' }}>TEMPO · STRECKE</div>
+                    <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
+                      <span className="display" style={{ fontSize: 28, fontWeight: 800, fontStyle: 'italic', lineHeight: 1.0, color: '#ffffff', fontVariantNumeric: 'tabular-nums' }}>
+                        {hudTelemetry.speedKmh.toFixed(1)}
+                      </span>
+                      <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>km/h</span>
+                      <span className="mono" style={{ fontSize: 12, color: '#ff9c63', marginLeft: 4, fontWeight: 700 }}>
                         {(hudTelemetry.distanceKm ?? currentDistanceKm).toFixed(1)} km
                         {(hudTelemetry.elevationGainM ?? 0) > 0 ? ` · ${Math.round(hudTelemetry.elevationGainM!)} hm` : ''}
                       </span>
@@ -1037,42 +1060,45 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                   </div>
 
                   <div
-                    className="mono"
                     style={{
-                      padding: '8px 13px',
+                      padding: '7px 13px',
                       borderRadius: 12,
-                      background: 'rgba(11, 13, 16, 0.82)',
-                      backdropFilter: 'blur(10px)',
-                      border: '1px solid rgba(255,255,255,0.12)',
+                      background: 'rgba(14, 16, 20, 0.88)',
+                      backdropFilter: 'blur(12px)',
+                      border: '1px solid rgba(255,255,255,0.13)',
                     }}
                   >
-                    <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>PULS</div>
-                    <div style={{ fontSize: 22, fontWeight: 800, color: '#f87171', lineHeight: 1.15 }}>
-                      {hudTelemetry.heartRateBpm || '–'} <span style={{ fontSize: 12 }}>bpm</span>
+                    <div className="mono" style={{ fontSize: 10, color: 'var(--text-tertiary)', letterSpacing: '0.06em' }}>PULS</div>
+                    <div style={{ display: 'flex', alignItems: 'baseline', gap: 5 }}>
+                      <span className="display" style={{ fontSize: 28, fontWeight: 800, fontStyle: 'italic', color: '#f87171', lineHeight: 1.0, fontVariantNumeric: 'tabular-nums' }}>
+                        {hudTelemetry.heartRateBpm || '–'}
+                      </span>
+                      <span className="mono" style={{ fontSize: 11.5, color: '#fca5a5' }}>bpm</span>
                     </div>
                   </div>
 
                   <div
-                    className="mono"
                     style={{
-                      padding: '8px 13px',
+                      padding: '7px 13px',
                       borderRadius: 12,
-                      background: 'rgba(11, 13, 16, 0.82)',
-                      backdropFilter: 'blur(10px)',
-                      border: '1px solid rgba(255,255,255,0.12)',
+                      background: 'rgba(14, 16, 20, 0.88)',
+                      backdropFilter: 'blur(12px)',
+                      border: '1px solid rgba(255,255,255,0.13)',
                     }}
                   >
-                    <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>
+                    <div className="mono" style={{ fontSize: 10, color: 'var(--text-tertiary)', letterSpacing: '0.06em' }}>
                       {showStructuredHud ? 'ABSOLVIERT · RESTZEIT' : 'ZEIT · DISTANZ'}
                     </div>
-                    <div style={{ fontSize: 22, fontWeight: 800, lineHeight: 1.15 }}>
-                      {formatClock(hudTelemetry.elapsedSec)}
+                    <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
+                      <span className="display" style={{ fontSize: 28, fontWeight: 800, fontStyle: 'italic', lineHeight: 1.0, fontVariantNumeric: 'tabular-nums' }}>
+                        {formatClock(hudTelemetry.elapsedSec)}
+                      </span>
                       {showStructuredHud && hudWorkout ? (
-                        <span style={{ fontSize: 13, color: '#fbbf24', marginLeft: 8 }}>
+                        <span className="mono" style={{ fontSize: 12.5, color: '#fbbf24', fontWeight: 700 }}>
                           -{formatClock(hudWorkout.remainingWorkoutSec)}
                         </span>
                       ) : (
-                        <span style={{ fontSize: 12, color: 'var(--text-secondary)', marginLeft: 8 }}>
+                        <span className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
                           {currentDistanceKm.toFixed(2)} km
                         </span>
                       )}
@@ -1096,7 +1122,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                       disabled={hudTelemetry.coachThinking}
                       title="Sprich direkt während der Fahrt mit deinem Gemini Coach"
                     >
-                      {hudTelemetry.coachListening ? <MicOff size={14} /> : <Mic size={14} color="#38bdf8" />}
+                      {hudTelemetry.coachListening ? <MicOff size={14} /> : <Mic size={14} color="#fc6719" />}
                       {hudTelemetry.coachListening
                         ? 'Höre zu...'
                         : hudTelemetry.coachThinking
@@ -1120,7 +1146,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                     onClick={hudTelemetry.onToggleAudio}
                     title="Coach-Sprachausgabe stummschalten"
                   >
-                    {hudTelemetry.audioEnabled ? <Volume2 size={14} color="#38bdf8" /> : <VolumeX size={14} />}
+                    {hudTelemetry.audioEnabled ? <Volume2 size={14} color="#fc6719" /> : <VolumeX size={14} />}
                     {hudTelemetry.audioEnabled ? 'Ton AN' : 'Stumm'}
                   </button>
 
@@ -1347,7 +1373,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                       </div>
                       <strong style={{ fontSize: 14, color: '#f8fafc' }}>{activeInterval.name}</strong>
                     </div>
-                    <div className="mono" style={{ fontSize: 22, fontWeight: 800, color: '#f8fafc' }}>
+                    <div className="zwift-hud-countdown">
                       {formatClock(hudWorkout.intervalRemainingSec)}
                     </div>
                   </div>
@@ -1363,7 +1389,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                       const endW = isRamp ? Math.round(hudWorkout.ftp * activeInterval.endFtpPct!) : liveW;
                       return (
                         <span>
-                          Ziel <strong style={{ color: '#38bdf8' }}>{liveW} W</strong>
+                          Ziel <strong style={{ color: '#ff9c63' }}>{liveW} W</strong>
                           {isRamp && (
                             <span style={{ fontSize: 10.5, color: 'var(--text-tertiary)', marginLeft: 4 }}>
                               ({startW}→{endW})
@@ -1391,7 +1417,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                         width: `${activeIntervalPct}%`,
                         height: '100%',
                         borderRadius: 999,
-                        background: getZoneColor(activeInterval.zone),
+                        background: `linear-gradient(90deg, #fc6719 0%, ${getZoneColor(activeInterval.zone)} 100%)`,
                         transition: 'width 0.35s linear',
                       }}
                     />
@@ -1400,7 +1426,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
               </>
             )}
 
-            {/* Live Coach Message Toast (ALWAYS visible as text, even when audio is muted!) */}
+            {/* Live Coach Message Toast — Zwift Broadcast Floating Banner with Waveform */}
             {coachBannerText && (
               <div
                 style={{
@@ -1409,22 +1435,50 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                   left: '50%',
                   transform: 'translateX(-50%)',
                   zIndex: 25,
-                  maxWidth: kinoHud ? 'min(540px, 60vw)' : '90%',
+                  maxWidth: kinoHud ? 'min(580px, 64vw)' : '92%',
                   padding: '10px 18px',
-                  borderRadius: 14,
-                  background: 'rgba(11, 13, 16, 0.92)',
-                  border: '1px solid rgba(56, 189, 248, 0.55)',
+                  borderRadius: 12,
+                  background: 'rgba(14, 16, 20, 0.93)',
+                  border: '1.5px solid rgba(252, 103, 25, 0.75)',
                   color: '#f8fafc',
                   fontSize: 13.5,
                   fontWeight: 600,
                   lineHeight: 1.45,
-                  boxShadow: '0 10px 30px rgba(0,0,0,0.55)',
-                  backdropFilter: 'blur(10px)',
+                  boxShadow: '0 12px 32px rgba(0, 0, 0, 0.6), 0 0 24px rgba(252, 103, 25, 0.22)',
+                  backdropFilter: 'blur(12px)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 12,
                   textAlign: 'center',
                 }}
               >
-                <span style={{ color: '#38bdf8', marginRight: 6 }}>Coach:</span>
-                {coachBannerText}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 2.5, height: 18, flexShrink: 0 }} aria-hidden="true">
+                  <span className="zwift-wave-bar" style={{ height: 10, animationDelay: '0ms' }} />
+                  <span className="zwift-wave-bar" style={{ height: 18, animationDelay: '160ms' }} />
+                  <span className="zwift-wave-bar" style={{ height: 13, animationDelay: '320ms' }} />
+                </div>
+                <div style={{ flex: 1 }}>
+                  <span
+                    className="display"
+                    style={{
+                      color: '#ff9c63',
+                      marginRight: 7,
+                      fontSize: 14,
+                      fontWeight: 800,
+                      fontStyle: 'italic',
+                      letterSpacing: '0.05em',
+                      textTransform: 'uppercase',
+                    }}
+                  >
+                    GEMINI COACH
+                  </span>
+                  {coachBannerText}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 2.5, height: 18, flexShrink: 0 }} aria-hidden="true">
+                  <span className="zwift-wave-bar" style={{ height: 13, animationDelay: '220ms' }} />
+                  <span className="zwift-wave-bar" style={{ height: 18, animationDelay: '80ms' }} />
+                  <span className="zwift-wave-bar" style={{ height: 10, animationDelay: '360ms' }} />
+                </div>
               </div>
             )}
 

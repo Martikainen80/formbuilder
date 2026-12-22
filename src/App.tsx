@@ -1,6 +1,5 @@
 import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import {
-  Activity,
   Award,
   BarChart3,
   Calendar,
@@ -1161,12 +1160,17 @@ export default function App() {
       {/* Desktop / iPad Landscape Sidebar */}
       <aside className="sidebar" aria-label="Hauptnavigation">
         <div className="brand">
-          <div className="brand-mark">
-            <Activity size={18} />
+          <div className="brand-mark" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+              <path d="M5 6L11 12L5 18" stroke="currentColor" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M12.5 6L18.5 12L12.5 18" stroke="currentColor" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
           </div>
           <div className="brand-text">
-            <span className="brand-name">FormBuilder</span>
-            <span className="brand-sub">Smart Indoor Cycling</span>
+            <span className="brand-name">
+              FORM<span className="brand-name-accent">BUILDER</span>
+            </span>
+            <span className="brand-sub">Alpine Indoor Cycling</span>
           </div>
         </div>
 
@@ -1181,14 +1185,14 @@ export default function App() {
             justifyContent: 'space-between',
             padding: '10px 12px',
             marginBottom: 14,
-            borderRadius: 12,
-            background: 'linear-gradient(145deg, rgba(245, 158, 11, 0.14), rgba(23, 27, 35, 0.9))',
-            border: '1px solid rgba(245, 158, 11, 0.28)',
+            borderRadius: 11,
+            background: 'linear-gradient(145deg, rgba(252, 103, 25, 0.16), rgba(23, 27, 35, 0.92))',
+            border: '1px solid rgba(252, 103, 25, 0.34)',
             textAlign: 'left',
           }}
         >
           <div>
-            <div style={{ fontSize: 10.5, textTransform: 'uppercase', letterSpacing: '0.06em', color: '#fbbf24', fontWeight: 700 }}>
+            <div style={{ fontSize: 10.5, textTransform: 'uppercase', letterSpacing: '0.08em', color: '#ff9c63', fontWeight: 700 }}>
               Aktuelle FTP
             </div>
             <div className="mono" style={{ fontSize: 19, fontWeight: 700, lineHeight: 1.15, marginTop: 2 }}>
@@ -1196,7 +1200,7 @@ export default function App() {
               <span style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 500 }}>· {wkg} W/kg</span>
             </div>
           </div>
-          <Flame size={18} color="#f59e0b" />
+          <Flame size={18} color="#fc6719" />
         </button>
 
         <button
@@ -1268,9 +1272,14 @@ export default function App() {
         <header className="mobile-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
             <div className="brand-mark" style={{ width: 28, height: 28 }}>
-              <Activity size={15} />
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
+                <path d="M5 6L11 12L5 18" stroke="currentColor" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" />
+                <path d="M12.5 6L18.5 12L12.5 18" stroke="currentColor" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
             </div>
-            <span className="brand-name">FormBuilder</span>
+            <span className="brand-name" style={{ fontSize: 19 }}>
+              FORM<span className="brand-name-accent">BUILDER</span>
+            </span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <button
@@ -1352,6 +1361,7 @@ export default function App() {
               workouts={allAvailableWorkouts}
               plannedWeeks={plannedWeeks}
               activities={mergedActivities}
+              routeAttempts={routeAttempts}
               rebalanceSuggestion={rebalanceSuggestion}
               onAcceptRebalance={() => {
                 setRebalanceCurrentWeekEasy(true);
@@ -1364,6 +1374,10 @@ export default function App() {
                 ]);
               }}
               onStartWorkout={handleStartWorkout}
+              onStartRoute={(routeId) => {
+                setSelectedRouteId(routeId);
+                setActiveTab('cockpit');
+              }}
               onNavigate={setActiveTab}
               onOpenCoachWithPrompt={(draft) => {
                 setCoachDraft(draft);
