@@ -669,9 +669,9 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
         const maps3d: any = await gmaps.importLibrary('maps3d');
         if (cancelled || !map3dContainerRef.current) return;
 
-        const { Map3DElement, Polyline3DElement, Marker3DElement } = maps3d;
+        const { Map3DElement, Polyline3DElement, Marker3DElement, MapMode, AltitudeMode } = maps3d;
         if (!Map3DElement) {
-          setFallback3dNote('2D aktiv (3D-Modus nicht unterstützt)');
+          setFallback3dNote('2D aktiv (3D-Modus vom Browser nicht unterstützt)');
           return;
         }
 
@@ -687,62 +687,84 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
           range: range3D,
           tilt: 64,
           heading: initHeading,
-          mode: 'HYBRID',
+          mode: MapMode?.HYBRID ?? 'HYBRID',
           defaultUIHidden: true,
         });
         map3d.style.width = '100%';
         map3d.style.height = '100%';
         map3d.style.display = 'block';
 
-        map3d.addEventListener('gmp-error', () => {
+        map3d.addEventListener('gmp-error', (ev: any) => {
           if (!cancelled) {
-            setFallback3dNote('Map Tiles API in Google Cloud aktivieren für 3D');
+            const detail = ev?.detail?.message || ev?.message || '';
+            setFallback3dNote(
+              detail
+                ? `3D nicht verfügbar (${detail}) — ggf. «Map Tiles API» in Google Cloud aktivieren`
+                : '«Map Tiles API» in Google Cloud Console aktivieren für 3D-Ansicht'
+            );
           }
         });
 
         map3dContainerRef.current.appendChild(map3d);
         map3dInstanceRef.current = map3d;
 
+        const clampMode = AltitudeMode?.CLAMP_TO_GROUND ?? 'CLAMP_TO_GROUND';
+
         // Full route glowing Zwift Signal Orange 3D polyline clamped to real mountain terrain
         if (Polyline3DElement && activeRoute.points.length >= 2) {
-          const fullLine = new Polyline3DElement({
-            strokeColor: '#fc6719',
-            strokeWidth: 10,
-            altitudeMode: 'CLAMP_TO_GROUND',
-            drawsOccludedSegments: true,
-          });
-          fullLine.coordinates = activeRoute.points.map((p) => ({
-            lat: p.lat,
-            lng: p.lng,
-            altitude: 0,
-          }));
-          map3d.append(fullLine);
-          polyline3dRef.current = fullLine;
+          try {
+            const fullLine = new Polyline3DElement({
+              strokeColor: '#fc6719',
+              strokeWidth: 10,
+              altitudeMode: clampMode,
+              drawsOccludedSegments: true,
+            });
+            fullLine.coordinates = activeRoute.points.map((p) => ({
+              lat: p.lat,
+              lng: p.lng,
+            }));
+            map3d.append(fullLine);
+            polyline3dRef.current = fullLine;
 
-          const doneLine = new Polyline3DElement({
-            strokeColor: '#ffb347',
-            strokeWidth: 12,
-            altitudeMode: 'CLAMP_TO_GROUND',
-            drawsOccludedSegments: true,
-          });
-          doneLine.coordinates = [];
-          map3d.append(doneLine);
-          completedPolyline3dRef.current = doneLine;
+            const doneLine = new Polyline3DElement({
+              strokeColor: '#ffb347',
+              strokeWidth: 12,
+              altitudeMode: clampMode,
+              drawsOccludedSegments: true,
+            });
+            doneLine.coordinates = [
+              { lat: startPt.lat, lng: startPt.lng },
+              { lat: startPt.lat, lng: startPt.lng },
+            ];
+            map3d.append(doneLine);
+            completedPolyline3dRef.current = doneLine;
+          } catch (polyErr) {
+            console.warn('3D Polyline init skipped:', polyErr);
+          }
         }
 
         if (Marker3DElement) {
-          const marker = new Marker3DElement({
-            position: { lat: startPt.lat, lng: startPt.lng, altitude: 0 },
-            altitudeMode: 'CLAMP_TO_GROUND',
-            label: 'DU',
-            extruded: true,
-          });
-          map3d.append(marker);
-          riderMarker3dRef.current = marker;
+          try {
+            const marker = new Marker3DElement({
+              position: { lat: startPt.lat, lng: startPt.lng },
+              altitudeMode: clampMode,
+              label: 'DU',
+            });
+            map3d.append(marker);
+            riderMarker3dRef.current = marker;
+          } catch (markerErr) {
+            console.warn('3D Marker init skipped:', markerErr);
+          }
         }
-      } catch {
+      } catch (err: any) {
+        console.warn('3D Map init failed:', err);
         if (!cancelled) {
-          setFallback3dNote('Map Tiles API in Google Cloud aktivieren für 3D');
+          const msg = err?.message ? String(err.message).slice(0, 80) : '';
+          setFallback3dNote(
+            msg
+              ? `3D-Fallback (${msg}) — ggf. «Map Tiles API» in Google Cloud aktivieren`
+              : '«Map Tiles API» in Google Cloud Console aktivieren für 3D-Ansicht'
+          );
         }
       }
     };
@@ -1153,19 +1175,38 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                     className="mono"
                     style={{
                       position: 'absolute',
-                      bottom: 12,
-                      left: 12,
-                      zIndex: 17,
-                      padding: '5px 10px',
-                      borderRadius: 8,
-                      background: 'rgba(14, 16, 20, 0.86)',
-                      border: '1px solid rgba(252, 103, 25, 0.45)',
+                      bottom: 16,
+                      left: '50%',
+                      transform: 'translateX(-50%)',
+                      zIndex: 28,
+                      maxWidth: 'min(520px, 88%)',
+                      padding: '7px 14px',
+                      borderRadius: 10,
+                      background: 'rgba(14, 16, 20, 0.94)',
+                      border: '1.5px solid rgba(252, 103, 25, 0.65)',
+                      boxShadow: '0 8px 24px rgba(0, 0, 0, 0.55)',
                       color: '#ff9c63',
-                      fontSize: 11,
-                      pointerEvents: 'none',
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 10,
                     }}
                   >
-                    2D-Modus · {fallback3dNote}
+                    <span>2D-Modus · {fallback3dNote}</span>
+                    <button
+                      type="button"
+                      onClick={() => setFallback3dNote(null)}
+                      style={{
+                        color: 'var(--text-secondary)',
+                        fontSize: 14,
+                        lineHeight: 1,
+                        padding: '0 2px',
+                      }}
+                      aria-label="Hinweis schliessen"
+                    >
+                      ×
+                    </button>
                   </div>
                 )}
                 {!use3DActive && cameraPaused && (
