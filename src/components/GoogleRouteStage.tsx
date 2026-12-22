@@ -210,12 +210,41 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
   const pacerMarkerRef = useRef<any>(null);
   const manualPanUntilRef = useRef<number>(0);
 
+  // Photorealistic 3D Helicopter Map (Google Maps maps3d) refs
+  const map3dContainerRef = useRef<HTMLDivElement | null>(null);
+  const map3dInstanceRef = useRef<any>(null);
+  const polyline3dRef = useRef<any>(null);
+  const completedPolyline3dRef = useRef<any>(null);
+  const riderMarker3dRef = useRef<any>(null);
+  const smoothHeadingRef = useRef<number | null>(null);
+
   const [mapsReady, setMapsReady] = useState(false);
   const [mapsError, setMapsError] = useState<string | null>(null);
   const [fixedZoom, setFixedZoom] = useState<number>(16);
+  const [is3DMode, setIs3DMode] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('fb_hud_map_3d') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [fallback3dNote, setFallback3dNote] = useState<string | null>(null);
   const [snappedRoute, setSnappedRoute] = useState<VirtualRoute>(route);
   const [weather, setWeather] = useState<LiveLocationWeather | null>(null);
   const [cameraPaused, setCameraPaused] = useState(false);
+
+  const toggle3DMode = () => {
+    setFallback3dNote(null);
+    setIs3DMode((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('fb_hud_map_3d', String(next));
+      } catch {
+        // ignore storage restrictions
+      }
+      return next;
+    });
+  };
 
   // Snap classic Swiss routes (route-*) onto exact real curvy roads once
   useEffect(() => {
@@ -609,6 +638,178 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     );
   }, [showMap, prGhostPos, lastGhostPos, pacerGhostPos]);
 
+  // Helper: map user's fixedZoom (14..18) to constant 3D helicopter range in meters (ZERO auto-zoom!)
+  const range3D = useMemo(() => {
+    const table: Record<number, number> = {
+      13: 1200,
+      14: 850,
+      15: 600,
+      16: 420,
+      17: 280,
+      18: 180,
+    };
+    return table[fixedZoom] ?? 420;
+  }, [fixedZoom]);
+
+  const use3DActive = showMap && is3DMode && !fallback3dNote;
+
+  // Initialize Photorealistic 3D Helicopter Map (Google Maps maps3d) with graceful 2D fallback
+  useEffect(() => {
+    if (!mapsReady || !use3DActive || !map3dContainerRef.current) return;
+    const gmaps = (window as any).google?.maps;
+    if (!gmaps?.importLibrary) {
+      setFallback3dNote('2D aktiv (3D-Bibliothek nicht verfügbar)');
+      return;
+    }
+
+    let cancelled = false;
+
+    const init3D = async () => {
+      try {
+        const maps3d: any = await gmaps.importLibrary('maps3d');
+        if (cancelled || !map3dContainerRef.current) return;
+
+        const { Map3DElement, Polyline3DElement, Marker3DElement } = maps3d;
+        if (!Map3DElement) {
+          setFallback3dNote('2D aktiv (3D-Modus nicht unterstützt)');
+          return;
+        }
+
+        const startPt = currentPoint || activeRoute.points[0];
+        const initHeading = currentHeading;
+        smoothHeadingRef.current = initHeading;
+
+        // Clean existing 3D element if route changed
+        map3dContainerRef.current.innerHTML = '';
+
+        const map3d = new Map3DElement({
+          center: { lat: startPt.lat, lng: startPt.lng, altitude: Math.max(0, startPt.eleM + 10) },
+          range: range3D,
+          tilt: 64,
+          heading: initHeading,
+          mode: 'HYBRID',
+          defaultUIHidden: true,
+        });
+        map3d.style.width = '100%';
+        map3d.style.height = '100%';
+        map3d.style.display = 'block';
+
+        map3d.addEventListener('gmp-error', () => {
+          if (!cancelled) {
+            setFallback3dNote('Map Tiles API in Google Cloud aktivieren für 3D');
+          }
+        });
+
+        map3dContainerRef.current.appendChild(map3d);
+        map3dInstanceRef.current = map3d;
+
+        // Full route glowing Zwift Signal Orange 3D polyline clamped to real mountain terrain
+        if (Polyline3DElement && activeRoute.points.length >= 2) {
+          const fullLine = new Polyline3DElement({
+            strokeColor: '#fc6719',
+            strokeWidth: 10,
+            altitudeMode: 'CLAMP_TO_GROUND',
+            drawsOccludedSegments: true,
+          });
+          fullLine.coordinates = activeRoute.points.map((p) => ({
+            lat: p.lat,
+            lng: p.lng,
+            altitude: 0,
+          }));
+          map3d.append(fullLine);
+          polyline3dRef.current = fullLine;
+
+          const doneLine = new Polyline3DElement({
+            strokeColor: '#ffb347',
+            strokeWidth: 12,
+            altitudeMode: 'CLAMP_TO_GROUND',
+            drawsOccludedSegments: true,
+          });
+          doneLine.coordinates = [];
+          map3d.append(doneLine);
+          completedPolyline3dRef.current = doneLine;
+        }
+
+        if (Marker3DElement) {
+          const marker = new Marker3DElement({
+            position: { lat: startPt.lat, lng: startPt.lng, altitude: 0 },
+            altitudeMode: 'CLAMP_TO_GROUND',
+            label: 'DU',
+            extruded: true,
+          });
+          map3d.append(marker);
+          riderMarker3dRef.current = marker;
+        }
+      } catch {
+        if (!cancelled) {
+          setFallback3dNote('Map Tiles API in Google Cloud aktivieren für 3D');
+        }
+      }
+    };
+
+    void init3D();
+
+    return () => {
+      cancelled = true;
+      if (map3dContainerRef.current) {
+        map3dContainerRef.current.innerHTML = '';
+      }
+      map3dInstanceRef.current = null;
+      polyline3dRef.current = null;
+      completedPolyline3dRef.current = null;
+      riderMarker3dRef.current = null;
+    };
+    // Intentionally re-init only when 3D mode toggles or activeRoute changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mapsReady, use3DActive, activeRoute]);
+
+  // Smooth, damped Tour-de-France Helicopter camera follow in 3D (constant range, silky heading sweep)
+  useEffect(() => {
+    const map3d = map3dInstanceRef.current;
+    if (!use3DActive || !map3d) return;
+
+    const prevH = smoothHeadingRef.current ?? currentHeading;
+    const diff = ((currentHeading - prevH + 540) % 360) - 180;
+    const nextHeading = (prevH + diff * 0.16 + 360) % 360;
+    smoothHeadingRef.current = nextHeading;
+
+    // Gentle look-ahead (~80m) so rider sees the upcoming Alpine switchback
+    const aheadPt = getEndlessRoutePosition(activeRoute.points, currentDistanceKm + 0.08).point;
+    map3d.center = {
+      lat: aheadPt.lat,
+      lng: aheadPt.lng,
+      altitude: Math.max(0, aheadPt.eleM + 10),
+    };
+    map3d.heading = nextHeading;
+    map3d.tilt = 64;
+    map3d.range = range3D;
+
+    if (riderMarker3dRef.current) {
+      riderMarker3dRef.current.position = {
+        lat: currentPoint.lat,
+        lng: currentPoint.lng,
+        altitude: 0,
+      };
+    }
+
+    if (completedPolyline3dRef.current && activeRoute.points.length > 1) {
+      const donePts = activeRoute.points
+        .filter((p) => p.distKm <= endlessPos.routeDistKm)
+        .map((p) => ({ lat: p.lat, lng: p.lng, altitude: 0 }));
+      donePts.push({ lat: currentPoint.lat, lng: currentPoint.lng, altitude: 0 });
+      completedPolyline3dRef.current.coordinates = donePts;
+    }
+  }, [
+    use3DActive,
+    activeRoute.points,
+    currentDistanceKm,
+    endlessPos.routeDistKm,
+    currentPoint.lat,
+    currentPoint.lng,
+    currentHeading,
+    range3D,
+  ]);
+
   // ClimbPro Grade-Colored Elevation Profile SVG
   const minEle = Math.min(...activeRoute.points.map((p) => p.eleM));
   const maxEle = Math.max(...activeRoute.points.map((p) => p.eleM));
@@ -793,9 +994,28 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
             </div>
           )}
 
+          {showMap && (
+            <button
+              type="button"
+              className={`btn btn-sm ${use3DActive ? 'btn-accent' : 'btn-secondary'}`}
+              onClick={toggle3DMode}
+              title={
+                fallback3dNote
+                  ? fallback3dNote
+                  : use3DActive
+                  ? 'Auf klassische 2D-Satellitenkarte wechseln'
+                  : 'Echte 3D-Helikopter-Ansicht (Google Photorealistic 3D) aktivieren'
+              }
+              style={{ padding: '5px 9px', fontSize: 11.5 }}
+            >
+              <Globe2 size={13} />
+              {use3DActive ? '3D Helikopter' : '2D Karte'}
+            </button>
+          )}
+
           {(
             [
-              { id: 'satellite', label: '3D-Satellit', icon: <Globe2 size={13} /> },
+              { id: 'satellite', label: 'Karte', icon: <Globe2 size={13} /> },
               { id: 'off', label: 'Aus', icon: <EyeOff size={13} /> },
             ] as const
           ).map((m) => (
@@ -905,9 +1125,50 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                 {mapsError}
               </div>
             ) : (
-              <div style={{ position: 'relative', height: stageHeight, background: '#0b0d10' }}>
-                <div ref={mapContainerRef} style={{ width: '100%', height: '100%' }} />
-                {cameraPaused && (
+              <div style={{ position: 'relative', height: stageHeight, background: '#0e1014' }}>
+                {/* 2D Satellite Map Layer */}
+                <div
+                  ref={mapContainerRef}
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    width: '100%',
+                    height: '100%',
+                    visibility: use3DActive ? 'hidden' : 'visible',
+                  }}
+                />
+                {/* Photorealistic 3D Helicopter Map Layer (Google maps3d) */}
+                <div
+                  ref={map3dContainerRef}
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    width: '100%',
+                    height: '100%',
+                    display: use3DActive ? 'block' : 'none',
+                  }}
+                />
+                {fallback3dNote && (
+                  <div
+                    className="mono"
+                    style={{
+                      position: 'absolute',
+                      bottom: 12,
+                      left: 12,
+                      zIndex: 17,
+                      padding: '5px 10px',
+                      borderRadius: 8,
+                      background: 'rgba(14, 16, 20, 0.86)',
+                      border: '1px solid rgba(252, 103, 25, 0.45)',
+                      color: '#ff9c63',
+                      fontSize: 11,
+                      pointerEvents: 'none',
+                    }}
+                  >
+                    2D-Modus · {fallback3dNote}
+                  </div>
+                )}
+                {!use3DActive && cameraPaused && (
                   <button
                     type="button"
                     className="btn btn-primary btn-sm"
@@ -1138,6 +1399,22 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                   >
                     {hudTelemetry.isRunning ? <Pause size={14} /> : <Play size={14} />}
                     {hudTelemetry.isRunning ? 'Pause' : 'Start'}
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${use3DActive ? 'btn-accent' : 'btn-secondary'}`}
+                    onClick={toggle3DMode}
+                    title={
+                      fallback3dNote
+                        ? fallback3dNote
+                        : use3DActive
+                        ? 'Auf 2D-Satellitenkarte wechseln'
+                        : '3D-Helikopter-Ansicht aktivieren'
+                    }
+                  >
+                    <Globe2 size={14} />
+                    {use3DActive ? '3D' : '2D'}
                   </button>
 
                   <button

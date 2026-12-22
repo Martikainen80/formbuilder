@@ -56,7 +56,7 @@ export function loadGoogleMapsApi(apiKey: string): Promise<any> {
     script.defer = true;
     script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(
       cleanKey
-    )}&v=weekly&libraries=places,geometry&language=de&region=CH&callback=${callbackName}`;
+    )}&v=beta&libraries=places,geometry&language=de&region=CH&callback=${callbackName}`;
     script.onerror = () => {
       delete win[callbackName];
       loadPromise = null;
@@ -78,6 +78,55 @@ function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): nu
       Math.cos((lat2 * Math.PI) / 180) *
       Math.sin(dLng / 2) ** 2;
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+/**
+ * Curve-preserving Douglas-Peucker path simplification (Komoot-style):
+ * keeps straightaways compact while preserving every hairpin, roundabout, and road bend.
+ */
+export function simplifyPathDouglasPeucker<T extends { lat: number; lng: number }>(
+  points: T[],
+  toleranceMeters = 3.5
+): T[] {
+  if (points.length <= 2) return points;
+  const cosLat = Math.cos((points[Math.floor(points.length / 2)].lat * Math.PI) / 180);
+  const metersPerDegLat = 111320;
+  const metersPerDegLng = 111320 * Math.max(0.2, cosLat);
+
+  const perpDistM = (p: T, a: T, b: T): number => {
+    const px = (p.lng - a.lng) * metersPerDegLng;
+    const py = (p.lat - a.lat) * metersPerDegLat;
+    const bx = (b.lng - a.lng) * metersPerDegLng;
+    const by = (b.lat - a.lat) * metersPerDegLat;
+    const lenSq = bx * bx + by * by;
+    if (lenSq < 1e-6) return Math.hypot(px, py);
+    const t = Math.max(0, Math.min(1, (px * bx + py * by) / lenSq));
+    return Math.hypot(px - t * bx, py - t * by);
+  };
+
+  const keep = new Uint8Array(points.length);
+  keep[0] = 1;
+  keep[points.length - 1] = 1;
+
+  const stack: Array<[number, number]> = [[0, points.length - 1]];
+  while (stack.length > 0) {
+    const [start, end] = stack.pop()!;
+    let maxDist = 0;
+    let maxIdx = -1;
+    for (let i = start + 1; i < end; i++) {
+      const d = perpDistM(points[i], points[start], points[end]);
+      if (d > maxDist) {
+        maxDist = d;
+        maxIdx = i;
+      }
+    }
+    if (maxDist > toleranceMeters && maxIdx !== -1) {
+      keep[maxIdx] = 1;
+      stack.push([start, maxIdx], [maxIdx, end]);
+    }
+  }
+
+  return points.filter((_, idx) => keep[idx] === 1);
 }
 
 export function computeBearingDeg(lat1: number, lng1: number, lat2: number, lng2: number): number {
@@ -366,10 +415,21 @@ export async function buildGoogleCyclingRoute(
         directionsResult = await requestLegacy(gmaps.TravelMode.DRIVING);
       }
       const routeObj = directionsResult.routes[0];
-      rawPath = (routeObj.overview_path || []).map((pt: any) => ({
-        lat: pt.lat(),
-        lng: pt.lng(),
-      }));
+      const stepPath: Array<{ lat: number; lng: number }> = [];
+      (routeObj.legs || []).forEach((leg: any) => {
+        (leg.steps || []).forEach((st: any) => {
+          (st.path || []).forEach((pt: any) => {
+            stepPath.push({ lat: pt.lat(), lng: pt.lng() });
+          });
+        });
+      });
+      rawPath =
+        stepPath.length >= 2
+          ? stepPath
+          : (routeObj.overview_path || []).map((pt: any) => ({
+              lat: pt.lat(),
+              lng: pt.lng(),
+            }));
       routeSummary = routeObj.summary;
     } catch (legacyErr: any) {
       // 3. Year-round OSRM road-geometry fallback (essential for Swiss Alpine passes closed in winter!)
@@ -403,22 +463,48 @@ export async function buildGoogleCyclingRoute(
     throw new Error('Keine gültige Strassenverbindung zwischen den gewählten Punkten gefunden.');
   }
 
-  // Downsample path to <= 180 vertices for crisp hairpins & accurate elevation lookup
-  const step = Math.max(1, Math.floor(rawPath.length / 176));
-  const pathForElevation = rawPath.filter(
-    (_, idx) => idx % step === 0 || idx === rawPath.length - 1
+  // Komoot-style curve-preserving geometry: keep EVERY hairpin, roundabout & bend intact!
+  let exactPath = simplifyPathDouglasPeucker(rawPath, 3.5);
+  if (exactPath.length > 1600) {
+    exactPath = simplifyPathDouglasPeucker(rawPath, 6.0);
+  }
+  if (exactPath.length > 2200) {
+    exactPath = simplifyPathDouglasPeucker(rawPath, 10.0);
+  }
+
+  // Compute cumulative distance along the exact road geometry
+  const cumDistKm: number[] = [0];
+  let totalKm = 0;
+  for (let i = 1; i < exactPath.length; i++) {
+    totalKm += haversineKm(
+      exactPath[i - 1].lat,
+      exactPath[i - 1].lng,
+      exactPath[i].lat,
+      exactPath[i].lng
+    );
+    cumDistKm.push(totalKm);
+  }
+
+  // Separate elevation lookup (~180 samples along distance) — NEVER overwrites road coordinates!
+  const elevQueryStep = Math.max(1, Math.floor(exactPath.length / 176));
+  const elevQueryPath = exactPath.filter(
+    (_, idx) => idx % elevQueryStep === 0 || idx === exactPath.length - 1
+  );
+  const elevQueryDists = cumDistKm.filter(
+    (_, idx) => idx % elevQueryStep === 0 || idx === exactPath.length - 1
   );
 
-  let sampledCoords: Array<{ lat: number; lng: number; eleM: number }> = [];
+  let elevProfile: Array<{ distKm: number; eleM: number }> = [];
 
   // 1. Try Google ElevationService (supports up to 512 samples)
   try {
     const elevator = new gmaps.ElevationService();
+    const sampleCount = Math.min(200, Math.max(60, elevQueryPath.length));
     const elevResults: any[] = await new Promise((resolve, reject) => {
       elevator.getElevationAlongPath(
         {
-          path: pathForElevation,
-          samples: Math.min(180, Math.max(60, pathForElevation.length)),
+          path: elevQueryPath,
+          samples: sampleCount,
         },
         (results: any[], status: string) => {
           if (status === 'OK' && Array.isArray(results) && results.length >= 2) {
@@ -429,70 +515,103 @@ export async function buildGoogleCyclingRoute(
         }
       );
     });
-    sampledCoords = elevResults.map((r: any) => ({
-      lat: r.location.lat(),
-      lng: r.location.lng(),
-      eleM: Math.round(r.elevation),
+    const maxD = Math.max(0.01, totalKm);
+    elevProfile = elevResults.map((r: any, i: number) => ({
+      distKm: (i / Math.max(1, elevResults.length - 1)) * maxD,
+      eleM: Number(r.elevation) || 500,
     }));
   } catch {
-    // 2. Seamless Open-Meteo Elevation fallback so elevation profile always works
+    // 2. Seamless Open-Meteo Elevation fallback (chunked <= 95 coords per request)
     try {
-      const lats = pathForElevation.map((p) => p.lat.toFixed(5)).join(',');
-      const lngs = pathForElevation.map((p) => p.lng.toFixed(5)).join(',');
-      const eleRes = await fetch(
-        `https://api.open-meteo.com/v1/elevation?latitude=${lats}&longitude=${lngs}`
-      );
-      const eleJson = await eleRes.json();
-      if (Array.isArray(eleJson?.elevation) && eleJson.elevation.length === pathForElevation.length) {
-        sampledCoords = pathForElevation.map((pt, i) => ({
-          lat: pt.lat,
-          lng: pt.lng,
-          eleM: Math.round(Number(eleJson.elevation[i]) || 500),
+      const chunkSize = 95;
+      const fetchedElevations: number[] = [];
+      for (let start = 0; start < elevQueryPath.length; start += chunkSize) {
+        const chunk = elevQueryPath.slice(start, start + chunkSize);
+        const lats = chunk.map((p) => p.lat.toFixed(5)).join(',');
+        const lngs = chunk.map((p) => p.lng.toFixed(5)).join(',');
+        const eleRes = await fetch(
+          `https://api.open-meteo.com/v1/elevation?latitude=${lats}&longitude=${lngs}`
+        );
+        const eleJson = await eleRes.json();
+        if (Array.isArray(eleJson?.elevation) && eleJson.elevation.length === chunk.length) {
+          fetchedElevations.push(...eleJson.elevation.map((v: any) => Number(v) || 500));
+        } else {
+          throw new Error('Open-Meteo mismatch');
+        }
+      }
+      if (fetchedElevations.length === elevQueryPath.length) {
+        elevProfile = elevQueryDists.map((d, i) => ({
+          distKm: d,
+          eleM: fetchedElevations[i],
         }));
       }
     } catch {
-      // ignore
-    }
-    if (sampledCoords.length === 0) {
-      sampledCoords = pathForElevation.map((pt) => ({
-        lat: pt.lat,
-        lng: pt.lng,
-        eleM: 500,
-      }));
+      // ignore and fall back to flat 500 m below
     }
   }
 
-  // Compute cumulative distance & smoothed grade %
+  // Helper: linearly interpolate elevation at any distance along the exact road geometry
+  const interpolateEleAtDist = (dKm: number): number => {
+    if (elevProfile.length === 0) return 500;
+    if (dKm <= elevProfile[0].distKm) return elevProfile[0].eleM;
+    const last = elevProfile[elevProfile.length - 1];
+    if (dKm >= last.distKm) return last.eleM;
+    let lo = 0;
+    let hi = elevProfile.length - 1;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (elevProfile[mid].distKm <= dKm) lo = mid;
+      else hi = mid;
+    }
+    const a = elevProfile[lo];
+    const b = elevProfile[hi];
+    const span = Math.max(1e-6, b.distKm - a.distKm);
+    const t = (dKm - a.distKm) / span;
+    return a.eleM + (b.eleM - a.eleM) * t;
+  };
+
+  // Compute exact road RoutePoints with interpolated elevation & rolling ~80 m smoothed grade %
+  const rawElems = exactPath.map((pt, idx) => ({
+    lat: pt.lat,
+    lng: pt.lng,
+    distKm: cumDistKm[idx],
+    eleM: interpolateEleAtDist(cumDistKm[idx]),
+  }));
+
   const points: RoutePoint[] = [];
-  let totalKm = 0;
   let elevGain = 0;
   let maxGrade = 0;
 
-  sampledCoords.forEach((pt, idx) => {
+  rawElems.forEach((pt, idx) => {
     if (idx === 0) {
       points.push({
         lat: pt.lat,
         lng: pt.lng,
-        eleM: pt.eleM,
+        eleM: Math.round(pt.eleM),
         distKm: 0,
         gradePct: 0,
       });
       return;
     }
-    const prev = points[idx - 1];
-    const segKm = Math.max(0.015, haversineKm(prev.lat, prev.lng, pt.lat, pt.lng));
-    totalKm += segKm;
-    const dEle = pt.eleM - prev.eleM;
-    if (dEle > 0) elevGain += dEle;
-    const rawGrade = (dEle / (segKm * 1000)) * 100;
+    const dEleStep = pt.eleM - rawElems[idx - 1].eleM;
+    if (dEleStep > 0) elevGain += dEleStep;
+
+    // Rolling ~80 m window so closely spaced hairpin vertices have silky-smooth grade %
+    let backIdx = idx - 1;
+    while (backIdx > 0 && pt.distKm - rawElems[backIdx].distKm < 0.08) {
+      backIdx--;
+    }
+    const winDistM = Math.max(20, (pt.distKm - rawElems[backIdx].distKm) * 1000);
+    const winEleM = pt.eleM - rawElems[backIdx].eleM;
+    const rawGrade = (winEleM / winDistM) * 100;
     const clampedGrade = Number(Math.max(-14, Math.min(20, rawGrade)).toFixed(1));
     if (clampedGrade > maxGrade) maxGrade = clampedGrade;
 
     points.push({
       lat: pt.lat,
       lng: pt.lng,
-      eleM: pt.eleM,
-      distKm: Number(totalKm.toFixed(2)),
+      eleM: Math.round(pt.eleM),
+      distKm: Number(pt.distKm.toFixed(3)),
       gradePct: clampedGrade,
     });
   });

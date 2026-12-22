@@ -24,6 +24,7 @@ import {
   buildGoogleCyclingRoute,
   loadGoogleMapsApi,
   searchGooglePlaces,
+  simplifyPathDouglasPeucker,
   snapClassicRouteToRoads,
   type GooglePlaceSuggestion,
   type MapWaypoint,
@@ -75,12 +76,20 @@ function parseSimpleGpx(xmlText: string, fileName: string): VirtualRoute | null 
     const trkpts = Array.from(doc.querySelectorAll('trkpt'));
     if (trkpts.length < 2) return null;
 
-    const step = Math.max(1, Math.floor(trkpts.length / 90));
-    const sampled = trkpts.filter((_, idx) => idx % step === 0 || idx === trkpts.length - 1);
-    const points: RoutePoint[] = [];
-    let totalKm = 0;
-    let elevGain = 0;
-    let maxGrade = 0;
+    const rawPts = trkpts.map((el) => ({
+      lat: parseFloat(el.getAttribute('lat') || '0'),
+      lng: parseFloat(el.getAttribute('lon') || '0'),
+      eleM: parseFloat(el.querySelector('ele')?.textContent || '500'),
+    }));
+
+    // Curve-preserving Douglas-Peucker simplification (never cuts hairpins!)
+    let simplified = simplifyPathDouglasPeucker(rawPts, 3.5);
+    if (simplified.length > 1600) {
+      simplified = simplifyPathDouglasPeucker(rawPts, 6.5);
+    }
+    if (simplified.length > 2200) {
+      simplified = simplifyPathDouglasPeucker(rawPts, 11);
+    }
 
     const haversine = (lat1: number, lng1: number, lat2: number, lng2: number) => {
       const R = 6371;
@@ -94,22 +103,49 @@ function parseSimpleGpx(xmlText: string, fileName: string): VirtualRoute | null 
       return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
     };
 
-    sampled.forEach((el, idx) => {
-      const lat = parseFloat(el.getAttribute('lat') || '0');
-      const lng = parseFloat(el.getAttribute('lon') || '0');
-      const eleM = Math.round(parseFloat(el.querySelector('ele')?.textContent || '500'));
+    const cumDist: number[] = [0];
+    let totalKm = 0;
+    for (let i = 1; i < simplified.length; i++) {
+      const segKm = haversine(
+        simplified[i - 1].lat,
+        simplified[i - 1].lng,
+        simplified[i].lat,
+        simplified[i].lng
+      );
+      totalKm += segKm;
+      cumDist.push(totalKm);
+    }
+
+    const points: RoutePoint[] = [];
+    let elevGain = 0;
+    let maxGrade = 0;
+
+    simplified.forEach((pt, idx) => {
+      const eleM = Math.round(pt.eleM);
       if (idx === 0) {
-        points.push({ lat, lng, eleM, distKm: 0, gradePct: 0 });
-      } else {
-        const prev = points[points.length - 1];
-        const segKm = Math.max(0.02, haversine(prev.lat, prev.lng, lat, lng));
-        totalKm += segKm;
-        const dEle = eleM - prev.eleM;
-        if (dEle > 0) elevGain += dEle;
-        const gradePct = Number(Math.max(-12, Math.min(18, (dEle / (segKm * 1000)) * 100)).toFixed(1));
-        if (gradePct > maxGrade) maxGrade = gradePct;
-        points.push({ lat, lng, eleM, distKm: Number(totalKm.toFixed(2)), gradePct });
+        points.push({ lat: pt.lat, lng: pt.lng, eleM, distKm: 0, gradePct: 0 });
+        return;
       }
+      const dEleStep = pt.eleM - simplified[idx - 1].eleM;
+      if (dEleStep > 0) elevGain += dEleStep;
+
+      // Rolling ~80 m window for smooth, realistic grade %
+      let backIdx = idx - 1;
+      while (backIdx > 0 && cumDist[idx] - cumDist[backIdx] < 0.08) {
+        backIdx--;
+      }
+      const winDistM = Math.max(20, (cumDist[idx] - cumDist[backIdx]) * 1000);
+      const winEleM = pt.eleM - simplified[backIdx].eleM;
+      const gradePct = Number(Math.max(-14, Math.min(20, (winEleM / winDistM) * 100)).toFixed(1));
+      if (gradePct > maxGrade) maxGrade = gradePct;
+
+      points.push({
+        lat: pt.lat,
+        lng: pt.lng,
+        eleM,
+        distKm: Number(cumDist[idx].toFixed(3)),
+        gradePct,
+      });
     });
 
     const avgGradePct = Number(((elevGain / Math.max(100, totalKm * 1000)) * 100).toFixed(1));
