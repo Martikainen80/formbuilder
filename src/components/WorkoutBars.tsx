@@ -27,24 +27,39 @@ export const WorkoutBars: React.FC<WorkoutBarsProps> = ({
       <div className="workout-bars" style={{ height }}>
         {intervals.map((interval, idx) => {
           const widthPct = (interval.durationSec / totalSec) * 100;
+          const isRamp =
+            interval.startFtpPct !== undefined &&
+            interval.endFtpPct !== undefined &&
+            Math.abs(interval.startFtpPct - interval.endFtpPct) >= 0.03;
           const heightPct = Math.min(100, Math.max(22, (interval.targetFtpPct / 1.25) * 100));
+          const startH = isRamp
+            ? Math.min(100, Math.max(18, (interval.startFtpPct! / 1.25) * 100))
+            : heightPct;
+          const endH = isRamp
+            ? Math.min(100, Math.max(18, (interval.endFtpPct! / 1.25) * 100))
+            : heightPct;
           const color = ZONE_META[interval.zone].color;
           const isActive = activeIntervalIndex === idx;
           const isPast = activeIntervalIndex !== undefined && idx < activeIntervalIndex;
+          const pctLabel = isRamp
+            ? `${Math.round(interval.startFtpPct! * 100)} → ${Math.round(interval.endFtpPct! * 100)} % FTP`
+            : `${Math.round(interval.targetFtpPct * 100)} % FTP`;
 
           return (
             <div
               key={interval.id}
               className="workout-bar"
-              title={`${interval.name} · ${Math.round(interval.durationSec / 60)} min · ${Math.round(
-                interval.targetFtpPct * 100
-              )} % FTP`}
+              title={`${interval.name} · ${Math.round(interval.durationSec / 60)} min · ${pctLabel}`}
               style={{
                 width: `${widthPct}%`,
-                height: `${heightPct}%`,
+                height: isRamp ? '100%' : `${heightPct}%`,
                 backgroundColor: color,
+                clipPath: isRamp
+                  ? `polygon(0 ${100 - startH}%, 100% ${100 - endH}%, 100% 100%, 0 100%)`
+                  : undefined,
+                borderRadius: isRamp ? 0 : undefined,
                 opacity: activeIntervalIndex === undefined ? 0.85 : isActive ? 1 : isPast ? 0.35 : 0.65,
-                outline: isActive ? '1px solid rgba(255,255,255,0.65)' : 'none',
+                outline: !isRamp && isActive ? '1px solid rgba(255,255,255,0.65)' : 'none',
               }}
             />
           );

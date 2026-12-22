@@ -381,9 +381,27 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     };
   }, [workoutIntervals, elapsedSec]);
 
-  const targetWatts = Math.round(
-    profile.ftp * (currentInterval?.targetFtpPct ?? 0.6) * (ergBiasPct / 100)
-  );
+  const targetWatts = useMemo(() => {
+    if (!currentInterval) return Math.round(profile.ftp * 0.6 * (ergBiasPct / 100));
+    const hasRamp =
+      currentInterval.startFtpPct !== undefined &&
+      currentInterval.endFtpPct !== undefined;
+    let liveFtpPct = currentInterval.targetFtpPct;
+    if (hasRamp) {
+      const progress = Math.min(
+        1,
+        Math.max(
+          0,
+          (currentInterval.durationSec - intervalRemainingSec) /
+            Math.max(1, currentInterval.durationSec)
+        )
+      );
+      liveFtpPct =
+        currentInterval.startFtpPct! +
+        (currentInterval.endFtpPct! - currentInterval.startFtpPct!) * progress;
+    }
+    return Math.round(profile.ftp * liveFtpPct * (ergBiasPct / 100));
+  }, [currentInterval, intervalRemainingSec, profile.ftp, ergBiasPct]);
 
   const effectiveGradePct = useMemo(
     () =>

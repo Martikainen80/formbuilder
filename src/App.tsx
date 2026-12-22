@@ -697,6 +697,12 @@ export default function App() {
           intervals: wo.intervals.map((iv) => ({
             ...iv,
             targetFtpPct: Number(Math.max(0.4, Math.min(1.5, iv.targetFtpPct * factor)).toFixed(3)),
+            ...(iv.startFtpPct !== undefined
+              ? { startFtpPct: Number(Math.max(0.35, Math.min(1.5, iv.startFtpPct * factor)).toFixed(3)) }
+              : {}),
+            ...(iv.endFtpPct !== undefined
+              ? { endFtpPct: Number(Math.max(0.35, Math.min(1.5, iv.endFtpPct * factor)).toFixed(3)) }
+              : {}),
           })),
         };
       });

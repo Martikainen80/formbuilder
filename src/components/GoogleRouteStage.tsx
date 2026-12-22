@@ -1198,6 +1198,12 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                       const isDone = idx < hudWorkout.activeIntervalIndex;
                       const isActive = idx === hudWorkout.activeIntervalIndex;
                       const ivWatts = Math.round(hudWorkout.ftp * iv.targetFtpPct);
+                      const hasRamp =
+                        iv.startFtpPct !== undefined &&
+                        iv.endFtpPct !== undefined &&
+                        Math.abs(iv.startFtpPct - iv.endFtpPct) >= 0.03;
+                      const ivStartWatts = hasRamp ? Math.round(hudWorkout.ftp * iv.startFtpPct!) : ivWatts;
+                      const ivEndWatts = hasRamp ? Math.round(hudWorkout.ftp * iv.endFtpPct!) : ivWatts;
                       const zCol = getZoneColor(iv.zone);
                       const starVal = hudWorkout.intervalStars?.[idx];
                       return (
@@ -1271,7 +1277,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                               whiteSpace: 'nowrap',
                             }}
                           >
-                            {ivWatts} W
+                            {hasRamp ? `${ivStartWatts}→${ivEndWatts} W` : `${ivWatts} W`}
                           </strong>
                         </div>
                       );
@@ -1347,9 +1353,25 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                   </div>
 
                   <div className="mono" style={{ display: 'flex', gap: 10, flexWrap: 'wrap', fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                    <span>
-                      Ziel <strong style={{ color: '#38bdf8' }}>{Math.round(hudWorkout.ftp * activeInterval.targetFtpPct)} W</strong>
-                    </span>
+                    {(() => {
+                      const isRamp =
+                        activeInterval.startFtpPct !== undefined &&
+                        activeInterval.endFtpPct !== undefined &&
+                        Math.abs(activeInterval.startFtpPct - activeInterval.endFtpPct) >= 0.03;
+                      const liveW = hudTelemetry?.targetWatts || Math.round(hudWorkout.ftp * activeInterval.targetFtpPct);
+                      const startW = isRamp ? Math.round(hudWorkout.ftp * activeInterval.startFtpPct!) : liveW;
+                      const endW = isRamp ? Math.round(hudWorkout.ftp * activeInterval.endFtpPct!) : liveW;
+                      return (
+                        <span>
+                          Ziel <strong style={{ color: '#38bdf8' }}>{liveW} W</strong>
+                          {isRamp && (
+                            <span style={{ fontSize: 10.5, color: 'var(--text-tertiary)', marginLeft: 4 }}>
+                              ({startW}→{endW})
+                            </span>
+                          )}
+                        </span>
+                      );
+                    })()}
                     {activeInterval.cadenceTarget && (
                       <span>
                         Kadenz <strong style={{ color: '#fbbf24' }}>{activeInterval.cadenceTarget} RPM</strong>

@@ -118,7 +118,9 @@ export interface WorkoutInterval {
   id: string;
   name: string;
   durationSec: number;
-  targetFtpPct: number; // e.g., 0.88 = 88% FTP
+  targetFtpPct: number; // e.g., 0.88 = 88% FTP (or midpoint for ramps)
+  startFtpPct?: number; // optional ramp start % FTP (e.g. 0.45 for smooth Warm-up)
+  endFtpPct?: number; // optional ramp end % FTP (e.g. 0.72 for smooth Warm-up)
   cadenceTarget?: number;
   zone: 1 | 2 | 3 | 4 | 5 | 6;
   coachCue?: string;

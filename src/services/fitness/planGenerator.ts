@@ -308,10 +308,12 @@ function buildAdaptiveWorkout(
       id: `${id}-wu`,
       name: 'Warm-up',
       durationSec: wuSec,
-      targetFtpPct: 0.56,
+      targetFtpPct: 0.58,
+      startFtpPct: 0.45,
+      endFtpPct: slotType === 'recovery' ? 0.58 : 0.72,
       cadenceTarget: 88,
       zone: 1,
-      coachCue: 'Ruhig einrollen, Beine öffnen.',
+      coachCue: 'Sanft einrollen — die Watt steigen fliessend an, Beine und Kreislauf öffnen.',
     },
   ];
 
@@ -873,9 +875,12 @@ function buildAdaptiveWorkout(
     id: `${id}-cd`,
     name: 'Cool-down',
     durationSec: cdSec,
-    targetFtpPct: 0.48,
+    targetFtpPct: 0.5,
+    startFtpPct: slotType === 'recovery' ? 0.54 : 0.62,
+    endFtpPct: 0.4,
     cadenceTarget: 85,
     zone: 1,
+    coachCue: 'Sanft ausrollen — die Watt fallen stufenlos ab, Puls runterfahren.',
   });
 
   const actualDurationMin = Math.max(
