@@ -460,13 +460,22 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         }
 
         // Realistic road-cycling physics (Martin et al. / Zwift-equivalent model) — ALWAYS follows real route gradient!
-        const speedKmh = calculateRealisticSpeedKmh({
+        const targetSpeedKmh = calculateRealisticSpeedKmh({
           powerWatts: power,
           gradePct: grade,
           riderWeightKg: profile.weightKg,
           riderHeightCm: profile.heightCm,
           altitudeM: currentAltitudeM,
         });
+        // Smooth speed with light bike/rider inertia (EMA) so brief power or grade jitter feels natural
+        const rawSmoothedSpeed =
+          prev.elapsedSec === 0 && prev.speedKmh === 0
+            ? targetSpeedKmh
+            : prev.speedKmh * 0.65 + targetSpeedKmh * 0.35;
+        const speedKmh =
+          targetSpeedKmh === 0 && rawSmoothedSpeed < 0.8
+            ? 0
+            : Number(rawSmoothedSpeed.toFixed(1));
         const deltaKm = speedKmh / 3600;
         const nextDistKm = Number((prev.distanceKm + deltaKm).toFixed(3));
         const deltaEleM = grade > 0 ? deltaKm * 1000 * (grade / 100) : 0;
@@ -545,11 +554,12 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
             setIsRunning(true);
             setStatusMessage('Auto-Pause beendet — Fahrt läuft weiter.');
           }
+          // Intentionally ignore raw trainer flywheel speed (sample.speedKmh):
+          // road speed is computed exclusively via calculateRealisticSpeedKmh from power & route grade.
           setTelemetry((prev) => ({
             ...prev,
             powerWatts: sample.powerWatts ?? prev.powerWatts,
             cadenceRpm: sample.cadenceRpm ?? prev.cadenceRpm,
-            speedKmh: sample.speedKmh ?? prev.speedKmh,
             heartRateBpm: sample.heartRateBpm ?? prev.heartRateBpm,
           }));
         },
@@ -1356,6 +1366,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     recentHr30Ref.current = [];
     setTelemetry((prev) => ({
       ...prev,
+      speedKmh: 0,
       elapsedSec: 0,
       distanceKm: 0,
       elevationGainM: 0,
@@ -1411,6 +1422,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     recentHr30Ref.current = [];
     setTelemetry((prev) => ({
       ...prev,
+      speedKmh: 0,
       elapsedSec: 0,
       distanceKm: 0,
       elevationGainM: 0,
