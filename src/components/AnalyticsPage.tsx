@@ -5,6 +5,8 @@ import {
   ArrowRight,
   ArrowUpRight,
   Award,
+  Download,
+  ExternalLink,
   HeartPulse,
   Mountain,
   Route,
@@ -37,7 +39,10 @@ interface AnalyticsPageProps {
   onDeleteActivity?: (activityId: string) => void;
   onUpdateProfile: (next: RiderProfile) => void;
   onAdoptTierGoal: (goalStatement: string, targetFtp: number) => void;
-  onSyncStrava: (activityId: string) => void;
+  stravaLiveConnected?: boolean;
+  onSyncStrava: (activityId: string) => Promise<string | void> | void;
+  onDownloadTcx?: (activityId: string) => Promise<void> | void;
+  onOpenSettings?: () => void;
 }
 
 const TrendChart: React.FC<{
@@ -131,7 +136,10 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
   onDeleteActivity,
   onUpdateProfile,
   onAdoptTierGoal,
+  stravaLiveConnected = false,
   onSyncStrava,
+  onDownloadTcx,
+  onOpenSettings,
 }) => {
   const [chartTab, setChartTab] = useState<'efficiency' | 'pmc' | 'whoop'>('efficiency');
   const [historyFilter, setHistoryFilter] = useState<'all' | 'formbuilder' | 'whoop'>('all');
@@ -139,6 +147,9 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
   const [showGamification, setShowGamification] = useState(Boolean(openGamificationOnMount));
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [loadingFeedbackId, setLoadingFeedbackId] = useState<string | null>(null);
+  const [uploadingStravaId, setUploadingStravaId] = useState<string | null>(null);
+  const [downloadingTcxId, setDownloadingTcxId] = useState<string | null>(null);
+  const [stravaNotice, setStravaNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
     if (openGamificationOnMount) {
@@ -157,6 +168,43 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
       await onGenerateActivityFeedback(act);
     } finally {
       setLoadingFeedbackId(null);
+    }
+  };
+
+  const handleStravaUploadClick = async (act: RideActivity) => {
+    if (uploadingStravaId) return;
+    setStravaNotice(null);
+    if (!stravaLiveConnected) {
+      setStravaNotice({
+        kind: 'err',
+        text: 'Strava ist noch nicht verbunden — verbinde dein Konto zuerst in den Einstellungen (oder nutze TCX).',
+      });
+      return;
+    }
+    setUploadingStravaId(act.id);
+    try {
+      const msg = await onSyncStrava(act.id);
+      setStravaNotice({
+        kind: 'ok',
+        text: typeof msg === 'string' && msg ? msg : `"${act.title}" erfolgreich an Strava gesendet!`,
+      });
+    } catch (err: any) {
+      setStravaNotice({
+        kind: 'err',
+        text: err?.message || 'Strava-Upload fehlgeschlagen.',
+      });
+    } finally {
+      setUploadingStravaId(null);
+    }
+  };
+
+  const handleDownloadTcxClick = async (act: RideActivity) => {
+    if (!onDownloadTcx || downloadingTcxId) return;
+    setDownloadingTcxId(act.id);
+    try {
+      await onDownloadTcx(act.id);
+    } finally {
+      setDownloadingTcxId(null);
     }
   };
 
@@ -663,6 +711,38 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
           </div>
         </div>
 
+        {stravaNotice && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 10,
+              padding: '9px 12px',
+              marginBottom: 10,
+              borderRadius: 10,
+              fontSize: 12.5,
+              background:
+                stravaNotice.kind === 'ok'
+                  ? 'rgba(34, 197, 94, 0.12)'
+                  : 'rgba(252, 76, 2, 0.12)',
+              border:
+                stravaNotice.kind === 'ok'
+                  ? '1px solid rgba(34, 197, 94, 0.35)'
+                  : '1px solid rgba(252, 76, 2, 0.35)',
+              color: stravaNotice.kind === 'ok' ? '#86efac' : '#fdba74',
+            }}
+          >
+            <span>{stravaNotice.text}</span>
+            {!stravaLiveConnected && onOpenSettings && stravaNotice.kind === 'err' && (
+              <button type="button" className="btn btn-strava btn-sm" onClick={onOpenSettings}>
+                Zu Einstellungen
+              </button>
+            )}
+          </div>
+        )}
+
         <div className="list-stack">
           {filteredActivities.length === 0 ? (
             <div style={{ fontSize: 13, color: 'var(--text-tertiary)', padding: '12px 4px' }}>
@@ -671,6 +751,8 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
           ) : (
             filteredActivities.map((act) => {
               const isWhoopOnly = act.source === 'whoop';
+              const hasRealStravaId =
+                act.stravaSynced && /^\d+$/.test(act.stravaActivityId || '');
               const hasPower = act.normalizedPower > 40 && act.avgHr > 60;
               const ef = hasPower
                 ? Number((act.efficiencyFactor ?? act.normalizedPower / act.avgHr).toFixed(2))
@@ -742,19 +824,55 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
                       </button>
                     )}
 
-                    {!isWhoopOnly &&
-                      (act.stravaSynced ? (
-                        <span className="tag tag-green">Strava ✓</span>
-                      ) : (
-                        <button
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => onSyncStrava(act.id)}
-                          title="Als Strava-TCX exportieren"
-                        >
-                          <Share2 size={13} />
-                          Strava TCX
-                        </button>
-                      ))}
+                    {!isWhoopOnly && (
+                      <>
+                        {hasRealStravaId ? (
+                          <a
+                            href={`https://www.strava.com/activities/${act.stravaActivityId}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="tag tag-green"
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 4,
+                              textDecoration: 'none',
+                            }}
+                            title="Auf Strava öffnen"
+                          >
+                            Strava ✓
+                            <ExternalLink size={11} />
+                          </a>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-strava btn-sm"
+                            disabled={uploadingStravaId === act.id}
+                            onClick={() => handleStravaUploadClick(act)}
+                            title={
+                              stravaLiveConnected
+                                ? 'Direkt an dein Strava-Profil senden'
+                                : 'Zuerst Strava in den Einstellungen verbinden'
+                            }
+                          >
+                            <Share2 size={13} />
+                            {uploadingStravaId === act.id ? 'Sendet...' : 'An Strava'}
+                          </button>
+                        )}
+                        {onDownloadTcx && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            disabled={downloadingTcxId === act.id}
+                            onClick={() => handleDownloadTcxClick(act)}
+                            title="TCX-Datei herunterladen (für manuellen Strava/Garmin-Upload)"
+                          >
+                            <Download size={13} />
+                            {downloadingTcxId === act.id ? '...' : 'TCX'}
+                          </button>
+                        )}
+                      </>
+                    )}
 
                     {!isWhoopOnly && onDeleteActivity && (
                       confirmDeleteId === act.id ? (

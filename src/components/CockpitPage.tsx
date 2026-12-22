@@ -154,6 +154,9 @@ interface CockpitPageProps {
   onTrainerStateChange: (label: string, connected: boolean) => void;
   onSelectWorkout: (workout: StructuredWorkout) => void;
   onSaveActivity: (activity: RideActivity) => void;
+  onSaveActivityTrackpoints?: (activityId: string, trackpoints: RecordedTrackpoint[]) => void;
+  stravaLiveConnected?: boolean;
+  onOpenSettings?: () => void;
   onUpdateFtp?: (newFtp: number) => void;
   onRideActiveChange?: (summary: LiveRideSummary) => void;
 }
@@ -187,6 +190,9 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   onTrainerStateChange,
   onSelectWorkout,
   onSaveActivity,
+  onSaveActivityTrackpoints,
+  stravaLiveConnected = false,
+  onOpenSettings,
   onUpdateFtp,
   onRideActiveChange,
 }) => {
@@ -1315,12 +1321,16 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       stravaSynced: false,
     };
 
+    const recordedPoints = [...trackpointsRef.current];
     const tcx = buildStravaTcx(
       title,
-      trackpointsRef.current,
-      mode === 'sim' ? selectedRoute.points : undefined
+      recordedPoints,
+      selectedRoute.points
     );
     onSaveActivity(activity);
+    if (recordedPoints.length > 0) {
+      onSaveActivityTrackpoints?.(activity.id, recordedPoints);
+    }
     if (telemetry.distanceKm > 0.5 && telemetry.distanceKm < selectedRoute.distanceKm - 0.3) {
       onSaveRouteProgress(selectedRoute.id, telemetry.distanceKm);
     } else if (telemetry.distanceKm >= selectedRoute.distanceKm - 0.3) {
@@ -1817,6 +1827,11 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
 
   const handleSendToStrava = async () => {
     if (!lastSavedRide) return;
+    if (!stravaLiveConnected) {
+      setStatusMessage('Bitte zuerst unter Einstellungen mit Strava verbinden — danach klappt der 1-Klick-Upload.');
+      onOpenSettings?.();
+      return;
+    }
     setStravaUploading(true);
     try {
       const res = await uploadActivityToStrava(lastSavedRide.activity, lastSavedRide.tcx);
@@ -1828,9 +1843,11 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       onSaveActivity(updated);
       setLastSavedRide({ ...lastSavedRide, activity: updated });
       setStatusMessage(
-        res.mode === 'live'
-          ? 'Erfolgreich direkt an Strava übertragen!'
-          : 'Strava-Sync im Demo-Modus bestätigt (für Live-Upload einfach Strava OAuth in den Einstellungen verbinden).'
+        res.duplicate
+          ? 'Diese Fahrt war bereits auf Strava vorhanden und wurde verknüpft.'
+          : res.processing
+          ? 'An Strava gesendet — Strava verarbeitet die Datei gerade im Hintergrund.'
+          : 'Erfolgreich direkt an Strava übertragen!'
       );
     } catch (err: any) {
       setStatusMessage(err?.message || 'Strava-Upload fehlgeschlagen.');
@@ -2437,19 +2454,35 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
                 <Download size={14} />
                 TCX herunterladen
               </button>
-              <button
-                id="btn-send-strava"
-                className="btn btn-strava btn-sm"
-                onClick={handleSendToStrava}
-                disabled={stravaUploading || lastSavedRide.activity.stravaSynced}
-              >
-                <Share2 size={14} />
-                {lastSavedRide.activity.stravaSynced
-                  ? 'Auf Strava gesendet ✓'
-                  : stravaUploading
-                  ? 'Sende an Strava...'
-                  : 'Direkt an Strava senden'}
-              </button>
+              {lastSavedRide.activity.stravaSynced &&
+              /^\d+$/.test(lastSavedRide.activity.stravaActivityId || '') ? (
+                <a
+                  href={`https://www.strava.com/activities/${lastSavedRide.activity.stravaActivityId}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn btn-strava btn-sm"
+                  style={{ textDecoration: 'none' }}
+                >
+                  <Share2 size={14} />
+                  Auf Strava öffnen ↗
+                </a>
+              ) : (
+                <button
+                  id="btn-send-strava"
+                  className="btn btn-strava btn-sm"
+                  onClick={handleSendToStrava}
+                  disabled={stravaUploading || lastSavedRide.activity.stravaSynced}
+                >
+                  <Share2 size={14} />
+                  {lastSavedRide.activity.stravaSynced
+                    ? 'Auf Strava gesendet ✓'
+                    : stravaUploading
+                    ? 'Sende an Strava...'
+                    : stravaLiveConnected
+                    ? 'Direkt an Strava senden'
+                    : 'Strava verbinden'}
+                </button>
+              )}
             </div>
           </div>
 

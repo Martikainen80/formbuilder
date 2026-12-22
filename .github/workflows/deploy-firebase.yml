@@ -18,14 +18,19 @@ jobs:
         env:
           HAS_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT != '' }}
           HAS_WHOOP: ${{ secrets.WHOOP_CLIENT_ID != '' && secrets.WHOOP_CLIENT_SECRET != '' }}
+          HAS_STRAVA: ${{ secrets.STRAVA_CLIENT_ID != '' && secrets.STRAVA_CLIENT_SECRET != '' }}
           PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID }}
         run: |
           if [ "$HAS_SA" != "true" ] || [ -z "$PROJECT_ID" ]; then
             echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "whoop_ready=false" >> "$GITHUB_OUTPUT"
+            echo "functions_ready=false" >> "$GITHUB_OUTPUT"
           else
             echo "ready=true" >> "$GITHUB_OUTPUT"
-            echo "whoop_ready=$HAS_WHOOP" >> "$GITHUB_OUTPUT"
+            if [ "$HAS_WHOOP" = "true" ] || [ "$HAS_STRAVA" = "true" ]; then
+              echo "functions_ready=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "functions_ready=false" >> "$GITHUB_OUTPUT"
+            fi
           fi
 
       - name: Checkout
@@ -62,24 +67,31 @@ jobs:
           projectId: ${{ vars.VITE_FIREBASE_PROJECT_ID }}
           channelId: live
 
-      - name: Authenticate to Google Cloud (for WHOOP Functions)
-        if: steps.check.outputs.ready == 'true' && steps.check.outputs.whoop_ready == 'true'
+      - name: Authenticate to Google Cloud (for Cloud Functions)
+        if: steps.check.outputs.ready == 'true' && steps.check.outputs.functions_ready == 'true'
         uses: google-github-actions/auth@v2
         with:
           credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
 
-      - name: Deploy Firestore Rules & WHOOP Cloud Functions
-        if: steps.check.outputs.ready == 'true' && steps.check.outputs.whoop_ready == 'true'
+      - name: Deploy Firestore Rules & Cloud Functions (WHOOP, Strava, Coach TTS)
+        if: steps.check.outputs.ready == 'true' && steps.check.outputs.functions_ready == 'true'
         env:
           FIREBASE_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID }}
           WHOOP_CLIENT_ID: ${{ secrets.WHOOP_CLIENT_ID }}
           WHOOP_CLIENT_SECRET: ${{ secrets.WHOOP_CLIENT_SECRET }}
+          STRAVA_CLIENT_ID: ${{ secrets.STRAVA_CLIENT_ID }}
+          STRAVA_CLIENT_SECRET: ${{ secrets.STRAVA_CLIENT_SECRET }}
         run: |
-          printf "WHOOP_CLIENT_ID=%s\nWHOOP_CLIENT_SECRET=%s\n" "$WHOOP_CLIENT_ID" "$WHOOP_CLIENT_SECRET" > functions/.env
+          {
+            [ -n "$WHOOP_CLIENT_ID" ] && printf "WHOOP_CLIENT_ID=%s\n" "$WHOOP_CLIENT_ID"
+            [ -n "$WHOOP_CLIENT_SECRET" ] && printf "WHOOP_CLIENT_SECRET=%s\n" "$WHOOP_CLIENT_SECRET"
+            [ -n "$STRAVA_CLIENT_ID" ] && printf "STRAVA_CLIENT_ID=%s\n" "$STRAVA_CLIENT_ID"
+            [ -n "$STRAVA_CLIENT_SECRET" ] && printf "STRAVA_CLIENT_SECRET=%s\n" "$STRAVA_CLIENT_SECRET"
+          } > functions/.env
           (cd functions && npm install && npm run build)
           npx --yes firebase-tools deploy \
             --project "$FIREBASE_PROJECT_ID" \
-            --only firestore:rules,functions:whoopOAuthStart,functions:whoopOAuthCallback,functions:whoopSync,functions:coachSpeak \
+            --only firestore:rules,functions:whoopOAuthStart,functions:whoopOAuthCallback,functions:whoopSync,functions:coachSpeak,functions:stravaOAuthStart,functions:stravaOAuthCallback,functions:stravaUpload \
             --force \
             --non-interactive
           rm -f functions/.env

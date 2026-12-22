@@ -80,6 +80,18 @@ import {
   syncWhoopLive,
   type WhoopWorkoutItem,
 } from './services/whoop/whoopService';
+import {
+  buildStravaTcx,
+  buildSummaryStravaTcx,
+  downloadTcxFile,
+  loadActivityTrackpoints,
+  loadStravaStatus,
+  saveActivityTrackpoints,
+  startStravaOAuth,
+  uploadActivityToStrava,
+  type RecordedTrackpoint,
+} from './services/strava/activityExport';
+import { SWISS_CLASSIC_ROUTES } from './data/swissClassicRoutes';
 import type { User } from 'firebase/auth';
 import type {
   CoachActionSummary,
@@ -283,6 +295,10 @@ export default function App() {
   const [whoopSyncing, setWhoopSyncing] = useState(false);
   const [whoopStatusMsg, setWhoopStatusMsg] = useState<string | null>(null);
 
+  const [stravaLiveConnected, setStravaLiveConnected] = useState(false);
+  const [stravaAthleteName, setStravaAthleteName] = useState<string | null>(null);
+  const [stravaStatusMsg, setStravaStatusMsg] = useState<string | null>(null);
+
   const applyWhoopResult = (
     history: WhoopDayMetric[],
     body?: { heightCm?: number; weightKg?: number; maxHr?: number } | null,
@@ -342,7 +358,7 @@ export default function App() {
     }
   };
 
-  // Subscribe to Firebase Auth & hydrate state + cached WHOOP data from Firestore on sign-in
+  // Subscribe to Firebase Auth & hydrate state + cached WHOOP/Strava data from Firestore on sign-in
   useEffect(() => {
     const unsub = subscribeToAuth(async (user) => {
       setAuthUser(user);
@@ -351,16 +367,19 @@ export default function App() {
       if (!user) {
         setCloudHydrated(false);
         setCloudSyncStatus('idle');
+        setStravaLiveConnected(false);
+        setStravaAthleteName(null);
         return;
       }
       setCloudSyncStatus('syncing');
       try {
-        const [remote, cachedWhoop] = await Promise.all([
+        const [remote, cachedWhoop, stravaStatus] = await Promise.all([
           loadCloudUserState(user.uid).catch((err) => {
             setAuthError(err?.message || 'Cloud-Daten konnten nicht geladen werden.');
             return null;
           }),
           loadCachedWhoopData(user.uid).catch(() => null),
+          loadStravaStatus(user.uid).catch(() => null),
         ]);
         if (remote) {
           if (remote.profile) setProfile((prev) => ({ ...prev, ...remote.profile }));
@@ -386,6 +405,10 @@ export default function App() {
         if (cachedWhoop && (cachedWhoop.connected || cachedWhoop.history.length > 0)) {
           applyWhoopResult(cachedWhoop.history, cachedWhoop.body, cachedWhoop.connected, cachedWhoop.workouts);
         }
+        if (stravaStatus?.connected) {
+          setStravaLiveConnected(true);
+          setStravaAthleteName(stravaStatus.athleteName ?? null);
+        }
         setCloudHydrated(true);
         setCloudSyncStatus('synced');
         setLastSyncedAt(new Date().toLocaleTimeString('de-CH', { hour: '2-digit', minute: '2-digit' }));
@@ -394,10 +417,35 @@ export default function App() {
         setAuthError(err?.message || 'Cloud-Daten konnten nicht geladen werden.');
       }
 
-      // Always handle WHOOP OAuth callback & trigger automatic live WHOOP refresh on app launch
+      // Handle WHOOP & Strava OAuth callbacks + trigger automatic live WHOOP refresh on app launch
       const params = new URLSearchParams(window.location.search);
       const whoopParam = params.get('whoop');
-      const whoopReason = params.get('reason');
+      const stravaParam = params.get('strava');
+      const oauthReason = params.get('reason');
+      if (stravaParam === 'connected') {
+        window.history.replaceState({}, '', window.location.pathname);
+        setActiveTab('settings');
+        loadStravaStatus(user.uid)
+          .then((st) => {
+            setStravaLiveConnected(Boolean(st?.connected ?? true));
+            setStravaAthleteName(st?.athleteName ?? null);
+            setStravaStatusMsg(
+              `Strava erfolgreich verbunden${st?.athleteName ? ` (${st.athleteName})` : ''}! Du kannst Fahrten jetzt direkt im Cockpit oder unter Analytics hochladen.`
+            );
+          })
+          .catch(() => {
+            setStravaLiveConnected(true);
+            setStravaStatusMsg('Strava erfolgreich verbunden!');
+          });
+      } else if (stravaParam === 'error') {
+        window.history.replaceState({}, '', window.location.pathname);
+        setActiveTab('settings');
+        setStravaStatusMsg(
+          oauthReason
+            ? `Strava-Anmeldung fehlgeschlagen: ${oauthReason}`
+            : 'Strava-Anmeldung wurde abgebrochen oder ist fehlgeschlagen.'
+        );
+      }
       if (whoopParam === 'connected') {
         window.history.replaceState({}, '', window.location.pathname);
         setActiveTab('settings');
@@ -406,8 +454,8 @@ export default function App() {
         window.history.replaceState({}, '', window.location.pathname);
         setActiveTab('settings');
         setWhoopStatusMsg(
-          whoopReason
-            ? `WHOOP-Anmeldung fehlgeschlagen: ${whoopReason}`
+          oauthReason
+            ? `WHOOP-Anmeldung fehlgeschlagen: ${oauthReason}`
             : 'WHOOP-Anmeldung wurde abgebrochen oder ist fehlgeschlagen.'
         );
       } else {
@@ -1074,12 +1122,53 @@ export default function App() {
     }));
   };
 
-  const handleSyncStrava = (activityId: string) => {
+  const handleSaveActivityTrackpoints = (activityId: string, trackpoints: RecordedTrackpoint[]) => {
+    if (!authUser) return;
+    saveActivityTrackpoints(authUser.uid, activityId, trackpoints).catch(() => {
+      // Non-critical background persistence — summary TCX fallback still works
+    });
+  };
+
+  const resolveActivityTcx = async (act: RideActivity): Promise<string> => {
+    if (authUser) {
+      const storedPoints = await loadActivityTrackpoints(authUser.uid, act.id).catch(() => null);
+      if (storedPoints && storedPoints.length > 0) {
+        return buildStravaTcx(act.title, storedPoints);
+      }
+    }
+    const allRoutes = [...SWISS_CLASSIC_ROUTES, ...customRoutes];
+    const matchingRoute = allRoutes.find(
+      (r) => r.name.toLowerCase() === act.title.toLowerCase()
+    );
+    return buildSummaryStravaTcx(act, matchingRoute?.points);
+  };
+
+  const handleSyncStrava = async (activityId: string): Promise<string> => {
+    const act = activities.find((a) => a.id === activityId);
+    if (!act) throw new Error('Aktivität nicht gefunden.');
+    const tcxXml = await resolveActivityTcx(act);
+    const res = await uploadActivityToStrava(act, tcxXml);
     setActivities((prev) =>
       prev.map((a) =>
-        a.id === activityId ? { ...a, stravaSynced: true, stravaActivityId: `strava-${Date.now()}` } : a
+        a.id === activityId
+          ? { ...a, stravaSynced: true, stravaActivityId: res.stravaActivityId }
+          : a
       )
     );
+    if (res.duplicate) {
+      return `"${act.title}" war bereits auf Strava vorhanden und wurde verknüpft.`;
+    }
+    if (res.processing) {
+      return `"${act.title}" an Strava gesendet — Strava verarbeitet die Datei gerade im Hintergrund.`;
+    }
+    return `"${act.title}" erfolgreich auf Strava hochgeladen!`;
+  };
+
+  const handleDownloadActivityTcx = async (activityId: string): Promise<void> => {
+    const act = activities.find((a) => a.id === activityId);
+    if (!act) return;
+    const tcxXml = await resolveActivityTcx(act);
+    downloadTcxFile(`${act.isoDate || act.date}_${act.title}`, tcxXml);
   };
 
   const wkg = (profile.ftp / profile.weightKg).toFixed(2);
@@ -1432,6 +1521,9 @@ export default function App() {
                   }}
                   onSelectWorkout={(w) => setSelectedWorkoutId(w.id)}
                   onSaveActivity={handleSaveActivity}
+                  onSaveActivityTrackpoints={handleSaveActivityTrackpoints}
+                  stravaLiveConnected={stravaLiveConnected}
+                  onOpenSettings={() => setActiveTab('settings')}
                   onUpdateFtp={(newFtp) =>
                     handleProfileUpdate({
                       ...profile,
@@ -1588,7 +1680,10 @@ export default function App() {
                     targetFtp,
                   }))
                 }
+                stravaLiveConnected={stravaLiveConnected}
                 onSyncStrava={handleSyncStrava}
+                onDownloadTcx={handleDownloadActivityTcx}
+                onOpenSettings={() => setActiveTab('settings')}
               />
             )}
 
@@ -1604,6 +1699,9 @@ export default function App() {
                 whoopLiveConnected={whoopLiveConnected}
                 whoopSyncing={whoopSyncing}
                 whoopStatusMsg={whoopStatusMsg}
+                stravaLiveConnected={stravaLiveConnected}
+                stravaAthleteName={stravaAthleteName}
+                stravaStatusMsg={stravaStatusMsg}
                 onGoogleSignIn={handleGoogleLogin}
                 onLinkPassword={handleLinkPassword}
                 onSignOut={async () => {
@@ -1618,6 +1716,13 @@ export default function App() {
                   startWhoopOAuth(authUser.uid);
                 }}
                 onSyncWhoop={handleSyncWhoopLive}
+                onConnectStrava={() => {
+                  if (!authUser) {
+                    setStravaStatusMsg('Bitte zuerst mit Google anmelden.');
+                    return;
+                  }
+                  startStravaOAuth(authUser.uid);
+                }}
                 onUpdateProfile={handleProfileUpdate}
                 onUpdateIntegrations={setIntegrations}
               />

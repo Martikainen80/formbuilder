@@ -21,6 +21,12 @@ const REDIRECT_URI = `https://${REGION}-formbuilder-caa85.cloudfunctions.net/who
 const WHOOP_SCOPES =
   'read:recovery read:cycles read:sleep read:workout read:profile read:body_measurement offline';
 
+const STRAVA_AUTH_URL = 'https://www.strava.com/oauth/authorize';
+const STRAVA_TOKEN_URL = 'https://www.strava.com/oauth/token';
+const STRAVA_UPLOADS_URL = 'https://www.strava.com/api/v3/uploads';
+const STRAVA_REDIRECT_URI = `https://${REGION}-formbuilder-caa85.cloudfunctions.net/stravaOAuthCallback`;
+const STRAVA_SCOPES = 'activity:write,read';
+
 interface WhoopTokenDoc {
   accessToken: string;
   refreshToken?: string;
@@ -522,5 +528,334 @@ export const coachSpeak = onRequest({ region: REGION, cors: true }, async (req, 
     res.status(lastStatus).json({ error: `TTS Fehler (${lastStatus}): ${lastErr.slice(0, 180)}` });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || 'Coach TTS Fehler' });
+  }
+});
+
+// ============================================================================
+// Strava OAuth 2.0 & Direct TCX Activity Upload
+// ============================================================================
+
+interface StravaTokenDoc {
+  accessToken: string;
+  refreshToken: string;
+  expiresAtMs: number;
+  athleteId?: number;
+  athleteName?: string;
+}
+
+async function getValidStravaAccessToken(uid: string): Promise<string> {
+  const clientId = process.env.STRAVA_CLIENT_ID;
+  const clientSecret = process.env.STRAVA_CLIENT_SECRET;
+  if (!clientId || !clientSecret) {
+    throw new Error('STRAVA_CLIENT_ID oder STRAVA_CLIENT_SECRET fehlt im Backend.');
+  }
+
+  const tokenRef = db.doc(`users/${uid}/private/strava`);
+  const snap = await tokenRef.get();
+  if (!snap.exists) {
+    throw new Error('Strava ist noch nicht verbunden — bitte zuerst in den Einstellungen mit Strava verbinden.');
+  }
+
+  const data = snap.data() as StravaTokenDoc;
+  if (data.accessToken && data.expiresAtMs > Date.now() + 60_000) {
+    return data.accessToken;
+  }
+
+  if (!data.refreshToken) {
+    throw new Error('Strava-Sitzung abgelaufen — bitte in den Einstellungen neu verbinden.');
+  }
+
+  const refreshRes = await fetch(STRAVA_TOKEN_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: clientId,
+      client_secret: clientSecret,
+      grant_type: 'refresh_token',
+      refresh_token: data.refreshToken,
+    }),
+  });
+
+  if (!refreshRes.ok) {
+    const errTxt = await refreshRes.text().catch(() => '');
+    throw new Error(`Strava Token-Refresh fehlgeschlagen (${refreshRes.status}): ${errTxt.slice(0, 140)}`);
+  }
+
+  const tokenJson = (await refreshRes.json()) as {
+    access_token: string;
+    refresh_token?: string;
+    expires_at?: number;
+    expires_in?: number;
+  };
+
+  const expiresAtMs = tokenJson.expires_at
+    ? tokenJson.expires_at * 1000
+    : Date.now() + (tokenJson.expires_in || 21600) * 1000;
+
+  await tokenRef.set(
+    {
+      accessToken: tokenJson.access_token,
+      refreshToken: tokenJson.refresh_token || data.refreshToken,
+      expiresAtMs,
+      updatedAt: FieldValue.serverTimestamp(),
+    },
+    { merge: true }
+  );
+
+  return tokenJson.access_token;
+}
+
+/**
+ * Step 1: Starts Strava OAuth 2.0 flow by storing a short-lived state and redirecting to Strava.
+ */
+export const stravaOAuthStart = onRequest({ region: REGION, cors: true }, async (req, res) => {
+  try {
+    const uid = String(req.query.uid || '').trim();
+    const clientId = process.env.STRAVA_CLIENT_ID;
+    if (!uid || !clientId) {
+      res.status(400).send('Fehlende uid oder STRAVA_CLIENT_ID Konfiguration.');
+      return;
+    }
+
+    const state = randomBytes(16).toString('hex');
+    await db.doc(`oauthStates/${state}`).set({
+      uid,
+      provider: 'strava',
+      createdAt: Date.now(),
+    });
+
+    const params = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: STRAVA_REDIRECT_URI,
+      response_type: 'code',
+      approval_prompt: 'auto',
+      scope: STRAVA_SCOPES,
+      state,
+    });
+
+    res.redirect(`${STRAVA_AUTH_URL}?${params.toString()}`);
+  } catch (err: any) {
+    res.status(500).send(err?.message || 'Strava OAuth Start Fehler');
+  }
+});
+
+/**
+ * Step 2: Strava OAuth 2.0 callback — exchanges code for tokens, stores status, redirects back to app.
+ */
+export const stravaOAuthCallback = onRequest({ region: REGION }, async (req, res) => {
+  try {
+    const oauthError = String(req.query.error || '');
+    if (oauthError) {
+      res.redirect(`${APP_BASE_URL}/?strava=error&reason=${encodeURIComponent(oauthError)}`);
+      return;
+    }
+
+    const code = String(req.query.code || '');
+    const state = String(req.query.state || '');
+    const clientId = process.env.STRAVA_CLIENT_ID;
+    const clientSecret = process.env.STRAVA_CLIENT_SECRET;
+
+    if (!code || !state || !clientId || !clientSecret) {
+      res.redirect(`${APP_BASE_URL}/?strava=error&reason=${encodeURIComponent('Fehlende OAuth-Parameter')}`);
+      return;
+    }
+
+    const stateRef = db.doc(`oauthStates/${state}`);
+    const stateSnap = await stateRef.get();
+    if (!stateSnap.exists) {
+      res.redirect(`${APP_BASE_URL}/?strava=error&reason=${encodeURIComponent('Ungültiger OAuth-State')}`);
+      return;
+    }
+
+    const stateData = stateSnap.data() as { uid?: string; provider?: string };
+    await stateRef.delete();
+
+    if (!stateData.uid || stateData.provider !== 'strava') {
+      res.redirect(`${APP_BASE_URL}/?strava=error&reason=${encodeURIComponent('Ungültiger OAuth-Provider')}`);
+      return;
+    }
+
+    const tokenRes = await fetch(STRAVA_TOKEN_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: clientId,
+        client_secret: clientSecret,
+        code,
+        grant_type: 'authorization_code',
+      }),
+    });
+
+    if (!tokenRes.ok) {
+      const errTxt = await tokenRes.text().catch(() => '');
+      res.redirect(
+        `${APP_BASE_URL}/?strava=error&reason=${encodeURIComponent(`Token (${tokenRes.status}) ${errTxt.slice(0, 80)}`)}`
+      );
+      return;
+    }
+
+    const tokenJson = (await tokenRes.json()) as {
+      access_token: string;
+      refresh_token: string;
+      expires_at?: number;
+      expires_in?: number;
+      athlete?: { id?: number; firstname?: string; lastname?: string; username?: string };
+    };
+
+    const expiresAtMs = tokenJson.expires_at
+      ? tokenJson.expires_at * 1000
+      : Date.now() + (tokenJson.expires_in || 21600) * 1000;
+
+    const athleteName =
+      [tokenJson.athlete?.firstname, tokenJson.athlete?.lastname].filter(Boolean).join(' ').trim() ||
+      tokenJson.athlete?.username ||
+      'Strava Athlet';
+    const athleteId = tokenJson.athlete?.id ?? null;
+
+    await db.doc(`users/${stateData.uid}/private/strava`).set({
+      accessToken: tokenJson.access_token,
+      refreshToken: tokenJson.refresh_token,
+      expiresAtMs,
+      athleteId,
+      athleteName,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    await db.doc(`users/${stateData.uid}/strava/status`).set({
+      connected: true,
+      athleteId,
+      athleteName,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    res.redirect(`${APP_BASE_URL}/?strava=connected`);
+  } catch (err: any) {
+    res.redirect(
+      `${APP_BASE_URL}/?strava=error&reason=${encodeURIComponent(String(err?.message || 'Callback Fehler').slice(0, 100))}`
+    );
+  }
+});
+
+/**
+ * Step 3: Authenticated TCX upload endpoint called from FormBuilder frontend.
+ */
+export const stravaUpload = onRequest({ region: REGION, cors: true }, async (req, res) => {
+  if (req.method === 'OPTIONS') {
+    res.status(204).send('');
+    return;
+  }
+
+  try {
+    const authHeader = req.headers.authorization || '';
+    const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+    if (!idToken) {
+      res.status(401).json({ error: 'Nicht angemeldet (Firebase ID Token fehlt).' });
+      return;
+    }
+
+    const decoded = await adminAuth.verifyIdToken(idToken);
+    const tcxXml = typeof req.body?.tcxXml === 'string' ? req.body.tcxXml.trim() : '';
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 120) : 'FormBuilder Ride';
+    const description =
+      typeof req.body?.description === 'string' ? req.body.description.trim().slice(0, 500) : '';
+    const externalId =
+      typeof req.body?.externalId === 'string' ? req.body.externalId.trim().slice(0, 80) : `fb-${Date.now()}`;
+    const sportType =
+      typeof req.body?.sportType === 'string' && req.body.sportType.trim()
+        ? req.body.sportType.trim()
+        : 'VirtualRide';
+
+    if (!tcxXml || !tcxXml.includes('<TrainingCenterDatabase')) {
+      res.status(400).json({ error: 'Ungültige oder leere TCX-Datei.' });
+      return;
+    }
+
+    const accessToken = await getValidStravaAccessToken(decoded.uid);
+
+    const form = new FormData();
+    form.append('file', new Blob([tcxXml], { type: 'application/xml' }), `${externalId}.tcx`);
+    form.append('data_type', 'tcx');
+    form.append('name', name);
+    if (description) form.append('description', description);
+    form.append('sport_type', sportType);
+    form.append('trainer', '1');
+    form.append('external_id', `${externalId}.tcx`);
+
+    const uploadRes = await fetch(STRAVA_UPLOADS_URL, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: form,
+    });
+
+    const uploadJson = (await uploadRes.json().catch(() => ({}))) as {
+      id?: number;
+      id_str?: string;
+      status?: string;
+      error?: string | null;
+      activity_id?: number | null;
+      message?: string;
+    };
+
+    if (!uploadRes.ok) {
+      const detail = uploadJson.error || uploadJson.message || `HTTP ${uploadRes.status}`;
+      res.status(uploadRes.status).json({ error: `Strava Upload fehlgeschlagen: ${detail}` });
+      return;
+    }
+
+    const uploadId = uploadJson.id_str || (uploadJson.id ? String(uploadJson.id) : '');
+    let activityId: string | null = uploadJson.activity_id ? String(uploadJson.activity_id) : null;
+    let statusText = uploadJson.status || '';
+    let errorText = uploadJson.error || null;
+
+    // Poll briefly (max ~5s) so Strava finishes processing the TCX and returns the real activity_id
+    if (uploadId && !activityId && !errorText) {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        await new Promise((r) => setTimeout(r, 1000));
+        const pollRes = await fetch(`${STRAVA_UPLOADS_URL}/${uploadId}`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        if (!pollRes.ok) break;
+        const pollJson = (await pollRes.json().catch(() => ({}))) as {
+          status?: string;
+          error?: string | null;
+          activity_id?: number | null;
+        };
+        statusText = pollJson.status || statusText;
+        errorText = pollJson.error || null;
+        if (pollJson.activity_id) {
+          activityId = String(pollJson.activity_id);
+          break;
+        }
+        if (errorText) break;
+      }
+    }
+
+    if (errorText) {
+      const dupMatch = errorText.match(/duplicate of activity\s+(\d+)/i);
+      if (dupMatch) {
+        res.status(200).json({
+          synced: true,
+          duplicate: true,
+          uploadId,
+          stravaActivityId: dupMatch[1],
+          status: 'Bereits auf Strava vorhanden.',
+        });
+        return;
+      }
+      res.status(400).json({ error: `Strava Verarbeitungsfehler: ${errorText}` });
+      return;
+    }
+
+    res.status(200).json({
+      synced: true,
+      uploadId,
+      stravaActivityId: activityId || uploadId || `strava-${Date.now()}`,
+      processing: !activityId,
+      status: statusText || 'Erfolgreich an Strava übertragen.',
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Strava Upload Fehler' });
   }
 });
