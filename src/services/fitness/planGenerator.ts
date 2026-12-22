@@ -849,6 +849,26 @@ function buildAdaptiveWorkout(
     }
   }
 
+  // If the requested target duration (durationMin) is longer than the fixed interval blocks + cool-down,
+  // fill the extra time cleanly with an aerobic Z2 endurance block before Cool-down!
+  const currentWithCdSec = intervals.reduce((s, iv) => s + iv.durationSec, 0) + cdSec;
+  const targetTotalSec = Math.max(20, Math.round(durationMin)) * 60;
+  const extraZ2Sec = targetTotalSec - currentWithCdSec;
+  if (extraZ2Sec >= 180 && slotType !== 'taper_opener') {
+    intervals.push({
+      id: `${id}-z2-ext`,
+      name: slotType === 'recovery' ? 'Lockeres Ausrollen Z1' : 'Aerobe Z2-Verlängerung',
+      durationSec: extraZ2Sec,
+      targetFtpPct: slotType === 'recovery' ? 0.56 : 0.67,
+      cadenceTarget: 88,
+      zone: slotType === 'recovery' ? 1 : 2,
+      coachCue:
+        slotType === 'recovery'
+          ? 'Ganz entspannt weiterkurbeln, Beine locker halten.'
+          : 'Sauber in Zone 2 weiterfahren — baut nach den Intervallen wertvolles aerobes Volumen auf.',
+    });
+  }
+
   intervals.push({
     id: `${id}-cd`,
     name: 'Cool-down',
