@@ -871,6 +871,26 @@ export default function App() {
             label: `${targetWo.scheduledDay ?? 'Heute'}: «${targetWo.title}» angepasst (${sign} % Ziel-Watt → ${nextScale} %)`,
           });
         }
+      } else if (act.type === 'set_workout_duration' && typeof act.durationMin === 'number' && !Number.isNaN(act.durationMin)) {
+        const targetDay = act.day && validDays.includes(act.day) ? act.day : todayKey;
+        const dayOrder: Record<WeekdayKey, number> = { Mo: 0, Di: 1, Mi: 2, Do: 3, Fr: 4, Sa: 5, So: 6 };
+        const todayOrder = (new Date().getDay() + 6) % 7;
+        const completedDaysWeek0 = new Set(
+          (plannedWeeks[0]?.workouts ?? [])
+            .filter((w) => w.completed && w.scheduledDay)
+            .map((w) => w.scheduledDay as WeekdayKey)
+        );
+        if (dayOrder[targetDay] >= todayOrder && !completedDaysWeek0.has(targetDay)) {
+          const clampedMin = Math.max(20, Math.min(240, Math.round(act.durationMin / 5) * 5));
+          setWeekOverrides((prev) => {
+            const base = prev[0] ?? defaultAvailability;
+            return { ...prev, 0: { ...base, [targetDay]: clampedMin } };
+          });
+          applied.push({
+            type: 'set_workout_duration',
+            label: `${targetDay}: Trainingsdauer auf ${clampedMin} min angepasst`,
+          });
+        }
       } else if (act.type === 'update_ftp') {
         const nextFtp =
           typeof act.newFtpWatts === 'number' && !Number.isNaN(act.newFtpWatts)

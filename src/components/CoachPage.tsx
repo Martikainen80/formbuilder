@@ -184,6 +184,15 @@ export const CoachPage: React.FC<CoachPageProps> = ({
         ? `${wo.scheduledDay ?? 'Heute'} · «${wo.title}» (${wo.durationMin} min) — Ziel-Watt um ${sign} % anpassen`
         : `Heutiges Training — Ziel-Watt um ${sign} % anpassen`;
     }
+    if (act.type === 'set_workout_duration' && typeof act.durationMin === 'number') {
+      const targetDay = act.day ?? todayKey;
+      const week0 = plannedWeeks[0];
+      const wo = week0?.workouts.find((w) => w.scheduledDay === targetDay);
+      const mins = Math.max(20, Math.min(240, Math.round(act.durationMin / 5) * 5));
+      return wo
+        ? `${targetDay} · «${wo.title}» — Dauer von ${wo.durationMin} min auf ${mins} min anpassen`
+        : `${targetDay}: Trainingsdauer auf ${mins} min setzen`;
+    }
     if (act.type === 'update_ftp') {
       const nextFtp =
         typeof act.newFtpWatts === 'number'

@@ -25,6 +25,7 @@ export interface CoachActionPayload {
     | 'add_memory'
     | 'update_weekly_focus'
     | 'adjust_workout_intensity'
+    | 'set_workout_duration'
     | 'update_ftp';
   weekIndex?: number; // 0 = current week, 1 = next week
   changes?: Partial<Record<WeekdayKey, number>>;
@@ -35,6 +36,7 @@ export interface CoachActionPayload {
   targetTss?: number;
   day?: WeekdayKey; // e.g. 'Sa' (omitted = today)
   deltaPct?: number; // e.g. -7 for -7% intensity or FTP
+  durationMin?: number; // e.g. 75 for extending/shortening a workout to 75 min
   newFtpWatts?: number; // exact FTP target in watts
   reason?: string;
 }
@@ -377,6 +379,7 @@ dann hänge ganz am Ende deiner Antwort einen \`\`\`coach_actions\`\`\` JSON-Arr
 \`\`\`coach_actions
 [
   { "type": "update_week_availability", "weekIndex": 0, "changes": { "Mi": 0, "Do": 75, "So": 150 } },
+  { "type": "set_workout_duration", "day": "Di", "durationMin": 75, "reason": "Heutiges Training auf 75 min verlängern" },
   { "type": "adjust_workout_intensity", "deltaPct": -7, "reason": "Heute 7 % reduzierte Ziel-Watt" },
   { "type": "update_ftp", "deltaPct": -7 },
   { "type": "add_memory", "noteCategory": "schedule", "noteText": "Mittwochs diese Woche geschäftlich unterwegs; bevorzugt lange Ausfahrten am Sonntag." }
@@ -384,9 +387,9 @@ dann hänge ganz am Ende deiner Antwort einen \`\`\`coach_actions\`\`\` JSON-Arr
 \`\`\`
 WICHTIGE AKTION- & RÜCKFRAGE-REGELN:
 - **IMMER ZUERST KLÄREN:** Wenn nicht 100 % eindeutig ist, *welches* Training angepasst werden soll (z. B. heutiges Training vs. ein anderer Tag diese Woche vs. dauerhafte Profil-FTP), frage zuerst kurz und konkret nach, welches Training gemeint ist — und hänge in diesem Fall noch KEINEN \`coach_actions\`-Block an!
-- **VORSCHLAG STATT STILLES ÄNDERN:** Alle Plan-, Trainings- und FTP-Änderungen aus \`coach_actions\` werden dem Athleten als **Bestätigungs-Karte mit «Anpassen»-Button** angezeigt. Formuliere deine Antwort deshalb immer als klaren Vorschlag mit Frage (z. B. *"Soll ich das heutige Training «...» um −7 % senken? Bestätige einfach unten mit einem Klick."*) — behaupte NIE, es sei schon im Hintergrund geändert worden.
+- **VORSCHLAG STATT STILLES ÄNDERN:** Alle Plan-, Trainings- und FTP-Änderungen aus \`coach_actions\` werden dem Athleten als **Bestätigungs-Karte mit «Jetzt anpassen»-Button** angezeigt. Formuliere deine Antwort deshalb immer als klaren Vorschlag (z. B. *"Soll ich das heutige Training auf 75 min verlängern? Klick einfach unten auf «Jetzt anpassen»."*) — behaupte NIE, es sei schon im Hintergrund geändert worden.
 - **VERGANGENE & ABSOLVIERTE TAGE SIND TABU:** Ändere bei Wochen-Anpassungen (\`weekIndex: 0\`) NIEMALS Tage, die bereits vorbei sind oder an denen schon ein Training absolviert wurde — plane immer nur ab heute (falls noch offen) und für kommende Tage der Woche um!
-- Wenn konkret klar ist, welches Training angepasst werden soll, hänge \`{ "type": "adjust_workout_intensity", "day": "Sa", "deltaPct": -7, "reason": "..." }\` (oder \`update_ftp\`, \`update_week_availability\`) im \`coach_actions\`-Block an.
+- Wenn konkret klar ist, welches Training verlängert/verkürzt oder in der Intensität angepasst werden soll, MUSST du den passenden \`coach_actions\`-Block (\`set_workout_duration\`, \`adjust_workout_intensity\`, \`update_ftp\` oder \`update_week_availability\`) anhängen!
 Gültige Wochentage in "changes" / "day": "Mo", "Di", "Mi", "Do", "Fr", "Sa", "So" (Wert in "changes" = Minuten als Zahl, 0 = Ruhetag).
 Gültige "noteCategory": "preference" | "health" | "goal" | "feedback" | "schedule".
 
@@ -430,18 +433,19 @@ function extractStructuredExtras(rawText: string): {
   let workout: StructuredWorkout | undefined;
   const actions: CoachActionPayload[] = [];
 
-  const actionsMatch = cleanText.match(/```coach_actions\s*([\s\S]*?)```/i);
+  const actionsMatch =
+    cleanText.match(/```coach_actions\s*([\s\S]*?)```/i) ??
+    cleanText.match(/```json\s*(\[[\s\S]*?"type"[\s\S]*?\])\s*```/i);
   if (actionsMatch) {
     cleanText = cleanText.replace(actionsMatch[0], '');
     try {
       const parsed = JSON.parse(actionsMatch[1]);
-      if (Array.isArray(parsed)) {
-        parsed.forEach((item) => {
-          if (item && typeof item.type === 'string') {
-            actions.push(item as CoachActionPayload);
-          }
-        });
-      }
+      const list = Array.isArray(parsed) ? parsed : parsed && typeof parsed === 'object' ? [parsed] : [];
+      list.forEach((item) => {
+        if (item && typeof item.type === 'string') {
+          actions.push(item as CoachActionPayload);
+        }
+      });
     } catch {
       // Ignore malformed optional actions block
     }
@@ -461,6 +465,91 @@ function extractStructuredExtras(rawText: string): {
   }
 
   return { cleanText: cleanText.trim(), workout, actions };
+}
+
+/**
+ * Safety net: if Gemini discusses/confirms a concrete workout duration, intensity %, or FTP change
+ * in natural prose but forgets to append the ```coach_actions JSON block, infer the exact proposal
+ * so the user ALWAYS gets the 1-click "Jetzt anpassen" confirmation card.
+ */
+function inferMissingCoachActions(
+  userPrompt: string,
+  coachText: string,
+  history: CoachMessage[]
+): CoachActionPayload[] {
+  const inferred: CoachActionPayload[] = [];
+  const todayKey = (['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'] as const)[new Date().getDay()];
+  const prevAssistantText =
+    [...history].reverse().find((m) => m.role === 'assistant')?.text ?? '';
+  const combined = `${userPrompt}\n${coachText}`;
+  const isUserConfirm = /^\s*(ja|yes|ok|okay|gerne|genau|mach|bitte|übernehmen|anpassen)\b/i.test(
+    userPrompt.trim()
+  );
+  const sourceText = isUserConfirm ? `${prevAssistantText}\n${coachText}` : combined;
+
+  // Detect target weekday if explicitly mentioned (otherwise default to today)
+  const dayMap: Array<[RegExp, WeekdayKey]> = [
+    [/\bmontag\b/i, 'Mo'],
+    [/\bdienstag\b/i, 'Di'],
+    [/\bmittwoch\b/i, 'Mi'],
+    [/\bdonnerstag\b/i, 'Do'],
+    [/\bfreitag\b/i, 'Fr'],
+    [/\bsamstag\b/i, 'Sa'],
+    [/\bsonntag\b/i, 'So'],
+  ];
+  let targetDay: WeekdayKey = todayKey;
+  for (const [re, dk] of dayMap) {
+    if (re.test(userPrompt)) {
+      targetDay = dk;
+      break;
+    }
+  }
+
+  // 1. Workout duration adjustment (e.g. "75min auf dem Bock", "auf 75 Minuten erweitern")
+  const durIntent =
+    /(verlängern|erweitern|verkürzen|anpassen|auf dem bock|trainieren|fahren|sattel|länge|dauer|umplanen)/i.test(
+      sourceText
+    );
+  const durMatch =
+    userPrompt.match(/\b(\d{2,3})\s*(?:min|minuten|m)\b/i) ??
+    (isUserConfirm || /angepasst|erweitern|verlängern|verkürzen/i.test(coachText)
+      ? sourceText.match(/(?:auf|gesamt|total|heute|sind)\s+(\d{2,3})\s*(?:min|minuten)\b/i)
+      : null);
+  if (durIntent && durMatch) {
+    const mins = Math.max(20, Math.min(240, Number(durMatch[1])));
+    if (!Number.isNaN(mins)) {
+      inferred.push({
+        type: 'set_workout_duration',
+        day: targetDay,
+        durationMin: mins,
+        reason: `Training auf ${mins} min anpassen`,
+      });
+    }
+  }
+
+  // 2. Workout intensity % adjustment (e.g. "um 7% senken", "10% leichter")
+  const pctMatch = sourceText.match(/([-+]?\d{1,2})\s*%\s*(?:senken|reduzieren|leichter|weniger|runter|erhöhen|härter|mehr|ziel-watt|watt|ftp)/i) ??
+    sourceText.match(/(?:senken|reduzieren|leichter|erhöhen|härter|anpassen)[^.\n]{0,28}?\b([-+]?\d{1,2})\s*%/i);
+  if (pctMatch) {
+    const rawNum = Math.abs(Number(pctMatch[1]));
+    if (rawNum >= 2 && rawNum <= 30) {
+      const isUp = /(erhöhen|härter|mehr|rauf|steigern|\+)/i.test(pctMatch[0]);
+      const deltaPct = isUp ? rawNum : -rawNum;
+      const isProfileFtp = /profil-ftp|meine ftp dauerhaft|dauerhaft.*ftp/i.test(userPrompt);
+      if (isProfileFtp) {
+        inferred.push({ type: 'update_ftp', deltaPct });
+      } else {
+        inferred.push({
+          type: 'adjust_workout_intensity',
+          day: targetDay,
+          deltaPct,
+          reason: `Ziel-Watt um ${deltaPct > 0 ? `+${deltaPct}` : deltaPct} % anpassen`,
+        });
+      }
+    }
+  }
+
+  return inferred;
 }
 
 /**
@@ -529,6 +618,10 @@ export async function askGeminiCoach(
 
       if (rawText && rawText.trim().length > 0) {
         const { cleanText, workout, actions } = extractStructuredExtras(rawText);
+        const hasPlanAction = actions.some((a) => a.type !== 'add_memory');
+        const finalActions = hasPlanAction
+          ? actions
+          : [...actions, ...inferMissingCoachActions(prompt, cleanText, history)];
         const verdict: CoachReply['readinessVerdict'] =
           context.latestWhoop.recoveryPct >= 67 && context.formSummary.tsb > -20
             ? 'push'
@@ -540,7 +633,7 @@ export async function askGeminiCoach(
           text: cleanText,
           readinessVerdict: verdict,
           suggestedWorkout: workout,
-          actions,
+          actions: finalActions,
           source: 'gemini-live',
         };
       }

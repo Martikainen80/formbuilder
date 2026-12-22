@@ -310,6 +310,7 @@ export interface CoachActionSummary {
     | 'add_memory'
     | 'update_weekly_focus'
     | 'adjust_workout_intensity'
+    | 'set_workout_duration'
     | 'update_ftp';
   label: string;
 }
