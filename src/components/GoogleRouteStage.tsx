@@ -1240,6 +1240,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                         isRunning={hudTelemetry?.isRunning ?? false}
                         coachSpeaking={Boolean(coachBannerText)}
                         coachBannerText={coachBannerText}
+                        googleMapsApiKey={apiKey}
                         height="100%"
                       />
                     </Suspense>

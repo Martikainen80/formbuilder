@@ -21,6 +21,7 @@ const SWISSTOPO_SWISSIMAGE_URL =
   'https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.swissimage/default/current/3857/{z}/{x}/{y}.jpeg';
 
 export type Swiss3DCameraMode = 'chase' | 'aero' | 'heli';
+export type Swiss3DWorldSource = 'swisstopo' | 'google';
 
 export interface Swiss3DWorldPrototypeProps {
   route: VirtualRoute;
@@ -32,6 +33,7 @@ export interface Swiss3DWorldPrototypeProps {
   isRunning: boolean;
   coachSpeaking: boolean;
   coachBannerText?: string | null;
+  googleMapsApiKey?: string;
   height: string | number;
 }
 
@@ -113,6 +115,7 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
   isRunning,
   coachSpeaking,
   coachBannerText,
+  googleMapsApiKey,
   height,
 }) => {
   const cesiumHostRef = useRef<HTMLDivElement | null>(null);
@@ -120,6 +123,8 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
 
   const [loadingMsg, setLoadingMsg] = useState<string | null>('Lade swisstopo 3D-Schweiz...');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [sourceNotice, setSourceNotice] = useState<string | null>(null);
+  const [worldSource, setWorldSource] = useState<Swiss3DWorldSource>('swisstopo');
   const [cameraMode, setCameraMode] = useState<Swiss3DCameraMode>('chase');
   const [showTrees, setShowTrees] = useState<boolean>(false);
   const [posture, setPosture] = useState<RiderPosture>('hoods');
@@ -172,16 +177,80 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
     return () => window.clearTimeout(t);
   }, [manualCoachCarUntil]);
 
-  // Cesium viewer + vegetation tileset refs for dynamic toggles & route updates
+  // Cesium viewer + tileset refs for dynamic toggles & route updates
   const viewerRef = useRef<any>(null);
   const routeEntityRef = useRef<any>(null);
+  const buildingsTilesetRef = useRef<any>(null);
+  const structuresTilesetRef = useRef<any>(null);
   const vegetationTilesetRef = useRef<any>(null);
+  const googleTilesetRef = useRef<any>(null);
+
+  // Toggle between free FormBuilder/swisstopo 3D world and optional Google Photorealistic 3D Tiles
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    const Cesium = (window as any).Cesium;
+    if (!viewer || !Cesium || viewer.isDestroyed()) return;
+
+    let cancelled = false;
+    const syncSource = async () => {
+      setSourceNotice(null);
+      if (worldSource === 'google') {
+        if (!googleMapsApiKey) {
+          setSourceNotice('Für Google 3D zuerst deinen Google Maps API-Key in den Einstellungen hinterlegen.');
+          setWorldSource('swisstopo');
+          return;
+        }
+        if (!googleTilesetRef.current) {
+          try {
+            const gTiles = await Cesium.Cesium3DTileset.fromUrl(
+              `https://tile.googleapis.com/v1/3dtiles/root.json?key=${encodeURIComponent(googleMapsApiKey)}`,
+              {
+                maximumScreenSpaceError: 18,
+                skipLevelOfDetail: true,
+                loadSiblings: false,
+                cullWithChildrenBounds: true,
+                cullRequestsWhileMoving: true,
+                cullRequestsWhileMovingMultiplier: 60,
+                foveatedScreenSpaceError: true,
+                foveatedConeSize: 0.3,
+                backFaceCulling: true,
+                cacheBytes: 128 * 1024 * 1024,
+              }
+            );
+            if (cancelled || viewer.isDestroyed()) return;
+            viewer.scene.primitives.add(gTiles);
+            googleTilesetRef.current = gTiles;
+          } catch {
+            if (!cancelled) {
+              setSourceNotice('Google 3D Tiles nicht erreichbar (ggf. «Map Tiles API» aktivieren) — bleibe auf swisstopo.');
+              setWorldSource('swisstopo');
+            }
+            return;
+          }
+        }
+        googleTilesetRef.current.show = true;
+        // Keep swisstopo globe enabled for accurate terrain height sampling, hide swisstopo buildings
+        if (buildingsTilesetRef.current) buildingsTilesetRef.current.show = false;
+        if (structuresTilesetRef.current) structuresTilesetRef.current.show = false;
+        if (vegetationTilesetRef.current) vegetationTilesetRef.current.show = false;
+      } else {
+        if (googleTilesetRef.current) googleTilesetRef.current.show = false;
+        if (buildingsTilesetRef.current) buildingsTilesetRef.current.show = true;
+        if (structuresTilesetRef.current) structuresTilesetRef.current.show = true;
+        if (vegetationTilesetRef.current) vegetationTilesetRef.current.show = showTrees;
+      }
+    };
+    void syncSource();
+    return () => {
+      cancelled = true;
+    };
+  }, [worldSource, googleMapsApiKey, showTrees]);
 
   // Toggle optional swisstopo 3D vegetation layer lazily
   useEffect(() => {
     const viewer = viewerRef.current;
     const Cesium = (window as any).Cesium;
-    if (!viewer || !Cesium) return;
+    if (!viewer || !Cesium || worldSource === 'google') return;
 
     let cancelled = false;
     const syncTrees = async () => {
@@ -220,7 +289,7 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [showTrees]);
+  }, [showTrees, worldSource]);
 
   // Update glowing 3D route polyline whenever selected route changes
   useEffect(() => {
@@ -274,8 +343,9 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
         const Cesium = await loadCesiumFromCdn();
         if (disposed || !cesiumHostRef.current || !threeHostRef.current) return;
 
-        // 1. Create Cesium Viewer with NO Cesium Ion dependency
+        // 1. Create Cesium Viewer with NO Cesium Ion dependency (scene3DOnly saves 2D/Columbus overhead)
         const viewer = new Cesium.Viewer(cesiumHostRef.current, {
+          scene3DOnly: true,
           baseLayer: false,
           geocoder: false,
           homeButton: false,
@@ -382,48 +452,142 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
             cacheBytes: 96 * 1024 * 1024,
           });
           if (!disposed && !viewer.isDestroyed()) {
-            // Solid opaque Swiss Alpine architecture shader: terracotta/slate roofs, sunlit walls, 550m cutoff
+            // FormBuilder Procedural Swiss Architecture Shader:
+            // Computes multi-story windows, frames, shutters, Swiss wood chalets, tile roofs & per-building variation on GPU!
             if (Cesium.CustomShader && Cesium.LightingModel) {
               try {
                 buildings.customShader = new Cesium.CustomShader({
                   lightingModel: Cesium.LightingModel.UNLIT,
                   fragmentShaderText: `
+                    float fbHash21(vec2 p) {
+                      p = fract(p * vec2(123.34, 456.21));
+                      p += dot(p, p + 45.32);
+                      return fract(p.x * p.y);
+                    }
+
                     void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
                       float camDist = length(fsInput.attributes.positionEC);
-                      if (camDist > 560.0) {
+                      if (camDist > 520.0) {
                         discard;
                       }
+
                       vec3 upWC = normalize(fsInput.attributes.positionWC);
                       vec3 normalWC = normalize(czm_inverseViewRotation * fsInput.attributes.normalEC);
                       float upDot = dot(normalWC, upWC);
 
-                      // Crisp sunny Alpine directional lighting
+                      // Sub-millimeter precision local coords rotated into world axes (zero ECEF float jitter!)
+                      vec3 relWC = mat3(czm_model) * fsInput.attributes.positionMC;
+                      float localH = dot(relWC, upWC);
+
+                      // Horizontal world basis for per-building hash & roof/wall UV coordinates
+                      vec3 eastRef = normalize(cross(vec3(0.0, 0.0, 1.0), upWC));
+                      vec3 northRef = cross(upWC, eastRef);
+                      vec2 groundXY = vec2(dot(relWC, eastRef), dot(relWC, northRef));
+                      vec2 bCell = floor(groundXY / 14.0);
+                      float bHash = fbHash21(bCell);
+                      float bHash2 = fbHash21(bCell + 19.7);
+
+                      vec3 rawTan = cross(upWC, normalWC);
+                      vec3 wallTan = length(rawTan) > 0.001 ? normalize(rawTan) : eastRef;
+                      float wallU = dot(relWC, wallTan);
+
+                      // Sunny Alpine directional lighting + cool sky shadow bounce
                       vec3 sunDir = normalize(vec3(0.45, 0.55, 0.70));
-                      float sunLight = 0.58 + 0.42 * max(dot(normalWC, sunDir), 0.0);
+                      float nDotL = max(dot(normalWC, sunDir), 0.0);
+                      vec3 lightColor = mix(vec3(0.54, 0.60, 0.70), vec3(1.06, 1.02, 0.96), nDotL);
 
                       vec3 baseColor;
                       if (upDot > 0.94) {
-                        // Flat modern roof -> dark alpine gravel/slate
-                        baseColor = vec3(0.36, 0.39, 0.43);
+                        // Flat modern roof: textured alpine gravel / dark slate with parapet detail
+                        float grain = fbHash21(floor(groundXY * 1.5)) * 0.07;
+                        baseColor = vec3(0.36, 0.39, 0.43) + grain;
                       } else if (upDot > 0.42) {
-                        // Pitched Swiss roof -> warm terracotta / chalet shingle
-                        baseColor = vec3(0.50, 0.27, 0.21);
+                        // Pitched Swiss roof: varied terracotta clay, alpine slate, or chalet brown + tile ribs!
+                        vec3 roofCol = bHash2 < 0.52
+                          ? vec3(0.57, 0.26, 0.18)
+                          : (bHash2 < 0.78 ? vec3(0.25, 0.27, 0.31) : vec3(0.38, 0.24, 0.17));
+                        float tileRow = smoothstep(0.0, 0.35, fract(localH * 3.2));
+                        float tileCol = 0.92 + 0.08 * sin(wallU * 14.0);
+                        baseColor = roofCol * (0.86 + 0.14 * tileRow) * tileCol;
                       } else {
-                        // Solid sunlit Swiss facade wall (subtle floor bands, 100% opaque!)
-                        float floorBand = smoothstep(0.46, 0.54, fract(length(fsInput.attributes.positionWC) * 0.33));
-                        baseColor = mix(vec3(0.89, 0.86, 0.80), vec3(0.82, 0.79, 0.73), floorBand * 0.22);
+                        // Swiss facade walls: plaster Dorfhaus, Alpine Wood Chalet, or modern grey-white
+                        bool isChalet = bHash > 0.64;
+                        bool isModern = bHash < 0.20;
+                        float storyHeight = isModern ? 3.3 : 2.95;
+                        float bayWidth = isModern ? 2.6 : 2.25;
+                        float fy = fract(localH / storyHeight);
+                        float fx = fract(wallU / bayWidth);
+                        float floorIdx = floor(localH / storyHeight);
+                        float bayIdx = floor(wallU / bayWidth);
+
+                        vec3 wallCol;
+                        if (isChalet) {
+                          // Warm dark Swiss chalet wood planking with subtle grain
+                          float plank = 0.91 + 0.09 * smoothstep(0.0, 0.25, fract(localH * 5.0));
+                          wallCol = vec3(0.45, 0.29, 0.18) * plank;
+                        } else if (isModern) {
+                          wallCol = vec3(0.84, 0.85, 0.87);
+                        } else {
+                          // Classic Swiss warm cream / sandstone / soft ochre plaster
+                          wallCol = mix(vec3(0.92, 0.89, 0.82), vec3(0.87, 0.80, 0.69), bHash2);
+                        }
+
+                        // Subtle horizontal floor slab / balcony band
+                        float slabBand = step(fy, 0.08);
+                        wallCol *= (1.0 - slabBand * 0.12);
+
+                        // Procedural multi-story windows (sharp frame + sky-tinted reflective glass!)
+                        float winLeft = isModern ? 0.14 : 0.24;
+                        float winRight = isModern ? 0.86 : 0.76;
+                        float winBot = 0.28;
+                        float winTop = isModern ? 0.84 : 0.78;
+                        float framePad = 0.045;
+
+                        bool inFrame = fx > (winLeft - framePad) && fx < (winRight + framePad) &&
+                                       fy > (winBot - framePad) && fy < (winTop + framePad);
+                        bool inGlass = fx > winLeft && fx < winRight && fy > winBot && fy < winTop;
+
+                        // Classic alpine wooden shutters beside windows on Swiss village houses
+                        bool inShutter = !isModern && !inFrame &&
+                                         fy > winBot && fy < winTop &&
+                                         ((fx > (winLeft - 0.15) && fx < (winLeft - framePad)) ||
+                                          (fx > (winRight + framePad) && fx < (winRight + 0.15)));
+
+                        // Fade window detail gracefully beyond 260m to prevent moire aliasing
+                        float detailMask = 1.0 - smoothstep(190.0, 310.0, camDist);
+
+                        if (inGlass && detailMask > 0.05) {
+                          float wSeed = fbHash21(vec2(bayIdx + bCell.x * 3.0, floorIdx + bCell.y * 5.0));
+                          float glassGrad = (fy - winBot) / (winTop - winBot);
+                          // Sky reflection on upper glass, deep interior below; occasional cozy warm room
+                          vec3 darkGlass = mix(vec3(0.11, 0.16, 0.24), vec3(0.28, 0.42, 0.56), glassGrad * 0.75);
+                          vec3 warmRoom = vec3(0.88, 0.72, 0.46);
+                          vec3 glassCol = wSeed > 0.84 ? mix(darkGlass, warmRoom, 0.65) : darkGlass;
+                          // Subtle mullion cross bar in classic windows
+                          if (!isModern && abs(fx - 0.5) < 0.022) {
+                            glassCol = vec3(0.92, 0.91, 0.89);
+                          }
+                          baseColor = mix(wallCol, glassCol, detailMask);
+                        } else if (inFrame && detailMask > 0.05) {
+                          vec3 frameCol = isModern ? vec3(0.22, 0.24, 0.28) : vec3(0.95, 0.94, 0.91);
+                          baseColor = mix(wallCol, frameCol, detailMask);
+                        } else if (inShutter && detailMask > 0.05) {
+                          vec3 shutterCol = isChalet ? vec3(0.22, 0.34, 0.24) : vec3(0.28, 0.36, 0.30);
+                          baseColor = mix(wallCol, shutterCol, detailMask * 0.85);
+                        } else {
+                          baseColor = wallCol;
+                        }
                       }
 
-                      // Soft atmospheric haze blend near 560m horizon cutoff
-                      float haze = smoothstep(320.0, 560.0, camDist);
-                      vec3 hazeColor = vec3(0.74, 0.82, 0.90);
-                      material.diffuse = mix(baseColor * sunLight, hazeColor, haze * 0.55);
+                      // Atmospheric Alpine depth haze near 520m cutoff (100% solid opaque!)
+                      float haze = smoothstep(290.0, 520.0, camDist);
+                      vec3 hazeColor = vec3(0.75, 0.83, 0.91);
+                      material.diffuse = mix(baseColor * lightColor, hazeColor, haze * 0.58);
                       material.alpha = 1.0;
                     }
                   `,
                 });
               } catch {
-                // Guaranteed 100% opaque fallback style (alpha = 1.0 so buildings are never see-through!)
                 buildings.style = new Cesium.Cesium3DTileStyle({
                   color: "rgb(232, 226, 214)",
                 });
@@ -434,6 +598,7 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
               });
             }
             viewer.scene.primitives.add(buildings);
+            buildingsTilesetRef.current = buildings;
           }
         } catch {
           // Non-fatal if buildings tileset temporarily unreachable
@@ -457,6 +622,7 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
           });
           if (!disposed && !viewer.isDestroyed()) {
             viewer.scene.primitives.add(structures);
+            structuresTilesetRef.current = structures;
           }
         } catch {
           // Non-fatal
@@ -858,7 +1024,10 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
       coachCar?.dispose();
       envTarget?.dispose();
       threeRenderer?.dispose();
+      buildingsTilesetRef.current = null;
+      structuresTilesetRef.current = null;
       vegetationTilesetRef.current = null;
+      googleTilesetRef.current = null;
       routeEntityRef.current = null;
       if (viewerRef.current && !viewerRef.current.isDestroyed()) {
         viewerRef.current.destroy();
@@ -876,7 +1045,7 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
 
   return (
     <div style={{ position: 'relative', height, width: '100%', background: '#0e1014', overflow: 'hidden' }}>
-      {/* Layer 1: swisstopo 3D Switzerland (Terrain, SWISSIMAGE, 3D Buildings, Bridges, Trees) */}
+      {/* Layer 1: swisstopo 3D Switzerland (or optional Google Photorealistic 3D Tiles) */}
       <div
         ref={cesiumHostRef}
         style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }}
@@ -937,6 +1106,38 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
           }}
         >
           {errorMsg}
+        </div>
+      )}
+
+      {sourceNotice && (
+        <div
+          className="mono"
+          style={{
+            position: 'absolute',
+            bottom: 58,
+            right: 12,
+            zIndex: 17,
+            padding: '6px 11px',
+            borderRadius: 9,
+            background: 'rgba(14, 16, 20, 0.92)',
+            border: '1px solid rgba(252, 103, 25, 0.55)',
+            color: '#ff9c63',
+            fontSize: 11,
+            maxWidth: 'min(420px, 86%)',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 8,
+          }}
+        >
+          <span>{sourceNotice}</span>
+          <button
+            type="button"
+            onClick={() => setSourceNotice(null)}
+            style={{ color: '#cbd5e1', fontSize: 13, lineHeight: 1 }}
+            aria-label="Hinweis schliessen"
+          >
+            ×
+          </button>
         </div>
       )}
 
@@ -1008,6 +1209,50 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
           {postureMeta.label}
         </span>
 
+        {/* 3D World Source Switcher: FormBuilder Procedural swisstopo vs Google Photorealistic 3D */}
+        <div
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 2,
+            padding: 3,
+            borderRadius: 9,
+            background: 'rgba(14, 16, 20, 0.88)',
+            border: '1px solid rgba(255, 255, 255, 0.14)',
+            backdropFilter: 'blur(10px)',
+          }}
+        >
+          {(
+            [
+              { id: 'swisstopo', label: '🇨🇭 swisstopo' },
+              { id: 'google', label: 'Google 3D' },
+            ] as const
+          ).map((src) => (
+            <button
+              key={src.id}
+              type="button"
+              onClick={() => setWorldSource(src.id)}
+              className="mono"
+              style={{
+                padding: '3px 8px',
+                borderRadius: 6,
+                fontSize: 10.5,
+                fontWeight: 700,
+                background: worldSource === src.id ? '#38bdf8' : 'transparent',
+                color: worldSource === src.id ? '#0b0e14' : '#94a3b8',
+                cursor: 'pointer',
+              }}
+              title={
+                src.id === 'swisstopo'
+                  ? 'Kostenlose swisstopo 3D-Schweiz mit FormBuilder-Fenster- & Chalet-Shader'
+                  : 'Google Photorealistic 3D Tiles (benötigt Map Tiles API auf deinem Google Key)'
+              }
+            >
+              {src.label}
+            </button>
+          ))}
+        </div>
+
         {/* Camera Angle Switcher */}
         <div
           style={{
@@ -1052,32 +1297,34 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
           ))}
         </div>
 
-        {/* Optional swisstopo 3D Trees Layer Toggle */}
-        <button
-          type="button"
-          onClick={() => setShowTrees((v) => !v)}
-          className="mono"
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 5,
-            padding: '5px 9px',
-            borderRadius: 9,
-            background: showTrees ? 'rgba(34, 197, 94, 0.2)' : 'rgba(14, 16, 20, 0.88)',
-            border: showTrees
-              ? '1px solid rgba(34, 197, 94, 0.55)'
-              : '1px solid rgba(255, 255, 255, 0.14)',
-            backdropFilter: 'blur(10px)',
-            color: showTrees ? '#86efac' : '#cbd5e1',
-            fontSize: 10.5,
-            fontWeight: 700,
-            cursor: 'pointer',
-          }}
-          title="swisstopo 3D-Bäume & Wälder ein-/ausschalten"
-        >
-          <Trees size={12} />
-          Bäume {showTrees ? 'AN' : 'AUS'}
-        </button>
+        {/* Optional swisstopo 3D Trees Layer Toggle (only in swisstopo mode) */}
+        {worldSource === 'swisstopo' && (
+          <button
+            type="button"
+            onClick={() => setShowTrees((v) => !v)}
+            className="mono"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              padding: '5px 9px',
+              borderRadius: 9,
+              background: showTrees ? 'rgba(34, 197, 94, 0.2)' : 'rgba(14, 16, 20, 0.88)',
+              border: showTrees
+                ? '1px solid rgba(34, 197, 94, 0.55)'
+                : '1px solid rgba(255, 255, 255, 0.14)',
+              backdropFilter: 'blur(10px)',
+              color: showTrees ? '#86efac' : '#cbd5e1',
+              fontSize: 10.5,
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+            title="swisstopo 3D-Bäume & Wälder ein-/ausschalten"
+          >
+            <Trees size={12} />
+            Bäume {showTrees ? 'AN' : 'AUS'}
+          </button>
+        )}
 
         {/* Summon Coach Team Car Test Button */}
         <button
@@ -1109,7 +1356,7 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
         </button>
       </div>
 
-      {/* Required Open Government Data Attribution (© swisstopo) */}
+      {/* Required Data Attribution */}
       <div
         className="mono"
         style={{
@@ -1126,7 +1373,9 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
           pointerEvents: 'none',
         }}
       >
-        🇨🇭 Swiss 3D Beta · © swisstopo (swissALTI3D · swissBUILDINGS3D · SWISSIMAGE)
+        {worldSource === 'google'
+          ? 'Google Photorealistic 3D Tiles · © Google'
+          : '🇨🇭 Swiss 3D Beta · © swisstopo (swissALTI3D · swissBUILDINGS3D · SWISSIMAGE)'}
       </div>
     </div>
   );
