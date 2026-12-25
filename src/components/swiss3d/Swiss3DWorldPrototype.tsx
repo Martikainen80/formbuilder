@@ -5,6 +5,7 @@ import type { VirtualRoute } from '../../types/cycling';
 import { getEndlessRoutePosition } from '../../services/routes/routeMath';
 import { createProCyclistRig, type RiderPosture } from './cyclistModel';
 import { createCoachCarRig } from './coachCarModel';
+import { createZwiftRoadWorld } from './zwiftRoadWorld';
 
 const CESIUM_VERSION = '1.148.1';
 const CESIUM_CDN_BASE = `https://cesium.com/downloads/cesiumjs/releases/${CESIUM_VERSION}/Build/Cesium/`;
@@ -15,13 +16,80 @@ const SWISSTOPO_BUILDINGS_URL =
   'https://3d.geo.admin.ch/ch.swisstopo.swissbuildings3d.3d/v1/tileset.json';
 const SWISSTOPO_STRUCTURES_URL =
   'https://3d.geo.admin.ch/ch.swisstopo.swisstlm3d.3d/v1/tileset.json';
+const SWISSTOPO_NAMES_URL =
+  'https://3d.geo.admin.ch/ch.swisstopo.swissnames3d.3d/v2/tileset.json';
 const SWISSTOPO_VEGETATION_URL =
   'https://3d.geo.admin.ch/ch.swisstopo.vegetation.3d/v1/tileset.json';
 const SWISSTOPO_SWISSIMAGE_URL =
   'https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.swissimage/default/current/3857/{z}/{x}/{y}.jpeg';
 
 export type Swiss3DCameraMode = 'chase' | 'aero' | 'heli';
-export type Swiss3DWorldSource = 'swisstopo' | 'google';
+export type Swiss3DWorldSource = 'zwift' | 'swisstopo' | 'google';
+
+/**
+ * Builds a stylized Zwift-style Alpine Biome material (lush valleys -> pine forest ->
+ * alpine tundra -> granite cliffs on steep slopes -> glacier snow peaks) on real swissALTI3D terrain.
+ */
+function createZwiftAlpineGlobeMaterial(Cesium: any): any {
+  const elevCanvas = document.createElement('canvas');
+  elevCanvas.width = 256;
+  elevCanvas.height = 1;
+  const ctx = elevCanvas.getContext('2d');
+  if (ctx) {
+    const g = ctx.createLinearGradient(0, 0, 256, 0);
+    g.addColorStop(0.0, '#4e9c46');  // 350m valley meadows
+    g.addColorStop(0.22, '#3c833a'); // 1050m lush Swiss foothills
+    g.addColorStop(0.42, '#2d6a36'); // 1650m deep alpine pine zone
+    g.addColorStop(0.58, '#6c8d4a'); // 2100m alpine pasture
+    g.addColorStop(0.72, '#828b96'); // 2500m high granite rock
+    g.addColorStop(0.84, '#d8e4f0'); // 2900m snowline
+    g.addColorStop(1.0, '#f8fafc');  // 3400m+ alpine snow peaks
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 256, 1);
+  }
+
+  const slopeCanvas = document.createElement('canvas');
+  slopeCanvas.width = 256;
+  slopeCanvas.height = 1;
+  const sctx = slopeCanvas.getContext('2d');
+  if (sctx) {
+    const sg = sctx.createLinearGradient(0, 0, 256, 0);
+    sg.addColorStop(0.0, 'rgba(130, 138, 148, 0.0)');
+    sg.addColorStop(0.4, 'rgba(130, 138, 148, 0.0)');
+    sg.addColorStop(0.58, 'rgba(122, 130, 142, 0.86)');
+    sg.addColorStop(1.0, 'rgba(94, 102, 114, 0.96)');
+    sctx.fillStyle = sg;
+    sctx.fillRect(0, 0, 256, 1);
+  }
+
+  return new Cesium.Material({
+    fabric: {
+      type: 'ZwiftAlpineTerrain',
+      materials: {
+        elevationRampMaterial: {
+          type: 'ElevationRamp',
+          uniforms: {
+            image: elevCanvas,
+            minimumHeight: 350.0,
+            maximumHeight: 3400.0,
+          },
+        },
+        slopeRampMaterial: {
+          type: 'SlopeRamp',
+          uniforms: {
+            image: slopeCanvas,
+          },
+        },
+      },
+      components: {
+        diffuse:
+          'mix(elevationRampMaterial.diffuse, slopeRampMaterial.diffuse, slopeRampMaterial.alpha)',
+        alpha: '1.0',
+      },
+    },
+    translucent: false,
+  });
+}
 
 export interface Swiss3DWorldPrototypeProps {
   route: VirtualRoute;
@@ -121,10 +189,10 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
   const cesiumHostRef = useRef<HTMLDivElement | null>(null);
   const threeHostRef = useRef<HTMLDivElement | null>(null);
 
-  const [loadingMsg, setLoadingMsg] = useState<string | null>('Lade swisstopo 3D-Schweiz...');
+  const [loadingMsg, setLoadingMsg] = useState<string | null>('Lade Zwift-Alpen (swisstopo 3D)...');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [sourceNotice, setSourceNotice] = useState<string | null>(null);
-  const [worldSource, setWorldSource] = useState<Swiss3DWorldSource>('swisstopo');
+  const [worldSource, setWorldSource] = useState<Swiss3DWorldSource>('zwift');
   const [cameraMode, setCameraMode] = useState<Swiss3DCameraMode>('chase');
   const [showTrees, setShowTrees] = useState<boolean>(false);
   const [posture, setPosture] = useState<RiderPosture>('hoods');
@@ -142,6 +210,7 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
     isRunning,
     coachActive: coachSpeaking,
     cameraMode,
+    worldSource,
   });
 
   useEffect(() => {
@@ -155,6 +224,7 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
       isRunning,
       coachActive: coachSpeaking || Date.now() < manualCoachCarUntil,
       cameraMode,
+      worldSource,
     };
   }, [
     route,
@@ -167,6 +237,7 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
     coachSpeaking,
     manualCoachCarUntil,
     cameraMode,
+    worldSource,
   ]);
 
   // Clear manual coach car demo timer automatically
@@ -177,15 +248,17 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
     return () => window.clearTimeout(t);
   }, [manualCoachCarUntil]);
 
-  // Cesium viewer + tileset refs for dynamic toggles & route updates
+  // Cesium viewer + tileset/material refs for dynamic mode switching & route updates
   const viewerRef = useRef<any>(null);
   const routeEntityRef = useRef<any>(null);
   const buildingsTilesetRef = useRef<any>(null);
   const structuresTilesetRef = useRef<any>(null);
+  const namesTilesetRef = useRef<any>(null);
   const vegetationTilesetRef = useRef<any>(null);
   const googleTilesetRef = useRef<any>(null);
+  const zwiftBiomeMatRef = useRef<any>(null);
 
-  // Toggle between free FormBuilder/swisstopo 3D world and optional Google Photorealistic 3D Tiles
+  // Toggle between Zwift-Alpen (stylized swissTLM/swissALTI3D + 3D road), swisstopo Aerial, and Google 3D
   useEffect(() => {
     const viewer = viewerRef.current;
     const Cesium = (window as any).Cesium;
@@ -197,7 +270,7 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
       if (worldSource === 'google') {
         if (!googleMapsApiKey) {
           setSourceNotice('Für Google 3D zuerst deinen Google Maps API-Key in den Einstellungen hinterlegen.');
-          setWorldSource('swisstopo');
+          setWorldSource('zwift');
           return;
         }
         if (!googleTilesetRef.current) {
@@ -222,22 +295,56 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
             googleTilesetRef.current = gTiles;
           } catch {
             if (!cancelled) {
-              setSourceNotice('Google 3D Tiles nicht erreichbar (ggf. «Map Tiles API» aktivieren) — bleibe auf swisstopo.');
-              setWorldSource('swisstopo');
+              setSourceNotice('Google 3D Tiles nicht erreichbar (ggf. «Map Tiles API» aktivieren) — bleibe auf Zwift-Alpen.');
+              setWorldSource('zwift');
             }
             return;
           }
         }
         googleTilesetRef.current.show = true;
-        // Keep swisstopo globe enabled for accurate terrain height sampling, hide swisstopo buildings
+        viewer.scene.globe.material = undefined;
+        viewer.scene.globe.enableLighting = false;
+        for (let i = 0; i < viewer.imageryLayers.length; i++) {
+          viewer.imageryLayers.get(i).show = true;
+        }
         if (buildingsTilesetRef.current) buildingsTilesetRef.current.show = false;
         if (structuresTilesetRef.current) structuresTilesetRef.current.show = false;
+        if (namesTilesetRef.current) namesTilesetRef.current.show = false;
         if (vegetationTilesetRef.current) vegetationTilesetRef.current.show = false;
-      } else {
+        if (routeEntityRef.current) routeEntityRef.current.show = true;
+      } else if (worldSource === 'zwift') {
         if (googleTilesetRef.current) googleTilesetRef.current.show = false;
+        if (!zwiftBiomeMatRef.current) {
+          try {
+            zwiftBiomeMatRef.current = createZwiftAlpineGlobeMaterial(Cesium);
+          } catch {
+            zwiftBiomeMatRef.current = undefined;
+          }
+        }
+        viewer.scene.globe.material = zwiftBiomeMatRef.current;
+        viewer.scene.globe.enableLighting = true;
+        // Hide photo imagery layers so the crisp stylized Zwift Alpine biome material shines cleanly
+        for (let i = 0; i < viewer.imageryLayers.length; i++) {
+          viewer.imageryLayers.get(i).show = !zwiftBiomeMatRef.current;
+        }
         if (buildingsTilesetRef.current) buildingsTilesetRef.current.show = true;
         if (structuresTilesetRef.current) structuresTilesetRef.current.show = true;
+        if (namesTilesetRef.current) namesTilesetRef.current.show = true;
         if (vegetationTilesetRef.current) vegetationTilesetRef.current.show = showTrees;
+        if (routeEntityRef.current) routeEntityRef.current.show = true;
+      } else {
+        // swisstopo Aerial (SWISSIMAGE + procedural Swiss 3D houses)
+        if (googleTilesetRef.current) googleTilesetRef.current.show = false;
+        viewer.scene.globe.material = undefined;
+        viewer.scene.globe.enableLighting = false;
+        for (let i = 0; i < viewer.imageryLayers.length; i++) {
+          viewer.imageryLayers.get(i).show = true;
+        }
+        if (buildingsTilesetRef.current) buildingsTilesetRef.current.show = true;
+        if (structuresTilesetRef.current) structuresTilesetRef.current.show = true;
+        if (namesTilesetRef.current) namesTilesetRef.current.show = false;
+        if (vegetationTilesetRef.current) vegetationTilesetRef.current.show = showTrees;
+        if (routeEntityRef.current) routeEntityRef.current.show = true;
       }
     };
     void syncSource();
@@ -335,6 +442,7 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
     let envTarget: THREE.WebGLRenderTarget | null = null;
     let cyclist: ReturnType<typeof createProCyclistRig> | null = null;
     let coachCar: ReturnType<typeof createCoachCarRig> | null = null;
+    let zwiftRoad: ReturnType<typeof createZwiftRoadWorld> | null = null;
 
     const init = async () => {
       try {
@@ -387,7 +495,6 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
 
         // Crisp sunny Alpine morning lighting (always bright even during late evening indoor rides)
         viewer.clock.currentTime = Cesium.JulianDate.fromIso8601('2026-07-15T09:30:00Z');
-        viewer.scene.globe.enableLighting = false;
         viewer.scene.globe.depthTestAgainstTerrain = true;
         viewer.scene.fog.enabled = true;
         viewer.scene.fog.density = 0.00018;
@@ -415,6 +522,22 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
             credit: '© swisstopo',
           })
         );
+
+        // Apply stylized Zwift-Alpen biome material immediately when starting in 'zwift' mode!
+        if (liveRef.current.worldSource === 'zwift') {
+          try {
+            zwiftBiomeMatRef.current = createZwiftAlpineGlobeMaterial(Cesium);
+            viewer.scene.globe.material = zwiftBiomeMatRef.current;
+            viewer.scene.globe.enableLighting = true;
+            for (let i = 0; i < viewer.imageryLayers.length; i++) {
+              viewer.imageryLayers.get(i).show = false;
+            }
+          } catch {
+            viewer.scene.globe.enableLighting = false;
+          }
+        } else {
+          viewer.scene.globe.enableLighting = false;
+        }
 
         // Load swisstopo swissALTI3D Quantized-Mesh Terrain
         setLoadingMsg('Streame swisstopo Alpen-Terrain & 3D-Häuser...');
@@ -628,6 +751,22 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
           // Non-fatal
         }
 
+        // Load swisstopo swissNAMES3D (floating 3D Swiss Alpine peak, pass & village names!)
+        try {
+          const namesTiles = await Cesium.Cesium3DTileset.fromUrl(SWISSTOPO_NAMES_URL, {
+            maximumScreenSpaceError: 24,
+            cullWithChildrenBounds: true,
+            cacheBytes: 32 * 1024 * 1024,
+          });
+          if (!disposed && !viewer.isDestroyed()) {
+            namesTiles.show = liveRef.current.worldSource === 'zwift';
+            viewer.scene.primitives.add(namesTiles);
+            namesTilesetRef.current = namesTiles;
+          }
+        } catch {
+          // Optional 3D labels — non-fatal
+        }
+
         // Add initial glowing 3D route polyline
         const initRoute = liveRef.current.route;
         if (initRoute.points.length >= 2 && !disposed && !viewer.isDestroyed()) {
@@ -716,6 +855,9 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
         const rimLight = new THREE.DirectionalLight(0x7dd3fc, 0.9);
         rimLight.position.set(-10, 7, -14);
         scene.add(rimLight);
+
+        zwiftRoad = createZwiftRoadWorld();
+        scene.add(zwiftRoad.root);
 
         cyclist = createProCyclistRig();
         scene.add(cyclist.root);
@@ -997,6 +1139,27 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
               }
             }
 
+            // Update Zwift-style 3D asphalt road, Swiss guide posts, alpine trees & km arches!
+            if (zwiftRoad) {
+              zwiftRoad.update({
+                points: pts,
+                simDistKm,
+                riderLat: posNow.lat,
+                riderLng: posNow.lng,
+                riderEleM: posNow.eleM,
+                xx,
+                xy,
+                xz,
+                yx,
+                yy,
+                yz,
+                zx,
+                zy,
+                zz,
+                visible: st.worldSource === 'zwift',
+              });
+            }
+
             if (threeRenderer) {
               threeRenderer.render(scene, camera);
             }
@@ -1020,14 +1183,17 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
       disposed = true;
       if (rafId) window.cancelAnimationFrame(rafId);
       resizeObserver?.disconnect();
+      zwiftRoad?.dispose();
       cyclist?.dispose();
       coachCar?.dispose();
       envTarget?.dispose();
       threeRenderer?.dispose();
       buildingsTilesetRef.current = null;
       structuresTilesetRef.current = null;
+      namesTilesetRef.current = null;
       vegetationTilesetRef.current = null;
       googleTilesetRef.current = null;
+      zwiftBiomeMatRef.current = null;
       routeEntityRef.current = null;
       if (viewerRef.current && !viewerRef.current.isDestroyed()) {
         viewerRef.current.destroy();
@@ -1209,7 +1375,7 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
           {postureMeta.label}
         </span>
 
-        {/* 3D World Source Switcher: FormBuilder Procedural swisstopo vs Google Photorealistic 3D */}
+        {/* 3D World Source Switcher: Zwift-Alpen (swissTLM/Biome + 3D Road) | swisstopo Aerial | Google 3D */}
         <div
           style={{
             display: 'inline-flex',
@@ -1224,7 +1390,8 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
         >
           {(
             [
-              { id: 'swisstopo', label: '🇨🇭 swisstopo' },
+              { id: 'zwift', label: '🏔️ Zwift-Alpen' },
+              { id: 'swisstopo', label: '🇨🇭 Luftbild' },
               { id: 'google', label: 'Google 3D' },
             ] as const
           ).map((src) => (
@@ -1243,8 +1410,10 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
                 cursor: 'pointer',
               }}
               title={
-                src.id === 'swisstopo'
-                  ? 'Kostenlose swisstopo 3D-Schweiz mit FormBuilder-Fenster- & Chalet-Shader'
+                src.id === 'zwift'
+                  ? 'Stilisierte Zwift-Alpenwelt auf echten Schweizer Bergen (3D-Asphaltstrasse, Leitpfosten, Tannen, KM-Bögen & 3D-Häuser)'
+                  : src.id === 'swisstopo'
+                  ? 'Echtes swisstopo 10-cm-Luftbild mit 3D-Häusern'
                   : 'Google Photorealistic 3D Tiles (benötigt Map Tiles API auf deinem Google Key)'
               }
             >
@@ -1297,8 +1466,8 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
           ))}
         </div>
 
-        {/* Optional swisstopo 3D Trees Layer Toggle (only in swisstopo mode) */}
-        {worldSource === 'swisstopo' && (
+        {/* Optional swisstopo 3D Trees Layer Toggle (available in zwift & swisstopo modes) */}
+        {worldSource !== 'google' && (
           <button
             type="button"
             onClick={() => setShowTrees((v) => !v)}
@@ -1319,10 +1488,10 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
               fontWeight: 700,
               cursor: 'pointer',
             }}
-            title="swisstopo 3D-Bäume & Wälder ein-/ausschalten"
+            title="Zusätzliche swisstopo 3D-Wälder ein-/ausschalten"
           >
             <Trees size={12} />
-            Bäume {showTrees ? 'AN' : 'AUS'}
+            Wälder {showTrees ? 'AN' : 'AUS'}
           </button>
         )}
 
@@ -1375,6 +1544,8 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
       >
         {worldSource === 'google'
           ? 'Google Photorealistic 3D Tiles · © Google'
+          : worldSource === 'zwift'
+          ? '🏔️ Zwift-Alpen Beta · © swisstopo (swissALTI3D · swissTLM3D · swissBUILDINGS3D · swissNAMES3D)'
           : '🇨🇭 Swiss 3D Beta · © swisstopo (swissALTI3D · swissBUILDINGS3D · SWISSIMAGE)'}
       </div>
     </div>
