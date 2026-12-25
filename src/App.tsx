@@ -1733,10 +1733,13 @@ export default function App() {
 
       {/* Mobile Bottom Tab Bar */}
       <nav className="bottom-nav" aria-label="Mobile Navigation">
-        {NAV_ITEMS.slice(0, 5).map((item) => (
+        {NAV_ITEMS.map((item) => (
           <button
             key={item.id}
+            type="button"
             className={`bottom-nav-btn ${activeTab === item.id ? 'active' : ''}`}
+            aria-current={activeTab === item.id ? 'page' : undefined}
+            aria-label={item.label}
             onClick={() => setActiveTab(item.id)}
           >
             {item.icon}
