@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -9,6 +9,7 @@ import {
   MicOff,
   Minimize2,
   Minus,
+  Mountain,
   Pause,
   Play,
   Plus,
@@ -35,6 +36,8 @@ import {
   getSegmentRampSlices,
 } from '../services/routes/segmentEngine';
 import type { RouteSegment, VirtualRoute, WorkoutInterval } from '../types/cycling';
+
+const Swiss3DWorldPrototype = lazy(() => import('./swiss3d/Swiss3DWorldPrototype'));
 
 export type MapVisualMode = 'satellite' | 'off';
 
@@ -229,11 +232,23 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     }
   });
   const [fallback3dNote, setFallback3dNote] = useState<string | null>(null);
+  const [swiss3DMode, setSwiss3DMode] = useState<boolean>(false);
   const [snappedRoute, setSnappedRoute] = useState<VirtualRoute>(route);
   const [weather, setWeather] = useState<LiveLocationWeather | null>(null);
   const [cameraPaused, setCameraPaused] = useState(false);
 
+  const toggleSwiss3DMode = () => {
+    setSwiss3DMode((prev) => {
+      const next = !prev;
+      if (next && viewMode === 'off') {
+        onChangeViewMode('satellite');
+      }
+      return next;
+    });
+  };
+
   const toggle3DMode = () => {
+    setSwiss3DMode(false);
     setFallback3dNote(null);
     setIs3DMode((prev) => {
       const next = !prev;
@@ -651,7 +666,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     return table[fixedZoom] ?? 420;
   }, [fixedZoom]);
 
-  const use3DActive = showMap && is3DMode && !fallback3dNote;
+  const use3DActive = showMap && is3DMode && !fallback3dNote && !swiss3DMode;
 
   // Initialize Photorealistic 3D Helicopter Map (Google Maps maps3d) with graceful 2D fallback
   useEffect(() => {
@@ -1035,6 +1050,21 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
             </button>
           )}
 
+          <button
+            type="button"
+            className={`btn btn-sm ${swiss3DMode ? 'btn-primary' : 'btn-secondary'}`}
+            onClick={toggleSwiss3DMode}
+            title="Prototyp: Virtuelle 3D-Schweiz (swisstopo 3D-Häuser & Terrain) mit animiertem Fahrer & Coach-Teamwagen"
+            style={{
+              padding: '5px 9px',
+              fontSize: 11.5,
+              borderColor: swiss3DMode ? '#fc6719' : 'rgba(252, 103, 25, 0.35)',
+            }}
+          >
+            <Mountain size={13} />
+            Swiss 3D (Beta)
+          </button>
+
           {(
             [
               { id: 'satellite', label: 'Karte', icon: <Globe2 size={13} /> },
@@ -1045,7 +1075,10 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
               key={m.id}
               type="button"
               className={`btn btn-sm ${effectiveView === m.id ? 'btn-accent' : 'btn-ghost'}`}
-              onClick={() => onChangeViewMode(m.id)}
+              onClick={() => {
+                if (m.id === 'off') setSwiss3DMode(false);
+                onChangeViewMode(m.id);
+              }}
               style={{ padding: '5px 9px', fontSize: 11.5 }}
             >
               {m.icon}
@@ -1119,7 +1152,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
               overflow: kinoHud ? 'hidden' : undefined,
             }}
           >
-            {!apiKey ? (
+            {!apiKey && !swiss3DMode ? (
               <div
                 style={{
                   padding: '26px 20px',
@@ -1132,9 +1165,9 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                 <strong style={{ color: 'var(--text-primary)', display: 'block', marginBottom: 6 }}>
                   Google Maps API-Key noch nicht hinterlegt
                 </strong>
-                Hinterlege deinen Google Maps Key unter <strong>Einstellungen → Google Maps Platform</strong>.
+                Hinterlege deinen Google Maps Key unter <strong>Einstellungen → Google Maps Platform</strong> — oder teste direkt <strong>Swiss 3D (Beta)</strong> ohne API-Key.
               </div>
-            ) : mapsError ? (
+            ) : mapsError && !swiss3DMode ? (
               <div
                 style={{
                   padding: '22px 18px',
@@ -1148,29 +1181,69 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
               </div>
             ) : (
               <div style={{ position: 'relative', height: stageHeight, background: '#0e1014' }}>
-                {/* 2D Satellite Map Layer */}
-                <div
-                  ref={mapContainerRef}
-                  style={{
-                    position: 'absolute',
-                    inset: 0,
-                    width: '100%',
-                    height: '100%',
-                    visibility: use3DActive ? 'hidden' : 'visible',
-                  }}
-                />
+                {/* 2D Satellite Map Layer (kept mounted for instant toggle back from Swiss 3D) */}
+                {apiKey && !mapsError && (
+                  <div
+                    ref={mapContainerRef}
+                    style={{
+                      position: 'absolute',
+                      inset: 0,
+                      width: '100%',
+                      height: '100%',
+                      visibility: use3DActive || swiss3DMode ? 'hidden' : 'visible',
+                    }}
+                  />
+                )}
                 {/* Photorealistic 3D Helicopter Map Layer (Google maps3d) */}
-                <div
-                  ref={map3dContainerRef}
-                  style={{
-                    position: 'absolute',
-                    inset: 0,
-                    width: '100%',
-                    height: '100%',
-                    display: use3DActive ? 'block' : 'none',
-                  }}
-                />
-                {fallback3dNote && (
+                {apiKey && !mapsError && (
+                  <div
+                    ref={map3dContainerRef}
+                    style={{
+                      position: 'absolute',
+                      inset: 0,
+                      width: '100%',
+                      height: '100%',
+                      display: use3DActive ? 'block' : 'none',
+                    }}
+                  />
+                )}
+                {/* Isolated Swiss 3D World Prototype (swisstopo + articulated cyclist + Coach Team Car) */}
+                {swiss3DMode && (
+                  <div style={{ position: 'absolute', inset: 0, zIndex: 6 }}>
+                    <Suspense
+                      fallback={
+                        <div
+                          className="mono"
+                          style={{
+                            height: '100%',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            background: '#0e1014',
+                            color: '#cbd5e1',
+                            fontSize: 13,
+                          }}
+                        >
+                          🇨🇭 Lade Swiss 3D Welt (swisstopo)...
+                        </div>
+                      }
+                    >
+                      <Swiss3DWorldPrototype
+                        route={activeRoute}
+                        currentDistanceKm={currentDistanceKm}
+                        currentGradePct={currentGradePct}
+                        speedKmh={hudTelemetry?.speedKmh ?? 0}
+                        cadenceRpm={hudTelemetry?.cadenceRpm ?? 0}
+                        powerWatts={hudTelemetry?.powerWatts ?? 0}
+                        isRunning={hudTelemetry?.isRunning ?? false}
+                        coachSpeaking={Boolean(coachBannerText)}
+                        coachBannerText={coachBannerText}
+                        height="100%"
+                      />
+                    </Suspense>
+                  </div>
+                )}
+                {!swiss3DMode && fallback3dNote && (
                   <div
                     className="mono"
                     style={{
@@ -1209,7 +1282,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                     </button>
                   </div>
                 )}
-                {!use3DActive && cameraPaused && (
+                {!swiss3DMode && !use3DActive && cameraPaused && (
                   <button
                     type="button"
                     className="btn btn-primary btn-sm"
@@ -1456,6 +1529,16 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                   >
                     <Globe2 size={14} />
                     {use3DActive ? '3D' : '2D'}
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${swiss3DMode ? 'btn-primary' : 'btn-secondary'}`}
+                    onClick={toggleSwiss3DMode}
+                    title="Swiss 3D Welt (swisstopo 3D-Häuser, Fahrer & Coach-Teamwagen) umschalten"
+                  >
+                    <Mountain size={14} />
+                    Swiss 3D
                   </button>
 
                   <button
