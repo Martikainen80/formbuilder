@@ -285,6 +285,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   const [waitingForPedal, setWaitingForPedal] = useState(false);
   const waitingForPedalRef = useRef(false);
   const [isSimulator, setIsSimulator] = useState(false);
+  const [launchSwiss3D, setLaunchSwiss3D] = useState(false);
   const [hrSensorName, setHrSensorName] = useState<string | null>(null);
   const [zwiftCtrlName, setZwiftCtrlName] = useState<string | null>(null);
   const [ergBiasPct, setErgBiasPct] = useState(100);
@@ -1400,6 +1401,8 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
 
   const handleDiscardRide = () => {
     setIsRunning(false);
+    setIsSimulator(false);
+    setLaunchSwiss3D(false);
     setShowFinishConfirm(false);
     setWorkoutCompleteOverlay(null);
     setKinoHud(false);
@@ -2319,6 +2322,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
             style={{ padding: '12px 24px', fontSize: 15 }}
             onClick={() => {
               unlockCoachAudio();
+              setLaunchSwiss3D(false);
               autoPausedRef.current = false;
               zeroPowerSecRef.current = 0;
               if (!isRunning) {
@@ -2347,6 +2351,36 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
               : 'Fahrt starten (Profi-HUD)'}
           </button>
 
+          <button
+            id="btn-swiss3d-sim-launch"
+            type="button"
+            className="btn btn-secondary"
+            style={{
+              padding: '11px 16px',
+              fontSize: 13.5,
+              borderColor: 'rgba(252, 103, 25, 0.55)',
+              background: 'rgba(252, 103, 25, 0.14)',
+              color: '#ff9c63',
+              fontWeight: 700,
+            }}
+            title="Startet direkt die neue swisstopo 3D-Welt im Simulator-Modus (ohne Smart-Trainer testbar)"
+            onClick={() => {
+              unlockCoachAudio();
+              setIsSimulator(true);
+              setLaunchSwiss3D(true);
+              setMapViewMode('satellite');
+              waitingForPedalRef.current = false;
+              setWaitingForPedal(false);
+              autoPausedRef.current = false;
+              zeroPowerSecRef.current = 0;
+              setIsRunning(true);
+              setKinoHud(true);
+            }}
+          >
+            <Mountain size={15} />
+            Swiss 3D testen (Simulator)
+          </button>
+
           {telemetry.elapsedSec > 0 && (
             <button id="btn-ride-finish" type="button" className="btn btn-danger" onClick={handleRequestFinish}>
               <Square size={14} />
@@ -2370,6 +2404,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
           onChangeViewMode={setMapViewMode}
           kinoHud={kinoHud}
           onChangeKinoHud={setKinoHud}
+          initialSwiss3D={launchSwiss3D}
           compact={hasStructuredWorkout}
           ghosts={liveGhosts}
           kmStats={kmStats}

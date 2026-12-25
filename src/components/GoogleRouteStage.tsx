@@ -140,6 +140,7 @@ interface GoogleRouteStageProps {
   onChangeViewMode: (mode: MapVisualMode) => void;
   kinoHud: boolean;
   onChangeKinoHud: (open: boolean) => void;
+  initialSwiss3D?: boolean;
   compact?: boolean;
   ghosts?: ActiveGhostState;
   kmStats?: Record<number, KmSplitStat>;
@@ -192,6 +193,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
   onChangeViewMode,
   kinoHud,
   onChangeKinoHud,
+  initialSwiss3D = false,
   compact = false,
   ghosts,
   kmStats,
@@ -232,7 +234,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     }
   });
   const [fallback3dNote, setFallback3dNote] = useState<string | null>(null);
-  const [swiss3DMode, setSwiss3DMode] = useState<boolean>(false);
+  const [swiss3DMode, setSwiss3DMode] = useState<boolean>(initialSwiss3D);
   const [snappedRoute, setSnappedRoute] = useState<VirtualRoute>(route);
   const [weather, setWeather] = useState<LiveLocationWeather | null>(null);
   const [cameraPaused, setCameraPaused] = useState(false);
