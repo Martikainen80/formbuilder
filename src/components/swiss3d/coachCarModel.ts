@@ -6,271 +6,339 @@ export interface CoachCarRig {
   dispose: () => void;
 }
 
-function createTeamDoorTexture(): THREE.CanvasTexture | null {
+function createSoftCarShadowTexture(): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 128;
-  const ctx = canvas.getContext('2d');
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 512;
+  const ctx = c.getContext('2d');
   if (!ctx) return null;
-
-  ctx.fillStyle = '#141923';
-  ctx.fillRect(0, 0, 512, 128);
-
-  // Diagonal FormBuilder racing stripes
-  ctx.fillStyle = '#fc6719';
-  ctx.beginPath();
-  ctx.moveTo(0, 96);
-  ctx.lineTo(512, 96);
-  ctx.lineTo(512, 120);
-  ctx.lineTo(0, 120);
-  ctx.closePath();
-  ctx.fill();
-
-  ctx.fillStyle = '#38bdf8';
-  ctx.fillRect(0, 88, 512, 6);
-
-  ctx.font = 'italic 800 38px Inter, system-ui, sans-serif';
-  ctx.fillStyle = '#ffffff';
-  ctx.fillText('FORMBUILDER', 28, 52);
-
-  ctx.font = '700 22px JetBrains Mono, monospace';
-  ctx.fillStyle = '#38bdf8';
-  ctx.fillText('COACH · TEAM CAR 01', 30, 80);
-
-  const tex = new THREE.CanvasTexture(canvas);
+  const g = ctx.createRadialGradient(128, 256, 30, 128, 256, 235);
+  g.addColorStop(0, 'rgba(0, 0, 0, 0.7)');
+  g.addColorStop(0.55, 'rgba(0, 0, 0, 0.42)');
+  g.addColorStop(0.85, 'rgba(0, 0, 0, 0.1)');
+  g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 256, 512);
+  const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
 
-function createMiniSpareBike(
-  frameMat: THREE.Material,
-  tireMat: THREE.Material
-): THREE.Group {
+function createTeamDoorTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = '#151b26';
+  ctx.fillRect(0, 0, 1024, 256);
+
+  // Diagonal Signal-Orange & Cyan pro WorldTour stripe
+  ctx.fillStyle = '#fc6719';
+  ctx.beginPath();
+  ctx.moveTo(0, 186);
+  ctx.lineTo(1024, 150);
+  ctx.lineTo(1024, 214);
+  ctx.lineTo(0, 238);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#38bdf8';
+  ctx.beginPath();
+  ctx.moveTo(0, 174);
+  ctx.lineTo(1024, 138);
+  ctx.lineTo(1024, 148);
+  ctx.lineTo(0, 184);
+  ctx.closePath();
+  ctx.fill();
+
+  // Swiss cross badge
+  ctx.fillStyle = '#ef4444';
+  ctx.fillRect(42, 46, 76, 76);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(71, 60, 18, 48);
+  ctx.fillRect(56, 75, 48, 18);
+
+  ctx.font = 'italic 800 72px Inter, system-ui, sans-serif';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText('FORMBUILDER', 142, 102);
+
+  ctx.font = '700 34px JetBrains Mono, monospace';
+  ctx.fillStyle = '#7dd3fc';
+  ctx.fillText('PRO COACH · TEAM CAR 01', 146, 146);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+function createMiniSpareBike(frameMat: THREE.Material, tireMat: THREE.Material): THREE.Group {
   const bike = new THREE.Group();
-  const rWheel = 0.28;
+  const rWheel = 0.27;
   for (const zPos of [-0.42, 0.42]) {
-    const wheel = new THREE.Mesh(new THREE.TorusGeometry(rWheel, 0.02, 8, 18), tireMat);
+    const wheel = new THREE.Mesh(new THREE.TorusGeometry(rWheel, 0.018, 10, 22), tireMat);
     wheel.rotation.y = Math.PI / 2;
     wheel.position.set(0, rWheel, zPos);
     bike.add(wheel);
   }
-  const topTube = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.032, 0.56), frameMat);
-  topTube.position.set(0, 0.62, 0.0);
+  const topTube = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.028, 0.54), frameMat);
+  topTube.position.set(0, 0.61, 0.0);
   bike.add(topTube);
 
-  const downTube = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.036, 0.56), frameMat);
-  downTube.position.set(0, 0.44, 0.08);
+  const downTube = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.032, 0.56), frameMat);
+  downTube.position.set(0, 0.43, 0.08);
   downTube.rotation.x = 0.62;
   bike.add(downTube);
 
-  const seatTube = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.42, 0.032), frameMat);
-  seatTube.position.set(0, 0.46, -0.14);
+  const seatTube = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.42, 0.026), frameMat);
+  seatTube.position.set(0, 0.45, -0.14);
   seatTube.rotation.x = -0.2;
   bike.add(seatTube);
 
-  const bar = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.025, 0.025), tireMat);
-  bar.position.set(0, 0.68, 0.34);
+  const bar = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.022, 0.022), tireMat);
+  bar.position.set(0, 0.67, 0.33);
   bike.add(bar);
 
   return bike;
 }
 
 /**
- * Creates a sleek WorldTour FormBuilder Coach Team Car with roof spare bikes,
- * glowing LED headlights/taillights, pulsing Coach radio lightbar, and smooth approach animation.
+ * Creates a sleek, sculpted European Sport-Touring WorldTour Coach Team Car
+ * with clearcoat metallic paint, swept glasshouse, alloy wheels, LED light signatures,
+ * roof spare bikes, and pulsing Coach radio lightbar.
  * Local coordinates: +Z = forward, +Y = up, +X = left.
  */
 export function createCoachCarRig(): CoachCarRig {
   const root = new THREE.Group();
   root.visible = false;
 
-  const matBody = new THREE.MeshStandardMaterial({ color: 0x161c28, roughness: 0.25, metalness: 0.62 });
-  const matOrange = new THREE.MeshStandardMaterial({
+  const matBody = new THREE.MeshPhysicalMaterial({
+    color: 0x161d29,
+    roughness: 0.16,
+    metalness: 0.58,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.08,
+  });
+  const matOrange = new THREE.MeshPhysicalMaterial({
     color: 0xfc6719,
-    roughness: 0.25,
-    metalness: 0.3,
+    roughness: 0.2,
+    metalness: 0.25,
+    clearcoat: 0.9,
     emissive: 0x451500,
     emissiveIntensity: 0.35,
   });
-  const matCyan = new THREE.MeshStandardMaterial({
+  const matCyan = new THREE.MeshPhysicalMaterial({
     color: 0x38bdf8,
-    roughness: 0.25,
-    metalness: 0.3,
+    roughness: 0.2,
+    metalness: 0.25,
+    clearcoat: 0.85,
     emissive: 0x0a3b56,
     emissiveIntensity: 0.4,
   });
-  const matGlass = new THREE.MeshStandardMaterial({
-    color: 0x0b1220,
-    roughness: 0.08,
+  const matGlass = new THREE.MeshPhysicalMaterial({
+    color: 0x09101c,
+    roughness: 0.05,
     metalness: 0.92,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.04,
   });
-  const matTire = new THREE.MeshStandardMaterial({ color: 0x0d1015, roughness: 0.85, metalness: 0.08 });
-  const matAlloy = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.25, metalness: 0.85 });
+  const matTire = new THREE.MeshStandardMaterial({ color: 0x101318, roughness: 0.88, metalness: 0.05 });
+  const matAlloy = new THREE.MeshStandardMaterial({ color: 0xdbe4ef, roughness: 0.2, metalness: 0.9 });
+  const matCaliper = new THREE.MeshStandardMaterial({ color: 0xfc6719, roughness: 0.3, metalness: 0.4 });
   const matHeadlight = new THREE.MeshStandardMaterial({
     color: 0xf8fafc,
     emissive: 0xe0f2fe,
-    emissiveIntensity: 2.6,
-    roughness: 0.1,
+    emissiveIntensity: 3.0,
+    roughness: 0.08,
   });
   const matTaillight = new THREE.MeshStandardMaterial({
     color: 0xff2b2b,
     emissive: 0xff1a1a,
-    emissiveIntensity: 2.4,
-    roughness: 0.15,
+    emissiveIntensity: 2.8,
+    roughness: 0.12,
   });
   const matBeacon = new THREE.MeshStandardMaterial({
     color: 0x38bdf8,
     emissive: 0x38bdf8,
-    emissiveIntensity: 2.5,
-    roughness: 0.15,
+    emissiveIntensity: 2.6,
+    roughness: 0.12,
   });
 
   const doorTex = createTeamDoorTexture();
+  const shadowTex = createSoftCarShadowTexture();
   const matDoorSign = doorTex
-    ? new THREE.MeshStandardMaterial({ map: doorTex, roughness: 0.32, metalness: 0.35 })
+    ? new THREE.MeshPhysicalMaterial({
+        map: doorTex,
+        roughness: 0.22,
+        metalness: 0.35,
+        clearcoat: 0.85,
+      })
     : matOrange;
 
-  // Ground shadow
+  // Soft blurred ground shadow
   const shadow = new THREE.Mesh(
-    new THREE.PlaneGeometry(2.25, 5.1),
-    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.45, depthWrite: false })
+    new THREE.PlaneGeometry(2.65, 5.5),
+    new THREE.MeshBasicMaterial({
+      map: shadowTex ?? undefined,
+      color: shadowTex ? 0xffffff : 0x000000,
+      transparent: true,
+      opacity: shadowTex ? 0.9 : 0.45,
+      depthWrite: false,
+    })
   );
   shadow.rotation.x = -Math.PI / 2;
   shadow.position.set(0, 0.02, 0);
   root.add(shadow);
 
-  // Car suspension chassis pivot
   const carGroup = new THREE.Group();
   root.add(carGroup);
 
-  // Lower body (sleek sport touring wagon)
-  const lowerBody = new THREE.Mesh(new THREE.BoxGeometry(1.86, 0.56, 4.55), matBody);
-  lowerBody.position.set(0, 0.56, 0);
-  carGroup.add(lowerBody);
+  // Sculpted aerodynamic European Touring Wagon body via ExtrudeGeometry (curved hood + swept roof!)
+  const bodyProfile = new THREE.Shape();
+  bodyProfile.moveTo(-2.22, 0.28); // rear diffuser
+  bodyProfile.lineTo(2.18, 0.26); // front splitter
+  bodyProfile.quadraticCurveTo(2.32, 0.36, 2.28, 0.62); // nose bumper
+  bodyProfile.quadraticCurveTo(2.12, 0.78, 1.32, 0.88); // sloped aero hood
+  bodyProfile.lineTo(0.62, 1.36); // raked A-pillar windshield
+  bodyProfile.quadraticCurveTo(-0.35, 1.44, -1.52, 1.35); // sweeping sport wagon roof
+  bodyProfile.lineTo(-2.14, 0.92); // sporty fastback D-pillar tailgate
+  bodyProfile.quadraticCurveTo(-2.28, 0.62, -2.22, 0.28); // rear bumper
 
-  // Sloped sporty hood
-  const hood = new THREE.Mesh(new THREE.BoxGeometry(1.76, 0.18, 1.35), matBody);
-  hood.position.set(0, 0.86, 1.48);
-  hood.rotation.x = 0.08;
-  carGroup.add(hood);
+  const bodyGeo = new THREE.ExtrudeGeometry(bodyProfile, {
+    depth: 1.72,
+    bevelEnabled: true,
+    bevelSegments: 4,
+    steps: 1,
+    bevelSize: 0.08,
+    bevelThickness: 0.08,
+  });
+  bodyGeo.translate(0, 0, -0.86);
+  bodyGeo.rotateY(-Math.PI / 2); // Align +X profile length with +Z forward
+  const sculptedBody = new THREE.Mesh(bodyGeo, matBody);
+  carGroup.add(sculptedBody);
 
-  // Orange racing hood accent stripe
-  const hoodStripe = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.025, 1.32), matOrange);
-  hoodStripe.position.set(0, 0.96, 1.48);
-  hoodStripe.rotation.x = 0.08;
-  carGroup.add(hoodStripe);
-
-  // Cabin (touring wagon greenhouse)
-  const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.56, 2.42), matBody);
-  cabin.position.set(0, 1.12, -0.35);
-  carGroup.add(cabin);
-
-  // Windshield (slanted)
-  const windshield = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.52, 0.06), matGlass);
-  windshield.position.set(0, 1.1, 0.92);
-  windshield.rotation.x = -0.58;
+  // Tinted swept windshield + rear window + panoramic roof glass
+  const windshield = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.56, 0.05), matGlass);
+  windshield.position.set(0, 1.13, 0.98);
+  windshield.rotation.x = -0.92;
   carGroup.add(windshield);
 
-  // Rear window (slanted wagon tailgate)
-  const rearGlass = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.46, 0.06), matGlass);
-  rearGlass.position.set(0, 1.11, -1.62);
-  rearGlass.rotation.x = 0.42;
+  const rearGlass = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.5, 0.05), matGlass);
+  rearGlass.position.set(0, 1.15, -1.84);
+  rearGlass.rotation.x = 0.88;
   carGroup.add(rearGlass);
 
-  // Side windows
+  // Side windows + FormBuilder Pro Coach livery panels + side mirrors
   for (const side of [-1, 1]) {
-    const sideWin = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.38, 2.15), matGlass);
-    sideWin.position.set(side * 0.81, 1.12, -0.35);
-    carGroup.add(sideWin);
+    const sideGlass = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.34, 2.28), matGlass);
+    sideGlass.position.set(side * 0.89, 1.13, -0.45);
+    carGroup.add(sideGlass);
 
-    // Side FormBuilder Coach livery panel
-    const livery = new THREE.Mesh(new THREE.PlaneGeometry(2.35, 0.48), matDoorSign);
-    livery.position.set(side * 0.935, 0.57, -0.1);
+    const livery = new THREE.Mesh(new THREE.PlaneGeometry(2.45, 0.46), matDoorSign);
+    livery.position.set(side * 0.945, 0.62, -0.08);
     livery.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
     carGroup.add(livery);
 
-    // Side mirrors
-    const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.09, 0.14), matOrange);
-    mirror.position.set(side * 0.98, 0.96, 0.72);
+    const mirror = new THREE.Mesh(new THREE.CapsuleGeometry(0.05, 0.1, 6, 8), matOrange);
+    mirror.rotation.z = Math.PI / 2;
+    mirror.position.set(side * 0.99, 0.96, 0.72);
     carGroup.add(mirror);
   }
 
-  // Front LED Headlights + Grille
-  const grille = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.24, 0.05), matTire);
-  grille.position.set(0, 0.55, 2.28);
+  // Hood Signal-Orange twin racing stripes
+  const hoodStripe = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.02, 1.05), matOrange);
+  hoodStripe.position.set(0, 0.88, 1.65);
+  hoodStripe.rotation.x = 0.15;
+  carGroup.add(hoodStripe);
+
+  // Front aggressive grille + slim LED DRL headlights
+  const grille = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.24, 0.06), matTire);
+  grille.position.set(0, 0.52, 2.34);
   carGroup.add(grille);
 
   for (const side of [-1, 1]) {
-    const hl = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.11, 0.06), matHeadlight);
-    hl.position.set(side * 0.66, 0.66, 2.27);
+    const hl = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.085, 0.07), matHeadlight);
+    hl.position.set(side * 0.64, 0.66, 2.31);
     carGroup.add(hl);
   }
 
-  // Rear full-width LED Taillight bar + orange bumper trim
-  const tailBar = new THREE.Mesh(new THREE.BoxGeometry(1.68, 0.1, 0.06), matTaillight);
-  tailBar.position.set(0, 0.72, -2.27);
+  // Rear full-width LED signature taillight bar + sporty diffuser
+  const tailBar = new THREE.Mesh(new THREE.BoxGeometry(1.68, 0.095, 0.07), matTaillight);
+  tailBar.position.set(0, 0.78, -2.26);
   carGroup.add(tailBar);
 
-  const rearDiffuser = new THREE.Mesh(new THREE.BoxGeometry(1.74, 0.12, 0.08), matOrange);
-  rearDiffuser.position.set(0, 0.34, -2.27);
+  const rearDiffuser = new THREE.Mesh(new THREE.BoxGeometry(1.68, 0.11, 0.08), matOrange);
+  rearDiffuser.position.set(0, 0.34, -2.28);
   carGroup.add(rearDiffuser);
 
   // Roof Coach Radio Lightbar (pulses when Coach speaks!)
-  const lightbarHousing = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.075, 0.16), matBody);
-  lightbarHousing.position.set(0, 1.44, 0.52);
+  const lightbarHousing = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.07, 0.16), matBody);
+  lightbarHousing.position.set(0, 1.48, 0.38);
   carGroup.add(lightbarHousing);
 
-  const beaconLeft = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.065, 0.17), matBeacon);
-  beaconLeft.position.set(0.24, 1.44, 0.52);
+  const beaconLeft = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.06, 0.17), matBeacon);
+  beaconLeft.position.set(0.24, 1.48, 0.38);
   carGroup.add(beaconLeft);
 
-  const beaconRight = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.065, 0.17), matOrange);
-  beaconRight.position.set(-0.24, 1.44, 0.52);
+  const beaconRight = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.06, 0.17), matOrange);
+  beaconRight.position.set(-0.24, 1.48, 0.38);
   carGroup.add(beaconRight);
 
-  // Roof rack + 2 WorldTour spare road bikes!
-  const rackRailL = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.04, 1.55), matAlloy);
-  rackRailL.position.set(0.46, 1.42, -0.58);
-  carGroup.add(rackRailL);
-
-  const rackRailR = rackRailL.clone();
-  rackRailR.position.x = -0.46;
-  carGroup.add(rackRailR);
-
+  // Roof rack + 2 WorldTour spare carbon road bikes
+  for (const rx of [-0.46, 0.46]) {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.04, 1.5), matAlloy);
+    rail.position.set(rx, 1.46, -0.64);
+    carGroup.add(rail);
+  }
   const spareBike1 = createMiniSpareBike(matOrange, matTire);
-  spareBike1.position.set(0.42, 1.44, -0.62);
+  spareBike1.position.set(0.44, 1.48, -0.66);
   carGroup.add(spareBike1);
 
   const spareBike2 = createMiniSpareBike(matCyan, matTire);
-  spareBike2.position.set(-0.42, 1.44, -0.62);
+  spareBike2.position.set(-0.44, 1.48, -0.66);
   carGroup.add(spareBike2);
 
-  // 4 Spinning wheels
+  // 4 Sport 5-Spoke Alloy Wheels with Signal-Orange brake calipers
   const wheels: THREE.Group[] = [];
   const wheelPositions: Array<[number, number, number]> = [
-    [0.9, 0.34, 1.38],
-    [-0.9, 0.34, 1.38],
-    [0.9, 0.34, -1.38],
-    [-0.9, 0.34, -1.38],
+    [0.91, 0.34, 1.4],
+    [-0.91, 0.34, 1.4],
+    [0.91, 0.34, -1.38],
+    [-0.91, 0.34, -1.38],
   ];
 
   for (const [wx, wy, wz] of wheelPositions) {
     const wg = new THREE.Group();
     wg.position.set(wx, wy, wz);
-    const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.24, 18), matTire);
+    const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.24, 24), matTire);
     tire.rotation.z = Math.PI / 2;
     wg.add(tire);
-    const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.21, 0.25, 10), matAlloy);
+
+    const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.25, 18), matAlloy);
     rim.rotation.z = Math.PI / 2;
     wg.add(rim);
-    const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.36, 0.05), matBody);
-    wg.add(spoke);
+
+    // 5-spoke dark metallic star
+    for (let s = 0; s < 5; s++) {
+      const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.2, 0.036), matBody);
+      spoke.rotation.x = (s * Math.PI * 2) / 5;
+      spoke.position.y = Math.cos(spoke.rotation.x) * 0.06;
+      spoke.position.z = Math.sin(spoke.rotation.x) * 0.06;
+      wg.add(spoke);
+    }
+
+    const caliper = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.1, 0.07), matCaliper);
+    caliper.position.set(wx > 0 ? -0.02 : 0.02, 0.08, -0.08);
+    wg.add(caliper);
+
     carGroup.add(wg);
     wheels.push(wg);
   }
 
-  // Smooth approach & retreat state (relative to rider: +X = left lane, -Z = behind rider)
   let offsetZ = -34;
   let offsetX = 2.65;
   let holdTimer = 0;
@@ -282,7 +350,6 @@ export function createCoachCarRig(): CoachCarRig {
     pulseTime += safeDt;
 
     if (coachActive) {
-      // Keep car alongside at least 6.5s so every announcement feels cinematic
       holdTimer = Math.max(holdTimer, 6.5);
     } else if (holdTimer > 0) {
       holdTimer = Math.max(0, holdTimer - safeDt);
@@ -302,12 +369,10 @@ export function createCoachCarRig(): CoachCarRig {
 
     if (visible) {
       root.position.set(offsetX, 0, offsetZ);
-      // Subtle road suspension micro-bob + slight steering angle while merging beside rider
       const mergeVelX = (targetX - offsetX) * 0.25;
       carGroup.rotation.y = Math.max(-0.14, Math.min(0.14, mergeVelX));
-      carGroup.position.y = Math.sin(pulseTime * 9.5) * 0.008;
+      carGroup.position.y = Math.sin(pulseTime * 9.5) * 0.007;
 
-      // Spin car wheels matching rider speed + car's relative catch-up speed
       const relSpeedMs = (offsetZ - prevZ) / safeDt;
       const carSpeedMs = Math.max(0, speedKmh / 3.6 + relSpeedMs);
       wheelSpin += (carSpeedMs / 0.34) * safeDt;
@@ -315,8 +380,7 @@ export function createCoachCarRig(): CoachCarRig {
         w.rotation.x = wheelSpin;
       }
 
-      // Pulse roof Coach radio beacon when alongside
-      const pulse = shouldBeAlongside ? 1.5 + Math.sin(pulseTime * 8) * 1.3 : 0.4;
+      const pulse = shouldBeAlongside ? 1.6 + Math.sin(pulseTime * 8) * 1.3 : 0.4;
       matBeacon.emissiveIntensity = pulse;
       matOrange.emissiveIntensity = shouldBeAlongside ? 0.8 + Math.cos(pulseTime * 8) * 0.5 : 0.35;
     }
@@ -329,6 +393,7 @@ export function createCoachCarRig(): CoachCarRig {
 
   const dispose = () => {
     doorTex?.dispose();
+    shadowTex?.dispose();
     root.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         const m = obj as THREE.Mesh;

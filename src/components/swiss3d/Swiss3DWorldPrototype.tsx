@@ -189,7 +189,19 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
         if (!vegetationTilesetRef.current) {
           try {
             const veg = await Cesium.Cesium3DTileset.fromUrl(SWISSTOPO_VEGETATION_URL, {
-              maximumScreenSpaceError: 18,
+              maximumScreenSpaceError: 36,
+              skipLevelOfDetail: true,
+              loadSiblings: false,
+              cullWithChildrenBounds: true,
+              cullRequestsWhileMoving: true,
+              cullRequestsWhileMovingMultiplier: 80,
+              dynamicScreenSpaceError: true,
+              dynamicScreenSpaceErrorDensity: 0.008,
+              dynamicScreenSpaceErrorFactor: 24,
+              foveatedScreenSpaceError: true,
+              foveatedConeSize: 0.25,
+              backFaceCulling: true,
+              cacheBytes: 64 * 1024 * 1024,
             });
             if (cancelled || viewer.isDestroyed()) return;
             viewer.scene.primitives.add(veg);
@@ -251,6 +263,7 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
     let rafId = 0;
     let resizeObserver: ResizeObserver | null = null;
     let threeRenderer: THREE.WebGLRenderer | null = null;
+    let envTarget: THREE.WebGLRenderTarget | null = null;
     let cyclist: ReturnType<typeof createProCyclistRig> | null = null;
     let coachCar: ReturnType<typeof createCoachCarRig> | null = null;
 
@@ -346,25 +359,101 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
           // Fallback to ellipsoid if terrain endpoint temporarily unavailable
         }
 
-        // Load swisstopo swissBUILDINGS3D (real 3D Swiss houses with roof shapes!)
+        // Load swisstopo swissBUILDINGS3D — 100% SOLID OPAQUE + strict view-frustum & distance culling!
         try {
           const buildings = await Cesium.Cesium3DTileset.fromUrl(SWISSTOPO_BUILDINGS_URL, {
-            maximumScreenSpaceError: 12,
+            maximumScreenSpaceError: 32,
+            skipLevelOfDetail: true,
+            baseScreenSpaceError: 1024,
+            skipScreenSpaceErrorFactor: 16,
+            skipLevels: 1,
+            loadSiblings: false,
+            cullWithChildrenBounds: true,
+            cullRequestsWhileMoving: true,
+            cullRequestsWhileMovingMultiplier: 80.0,
+            dynamicScreenSpaceError: true,
+            dynamicScreenSpaceErrorDensity: 0.008,
+            dynamicScreenSpaceErrorFactor: 24.0,
+            dynamicScreenSpaceErrorHeightFalloff: 0.25,
+            foveatedScreenSpaceError: true,
+            foveatedConeSize: 0.25,
+            foveatedMinimumScreenSpaceErrorRelaxation: 0.0,
+            backFaceCulling: true,
+            cacheBytes: 96 * 1024 * 1024,
           });
           if (!disposed && !viewer.isDestroyed()) {
-            buildings.style = new Cesium.Cesium3DTileStyle({
-              color: "color('#ede9e1', 0.98)",
-            });
+            // Solid opaque Swiss Alpine architecture shader: terracotta/slate roofs, sunlit walls, 550m cutoff
+            if (Cesium.CustomShader && Cesium.LightingModel) {
+              try {
+                buildings.customShader = new Cesium.CustomShader({
+                  lightingModel: Cesium.LightingModel.UNLIT,
+                  fragmentShaderText: `
+                    void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
+                      float camDist = length(fsInput.attributes.positionEC);
+                      if (camDist > 560.0) {
+                        discard;
+                      }
+                      vec3 upWC = normalize(fsInput.attributes.positionWC);
+                      vec3 normalWC = normalize(czm_inverseViewRotation * fsInput.attributes.normalEC);
+                      float upDot = dot(normalWC, upWC);
+
+                      // Crisp sunny Alpine directional lighting
+                      vec3 sunDir = normalize(vec3(0.45, 0.55, 0.70));
+                      float sunLight = 0.58 + 0.42 * max(dot(normalWC, sunDir), 0.0);
+
+                      vec3 baseColor;
+                      if (upDot > 0.94) {
+                        // Flat modern roof -> dark alpine gravel/slate
+                        baseColor = vec3(0.36, 0.39, 0.43);
+                      } else if (upDot > 0.42) {
+                        // Pitched Swiss roof -> warm terracotta / chalet shingle
+                        baseColor = vec3(0.50, 0.27, 0.21);
+                      } else {
+                        // Solid sunlit Swiss facade wall (subtle floor bands, 100% opaque!)
+                        float floorBand = smoothstep(0.46, 0.54, fract(length(fsInput.attributes.positionWC) * 0.33));
+                        baseColor = mix(vec3(0.89, 0.86, 0.80), vec3(0.82, 0.79, 0.73), floorBand * 0.22);
+                      }
+
+                      // Soft atmospheric haze blend near 560m horizon cutoff
+                      float haze = smoothstep(320.0, 560.0, camDist);
+                      vec3 hazeColor = vec3(0.74, 0.82, 0.90);
+                      material.diffuse = mix(baseColor * sunLight, hazeColor, haze * 0.55);
+                      material.alpha = 1.0;
+                    }
+                  `,
+                });
+              } catch {
+                // Guaranteed 100% opaque fallback style (alpha = 1.0 so buildings are never see-through!)
+                buildings.style = new Cesium.Cesium3DTileStyle({
+                  color: "rgb(232, 226, 214)",
+                });
+              }
+            } else {
+              buildings.style = new Cesium.Cesium3DTileStyle({
+                color: "rgb(232, 226, 214)",
+              });
+            }
             viewer.scene.primitives.add(buildings);
           }
         } catch {
           // Non-fatal if buildings tileset temporarily unreachable
         }
 
-        // Load swisstopo bridges & cablecars (swisstlm3d)
+        // Load swisstopo bridges & cablecars (swisstlm3d) with matching strict culling
         try {
           const structures = await Cesium.Cesium3DTileset.fromUrl(SWISSTOPO_STRUCTURES_URL, {
-            maximumScreenSpaceError: 16,
+            maximumScreenSpaceError: 32,
+            skipLevelOfDetail: true,
+            loadSiblings: false,
+            cullWithChildrenBounds: true,
+            cullRequestsWhileMoving: true,
+            cullRequestsWhileMovingMultiplier: 80.0,
+            dynamicScreenSpaceError: true,
+            dynamicScreenSpaceErrorDensity: 0.008,
+            dynamicScreenSpaceErrorFactor: 20.0,
+            foveatedScreenSpaceError: true,
+            backFaceCulling: true,
+            cacheBytes: 48 * 1024 * 1024,
           });
           if (!disposed && !viewer.isDestroyed()) {
             viewer.scene.primitives.add(structures);
@@ -415,20 +504,51 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
         threeRenderer.setSize(initW, initH);
         threeRenderer.outputColorSpace = THREE.SRGBColorSpace;
         threeRenderer.toneMapping = THREE.ACESFilmicToneMapping;
-        threeRenderer.toneMappingExposure = 1.15;
+        threeRenderer.toneMappingExposure = 1.18;
         host.innerHTML = '';
         host.appendChild(threeRenderer.domElement);
 
+        // Bake procedural Alpine Sky IBL environment map so carbon clearcoat, helmet, sunglasses & Team Car gleam!
+        const pmremGen = new THREE.PMREMGenerator(threeRenderer);
+        const envScene = new THREE.Scene();
+        const skyDome = new THREE.Mesh(
+          new THREE.SphereGeometry(20, 16, 12),
+          new THREE.MeshBasicMaterial({ color: 0x93c5fd, side: THREE.BackSide })
+        );
+        envScene.add(skyDome);
+        const sunDisc = new THREE.Mesh(
+          new THREE.SphereGeometry(3.2, 12, 10),
+          new THREE.MeshBasicMaterial({ color: 0xfffbeb })
+        );
+        sunDisc.position.set(10, 14, 8);
+        envScene.add(sunDisc);
+        const groundPlane = new THREE.Mesh(
+          new THREE.PlaneGeometry(40, 40),
+          new THREE.MeshBasicMaterial({ color: 0x334155, side: THREE.DoubleSide })
+        );
+        groundPlane.rotation.x = -Math.PI / 2;
+        groundPlane.position.y = -4;
+        envScene.add(groundPlane);
+        envTarget = pmremGen.fromScene(envScene, 0.04);
+        scene.environment = envTarget.texture;
+        pmremGen.dispose();
+        skyDome.geometry.dispose();
+        (skyDome.material as THREE.Material).dispose();
+        sunDisc.geometry.dispose();
+        (sunDisc.material as THREE.Material).dispose();
+        groundPlane.geometry.dispose();
+        (groundPlane.material as THREE.Material).dispose();
+
         // Crisp Alpine daylight studio lighting for rider & team car
-        const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x334155, 1.35);
+        const hemiLight = new THREE.HemisphereLight(0xe0f2fe, 0x334155, 1.15);
         scene.add(hemiLight);
 
-        const sunLight = new THREE.DirectionalLight(0xfff7ed, 2.2);
+        const sunLight = new THREE.DirectionalLight(0xfff7ed, 2.35);
         sunLight.position.set(12, 22, 10);
         scene.add(sunLight);
 
-        const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.75);
-        rimLight.position.set(-10, 6, -14);
+        const rimLight = new THREE.DirectionalLight(0x7dd3fc, 0.9);
+        rimLight.position.set(-10, 7, -14);
         scene.add(rimLight);
 
         cyclist = createProCyclistRig();
@@ -736,6 +856,7 @@ export const Swiss3DWorldPrototype: React.FC<Swiss3DWorldPrototypeProps> = ({
       resizeObserver?.disconnect();
       cyclist?.dispose();
       coachCar?.dispose();
+      envTarget?.dispose();
       threeRenderer?.dispose();
       vegetationTilesetRef.current = null;
       routeEntityRef.current = null;
