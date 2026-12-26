@@ -91,7 +91,7 @@ jobs:
           (cd functions && npm install && npm run build)
           npx --yes firebase-tools deploy \
             --project "$FIREBASE_PROJECT_ID" \
-            --only firestore:rules,functions:whoopOAuthStart,functions:whoopOAuthCallback,functions:whoopSync,functions:coachSpeak,functions:stravaOAuthStart,functions:stravaOAuthCallback,functions:stravaUpload \
+            --only firestore:rules,functions:whoopOAuthStart,functions:whoopOAuthCallback,functions:whoopSync,functions:coachSpeak,functions:stravaOAuthStart,functions:stravaOAuthCallback,functions:stravaUpload,functions:stravaSync \
             --force \
             --non-interactive
           rm -f functions/.env

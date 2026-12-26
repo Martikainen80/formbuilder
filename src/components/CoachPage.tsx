@@ -73,6 +73,7 @@ interface CoachPageProps {
   onUpdateCurrentWeekDay: (day: WeekdayKey, minutes: number) => void;
   onAddMemoryNote: (text: string, category: CoachMemoryNote['category'], source?: 'coach' | 'user') => void;
   onDeleteMemoryNote: (id: string) => void;
+  onRefreshExternalActivities?: (force?: boolean) => Promise<RideActivity[] | null>;
 }
 
 const QUICK_PROMPTS = [
@@ -145,6 +146,7 @@ export const CoachPage: React.FC<CoachPageProps> = ({
   onUpdateCurrentWeekDay,
   onAddMemoryNote,
   onDeleteMemoryNote,
+  onRefreshExternalActivities,
 }) => {
   const [input, setInput] = useState(initialDraft ?? '');
   const [loading, setLoading] = useState(false);
@@ -332,6 +334,18 @@ export const CoachPage: React.FC<CoachPageProps> = ({
     setVoiceError(null);
 
     try {
+      let freshActivities = activities;
+      if (onRefreshExternalActivities) {
+        try {
+          const synced = await onRefreshExternalActivities(false);
+          if (synced && synced.length > 0) {
+            freshActivities = synced;
+          }
+        } catch {
+          // Never block the Coach response if an external sync times out
+        }
+      }
+
       const reply = await askGeminiCoach(
         prompt,
         nextHistory,
@@ -347,7 +361,7 @@ export const CoachPage: React.FC<CoachPageProps> = ({
           coachMemory,
           latestWhoop,
           whoopHistory,
-          recentActivities: activities,
+          recentActivities: freshActivities,
           gamificationHint,
         },
         (partialText) => {

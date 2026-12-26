@@ -142,7 +142,7 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
   onOpenSettings,
 }) => {
   const [chartTab, setChartTab] = useState<'efficiency' | 'pmc' | 'whoop'>('efficiency');
-  const [historyFilter, setHistoryFilter] = useState<'all' | 'formbuilder' | 'whoop'>('all');
+  const [historyFilter, setHistoryFilter] = useState<'all' | 'formbuilder' | 'strava' | 'whoop'>('all');
   const [showProDetails, setShowProDetails] = useState(false);
   const [showGamification, setShowGamification] = useState(Boolean(openGamificationOnMount));
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -351,10 +351,12 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
   }, [efficiencySeries, whoopHistory, formSummary]);
 
   const fbCount = activities.filter((a) => (a.source ?? 'formbuilder') === 'formbuilder').length;
+  const stravaCount = activities.filter((a) => a.source === 'strava').length;
   const whoopCount = activities.filter((a) => a.source === 'whoop').length;
 
   const filteredActivities = useMemo(() => {
     if (historyFilter === 'all') return activities;
+    if (historyFilter === 'strava') return activities.filter((a) => a.source === 'strava');
     if (historyFilter === 'whoop') return activities.filter((a) => a.source === 'whoop');
     return activities.filter((a) => (a.source ?? 'formbuilder') === 'formbuilder');
   }, [activities, historyFilter]);
@@ -677,13 +679,13 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
         )}
       </section>
 
-      {/* 3. UNIFIED TRAINING HISTORY (FormBuilder + WHOOP Workouts) */}
+      {/* 3. UNIFIED TRAINING HISTORY (FormBuilder + Strava + WHOOP Workouts) */}
       <section className="surface-card">
         <div className="card-header" style={{ flexWrap: 'wrap', gap: 10 }}>
           <div>
-            <span className="card-title">Trainings-Historie (FormBuilder & WHOOP)</span>
+            <span className="card-title">Trainings-Historie (FormBuilder, Strava & WHOOP)</span>
             <div className="card-meta">
-              Alle absolvierten Einheiten — inklusive deiner WHOOP-Workouts draussen oder im Gym (ohne Duplikate)
+              Alle absolvierten Einheiten — inklusive Zwift, Outdoor, Langlauf & WHOOP-Workouts (ohne Duplikate)
             </div>
           </div>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -701,6 +703,15 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
             >
               FormBuilder ({fbCount})
             </button>
+            {stravaCount > 0 && (
+              <button
+                type="button"
+                className={`btn btn-sm ${historyFilter === 'strava' ? 'btn-accent' : 'btn-secondary'}`}
+                onClick={() => setHistoryFilter('strava')}
+              >
+                Strava ({stravaCount})
+              </button>
+            )}
             <button
               type="button"
               className={`btn btn-sm ${historyFilter === 'whoop' ? 'btn-accent' : 'btn-secondary'}`}
@@ -751,10 +762,13 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
           ) : (
             filteredActivities.map((act) => {
               const isWhoopOnly = act.source === 'whoop';
+              const isStravaImport = act.source === 'strava';
+              const isExternal = isWhoopOnly || isStravaImport;
               const hasRealStravaId =
                 act.stravaSynced && /^\d+$/.test(act.stravaActivityId || '');
-              const hasPower = act.normalizedPower > 40 && act.avgHr > 60;
-              const ef = hasPower
+              const hasPower = act.avgPower > 0;
+              const hasEf = act.normalizedPower > 40 && act.avgHr > 60;
+              const ef = hasEf
                 ? Number((act.efficiencyFactor ?? act.normalizedPower / act.avgHr).toFixed(2))
                 : null;
               return (
@@ -762,9 +776,23 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
                   <div style={{ minWidth: 210, flex: 1 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <span style={{ fontWeight: 600, fontSize: 13.5 }}>{act.title}</span>
-                      <span className={`tag ${isWhoopOnly ? 'tag-green' : 'tag-blue'}`} style={{ fontSize: 10.5 }}>
-                        {isWhoopOnly ? 'WHOOP' : 'FormBuilder'}
-                      </span>
+                      {isStravaImport ? (
+                        <span
+                          className="tag"
+                          style={{
+                            fontSize: 10.5,
+                            background: 'rgba(252, 76, 2, 0.15)',
+                            borderColor: 'rgba(252, 76, 2, 0.42)',
+                            color: '#fdba74',
+                          }}
+                        >
+                          Strava{act.sportName ? ` · ${act.sportName}` : ''}
+                        </span>
+                      ) : (
+                        <span className={`tag ${isWhoopOnly ? 'tag-green' : 'tag-blue'}`} style={{ fontSize: 10.5 }}>
+                          {isWhoopOnly ? `WHOOP${act.sportName ? ` · ${act.sportName}` : ''}` : 'FormBuilder'}
+                        </span>
+                      )}
                       {act.whoopStrain !== undefined && act.whoopStrain > 0 && (
                         <span className="tag tag-amber" style={{ fontSize: 10.5 }}>
                           Strain {act.whoopStrain}
@@ -792,21 +820,35 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
                     {hasPower ? (
                       <div style={{ textAlign: 'right' }}>
                         <div className="mono" style={{ fontSize: 13, fontWeight: 600 }}>
-                          Ø {act.avgPower} W · {act.avgHr} bpm · {act.tss} TSS
+                          Ø {act.avgPower} W
+                          {act.normalizedPower > 0 && act.normalizedPower !== act.avgPower
+                            ? ` (NP ${act.normalizedPower} W)`
+                            : ''}
+                          {act.avgHr > 0 ? ` · ${act.avgHr} bpm` : ''} · {act.tss} TSS
                         </div>
-                        <div className="mono" style={{ fontSize: 11.5, color: '#38bdf8' }}>
-                          Motor-Effizienz: {ef} W/bpm
-                          {act.aerobicDecouplingPct !== undefined ? ` · Drift ${act.aerobicDecouplingPct}%` : ''}
-                        </div>
+                        {ef !== null ? (
+                          <div className="mono" style={{ fontSize: 11.5, color: '#38bdf8' }}>
+                            Motor-Effizienz: {ef} W/bpm
+                            {act.aerobicDecouplingPct !== undefined ? ` · Drift ${act.aerobicDecouplingPct}%` : ''}
+                          </div>
+                        ) : (
+                          <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
+                            Echte Leistungsmesser-Daten
+                          </div>
+                        )}
                       </div>
                     ) : (
                       <div style={{ textAlign: 'right' }}>
                         <div className="mono" style={{ fontSize: 13, fontWeight: 600 }}>
-                          {act.avgHr > 0 ? `Ø ${act.avgHr} bpm` : 'WHOOP Aktivität'}
+                          {act.avgHr > 0
+                            ? `Ø ${act.avgHr} bpm`
+                            : isStravaImport
+                            ? act.sportName || 'Strava Aktivität'
+                            : 'WHOOP Aktivität'}
                           {act.maxHr && act.maxHr > 0 ? ` (Max ${act.maxHr})` : ''}
                         </div>
                         <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
-                          Geschätzte Last: ~{act.tss} TSS
+                          Ohne Wattdaten · ~{act.tss} TSS
                         </div>
                       </div>
                     )}
@@ -824,7 +866,26 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
                       </button>
                     )}
 
-                    {!isWhoopOnly && (
+                    {isStravaImport && hasRealStravaId && (
+                      <a
+                        href={`https://www.strava.com/activities/${act.stravaActivityId}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="tag tag-green"
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 4,
+                          textDecoration: 'none',
+                        }}
+                        title="Auf Strava öffnen"
+                      >
+                        Strava
+                        <ExternalLink size={11} />
+                      </a>
+                    )}
+
+                    {!isExternal && (
                       <>
                         {hasRealStravaId ? (
                           <a
@@ -874,7 +935,7 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
                       </>
                     )}
 
-                    {!isWhoopOnly && onDeleteActivity && (
+                    {!isExternal && onDeleteActivity && (
                       confirmDeleteId === act.id ? (
                         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                           <button

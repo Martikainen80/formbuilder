@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import {
   Award,
+  Check,
   ChevronDown,
   ChevronRight,
   Clock,
+  ExternalLink,
   Flag,
   Info,
   Mountain,
@@ -11,6 +13,7 @@ import {
   Play,
   Plus,
   RotateCcw,
+  Save,
   Shuffle,
   Sparkles,
   Star,
@@ -115,16 +118,24 @@ export const PlanPage: React.FC<PlanPageProps> = ({
   const [newDist, setNewDist] = useState(125);
   const [newElev, setNewElev] = useState(3100);
 
-  const [editingScope, setEditingScope] = useState<'default' | number>('default');
+  const [editingScope, setEditingScope] = useState<'default' | number>(0);
+  const [draftAvail, setDraftAvail] = useState<WeeklyAvailability | null>(null);
+  const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [expandedWeek, setExpandedWeek] = useState<number>(0);
   const [openScienceId, setOpenScienceId] = useState<string | null>(null);
   const [openOptionsId, setOpenOptionsId] = useState<string | null>(null);
   const [openWeekGoalIdx, setOpenWeekGoalIdx] = useState<number | null>(null);
 
-  const activeAvail: WeeklyAvailability =
+  const savedAvail: WeeklyAvailability =
     editingScope === 'default'
       ? defaultAvailability
       : weekOverrides[editingScope] ?? defaultAvailability;
+
+  const activeAvail: WeeklyAvailability = draftAvail ?? savedAvail;
+
+  const hasUnsavedChanges =
+    draftAvail !== null &&
+    WEEKDAYS.some((d) => (draftAvail[d] ?? 0) !== (savedAvail[d] ?? 0));
 
   const activeTotalHours = (
     WEEKDAYS.reduce((s, d) => s + (activeAvail[d] ?? 0), 0) / 60
@@ -159,25 +170,39 @@ export const PlanPage: React.FC<PlanPageProps> = ({
     });
   };
 
+  const handleScopeChange = (nextScope: 'default' | number) => {
+    setEditingScope(nextScope);
+    setDraftAvail(null);
+    setSaveNotice(null);
+  };
+
   const handleDayMinutesChange = (day: WeekdayKey, mins: number) => {
-    const next = { ...activeAvail, [day]: mins };
-    if (editingScope === 'default') {
-      onUpdateDefaultAvailability(next);
-      const totalHrs = Number((WEEKDAYS.reduce((s, d) => s + next[d], 0) / 60).toFixed(1));
-      onUpdateSeasonPlan({ ...seasonPlan, baselineWeeklyHours: Math.max(2, totalHrs) });
-    } else {
-      onUpdateWeekOverride(editingScope, next);
-    }
+    setDraftAvail({ ...activeAvail, [day]: mins });
+    setSaveNotice(null);
   };
 
   const handleApplyPreset = (preset: WeeklyAvailability) => {
+    setDraftAvail({ ...preset });
+    setSaveNotice(null);
+  };
+
+  const handleSaveAvailability = () => {
+    const toCommit: WeeklyAvailability = { ...activeAvail };
     if (editingScope === 'default') {
-      onUpdateDefaultAvailability(preset);
-      const totalHrs = Number((WEEKDAYS.reduce((s, d) => s + preset[d], 0) / 60).toFixed(1));
+      onUpdateDefaultAvailability(toCommit);
+      const totalHrs = Number((WEEKDAYS.reduce((s, d) => s + toCommit[d], 0) / 60).toFixed(1));
       onUpdateSeasonPlan({ ...seasonPlan, baselineWeeklyHours: Math.max(2, totalHrs) });
+      setSaveNotice('Standard-Woche gespeichert — alle nicht individuell angepassten Wochen wurden aktualisiert.');
     } else {
-      onUpdateWeekOverride(editingScope, preset);
+      onUpdateWeekOverride(editingScope, toCommit);
+      setExpandedWeek(editingScope);
+      const activeDays = WEEKDAYS.filter((d) => (toCommit[d] ?? 0) > 0).length;
+      const weekLabel = plannedWeeks.find((w) => w.weekIndex === editingScope)?.label ?? 'Woche';
+      setSaveNotice(
+        `${weekLabel} gespeichert (${activeDays} Trainingstage · ${activeTotalHours} h) — Trainings wurden angepasst bzw. an Ruhetagen gelöscht.`
+      );
     }
+    setDraftAvail(null);
   };
 
   const handleCreateEvent = (e: React.FormEvent) => {
@@ -571,12 +596,31 @@ export const PlanPage: React.FC<PlanPageProps> = ({
       <section className="surface-card">
         <div className="card-header" style={{ flexWrap: 'wrap', gap: 10 }}>
           <div>
-            <div style={{ marginBottom: 6 }}>{stepBadge(2, 'DEINE ZEIT')}</div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6, flexWrap: 'wrap' }}>
+              {stepBadge(2, 'DEINE ZEIT')}
+              {editingScope === 0 && (
+                <span className="tag tag-green" style={{ fontSize: 10.5 }}>
+                  Aktuelle Woche
+                </span>
+              )}
+              {editingScope === 'default' && (
+                <span className="tag" style={{ fontSize: 10.5 }}>
+                  Standard-Vorlage
+                </span>
+              )}
+              {hasUnsavedChanges && (
+                <span className="tag tag-amber" style={{ fontSize: 10.5 }}>
+                  Ungespeicherte Änderungen
+                </span>
+              )}
+            </div>
             <span className="card-title">
-              Wann kannst du trainieren? ({activeTotalHours} h / Woche)
+              {editingScope === 'default'
+                ? `Standard-Woche (${activeTotalHours} h / Woche)`
+                : `${plannedWeeks.find((w) => w.weekIndex === editingScope)?.label ?? 'Aktuelle Woche'} (${activeTotalHours} h)`}
             </span>
             <div className="card-meta">
-              Standard-Woche für alle Wochen — oder einzelne Woche gezielt anpassen (speichert automatisch)
+              Stelle deine Tage ein (0 min / Ruhe löscht geplante Trainings) und klicke auf «Woche speichern», um den Plan anzupassen.
             </div>
           </div>
 
@@ -587,22 +631,27 @@ export const PlanPage: React.FC<PlanPageProps> = ({
               style={{ width: 'auto', padding: '6px 10px', fontSize: 12.5 }}
               value={editingScope === 'default' ? 'default' : String(editingScope)}
               onChange={(e) =>
-                setEditingScope(e.target.value === 'default' ? 'default' : Number(e.target.value))
+                handleScopeChange(e.target.value === 'default' ? 'default' : Number(e.target.value))
               }
             >
-              <option value="default">Standard-Woche (alle Wochen)</option>
               {plannedWeeks.map((w) => (
                 <option key={w.weekIndex} value={String(w.weekIndex)}>
-                  {w.label} ({w.dateRange}){weekOverrides[w.weekIndex] ? ' ★' : ''}
+                  {w.weekIndex === 0 ? `Aktuelle Woche · ${w.dateRange}` : `${w.label} (${w.dateRange})`}
+                  {weekOverrides[w.weekIndex] ? ' ★' : ''}
                 </option>
               ))}
+              <option value="default">Standard-Woche (alle übrigen Wochen)</option>
             </select>
 
             {editingScope !== 'default' && weekOverrides[editingScope] && (
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
-                onClick={() => onUpdateWeekOverride(editingScope, null)}
+                onClick={() => {
+                  onUpdateWeekOverride(editingScope, null);
+                  setDraftAvail(null);
+                  setSaveNotice('Woche auf deine Standard-Woche zurückgesetzt.');
+                }}
               >
                 Auf Standard
               </button>
@@ -626,20 +675,29 @@ export const PlanPage: React.FC<PlanPageProps> = ({
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(7, minmax(0, 1fr))',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(84px, 1fr))',
             gap: 8,
           }}
         >
           {WEEKDAYS.map((day) => {
             const mins = activeAvail[day] ?? 0;
+            const isModified = (activeAvail[day] ?? 0) !== (savedAvail[day] ?? 0);
             return (
               <div
                 key={day}
                 style={{
                   padding: '10px 6px',
                   borderRadius: 10,
-                  background: mins > 0 ? 'rgba(56, 189, 248, 0.08)' : 'var(--bg-canvas)',
-                  border: mins > 0 ? '1px solid rgba(56, 189, 248, 0.35)' : '1px solid var(--border-subtle)',
+                  background: isModified
+                    ? 'rgba(252, 103, 25, 0.12)'
+                    : mins > 0
+                    ? 'rgba(56, 189, 248, 0.08)'
+                    : 'var(--bg-canvas)',
+                  border: isModified
+                    ? '1px solid rgba(252, 103, 25, 0.6)'
+                    : mins > 0
+                    ? '1px solid rgba(56, 189, 248, 0.35)'
+                    : '1px solid var(--border-subtle)',
                   textAlign: 'center',
                 }}
               >
@@ -660,6 +718,64 @@ export const PlanPage: React.FC<PlanPageProps> = ({
               </div>
             );
           })}
+        </div>
+
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 10,
+            marginTop: 14,
+            paddingTop: 12,
+            borderTop: '1px solid var(--border-subtle)',
+          }}
+        >
+          <div style={{ fontSize: 12, color: saveNotice ? '#4ade80' : 'var(--text-tertiary)', display: 'flex', alignItems: 'center', gap: 6 }}>
+            {saveNotice ? (
+              <>
+                <Check size={14} color="#4ade80" />
+                <span>{saveNotice}</span>
+              </>
+            ) : hasUnsavedChanges ? (
+              <span style={{ color: '#fdba74' }}>
+                Änderungen noch nicht aktiv — klicke rechts auf «Woche speichern», um Trainings anzupassen oder zu löschen.
+              </span>
+            ) : (
+              <span>
+                {editingScope === 'default'
+                  ? 'Änderungen hier gelten als Vorlage für zukünftige Wochen.'
+                  : 'Änderungen hier passen nur diese Woche an — bereits absolvierte Trainings bleiben erhalten.'}
+              </span>
+            )}
+          </div>
+
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {hasUnsavedChanges && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  setDraftAvail(null);
+                  setSaveNotice(null);
+                }}
+              >
+                Verwerfen
+              </button>
+            )}
+            <button
+              type="button"
+              className={`btn btn-sm ${hasUnsavedChanges ? 'btn-accent' : 'btn-secondary'}`}
+              disabled={!hasUnsavedChanges}
+              onClick={handleSaveAvailability}
+            >
+              <Save size={13} />
+              {editingScope === 'default'
+                ? 'Standard-Woche speichern'
+                : 'Woche speichern & Trainings anpassen'}
+            </button>
+          </div>
         </div>
       </section>
 
@@ -897,6 +1013,10 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                           const woDayOrder = wo.scheduledDay ? (dayOrder[wo.scheduledDay] ?? todayOrder) : todayOrder;
                           const isTodayWorkout = !isFutureWeek && woDayOrder === todayOrder;
                           const isLaterThisWeek = !isFutureWeek && woDayOrder > todayOrder;
+                          const isExternal = Boolean(wo.isExternalActivity || wo.intervals.length === 0);
+                          const extMeta = wo.externalActivityMeta;
+                          const isStravaDone = wo.completedSource === 'strava';
+                          const isWhoopDone = wo.completedSource === 'whoop';
                           return (
                             <div
                               key={wo.id}
@@ -950,114 +1070,193 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                                   {isDone && (
                                     <button
                                       type="button"
-                                      onClick={() => onToggleWorkoutCompleted(wo.id, false)}
-                                      title="Als erledigt markiert — klicken zum Zurücksetzen"
+                                      onClick={() => !isExternal && onToggleWorkoutCompleted(wo.id, false)}
+                                      title={
+                                        isExternal
+                                          ? 'Importierte externe Aktivität (Strava / WHOOP)'
+                                          : 'Als erledigt markiert — klicken zum Zurücksetzen'
+                                      }
                                       style={{
                                         display: 'inline-flex',
                                         alignItems: 'center',
                                         gap: 4,
                                         padding: '2px 8px',
                                         borderRadius: 999,
-                                        background: 'rgba(251, 191, 36, 0.18)',
-                                        border: '1px solid rgba(251, 191, 36, 0.45)',
-                                        color: '#fde68a',
+                                        background: isStravaDone
+                                          ? 'rgba(252, 76, 2, 0.16)'
+                                          : 'rgba(251, 191, 36, 0.18)',
+                                        border: isStravaDone
+                                          ? '1px solid rgba(252, 76, 2, 0.48)'
+                                          : '1px solid rgba(251, 191, 36, 0.45)',
+                                        color: isStravaDone ? '#fdba74' : '#fde68a',
                                         fontSize: 10.5,
                                         fontWeight: 700,
-                                        cursor: 'pointer',
+                                        cursor: isExternal ? 'default' : 'pointer',
                                       }}
                                     >
                                       <Star size={10} color="#fbbf24" fill="#fbbf24" />
                                       Absolviert
-                                      {wo.completedSource === 'whoop' ? ' · WHOOP' : ''}
+                                      {isStravaDone ? ' · Strava' : isWhoopDone ? ' · WHOOP' : ''}
                                       {wo.completedStars !== undefined && wo.completedMaxStars
                                         ? ` · ${wo.completedStars}/${wo.completedMaxStars} ★`
                                         : ''}
                                     </button>
                                   )}
                                   <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
-                                    {wo.durationMin} min · {wo.tss} TSS
+                                    {wo.durationMin} min · {isExternal && !(extMeta?.avgPower && extMeta.avgPower > 0) ? `~${wo.tss}` : wo.tss} TSS
                                   </span>
                                 </div>
 
-                                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                                  {!isFutureWeek && !isDone && (
+                                {!isExternal ? (
+                                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                                    {!isFutureWeek && !isDone && (
+                                      <button
+                                        type="button"
+                                        className="btn btn-ghost btn-sm"
+                                        onClick={() => onToggleWorkoutCompleted(wo.id, true)}
+                                        title="Training manuell als absolviert markieren (z. B. Outdoor-Fahrt)"
+                                      >
+                                        <Star size={12} color="#fbbf24" />
+                                        Abhaken
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
-                                      className="btn btn-ghost btn-sm"
-                                      onClick={() => onToggleWorkoutCompleted(wo.id, true)}
-                                      title="Training manuell als absolviert markieren (z. B. Outdoor-Fahrt)"
+                                      className={`btn btn-sm ${sciOpen ? 'btn-secondary' : 'btn-ghost'}`}
+                                      onClick={() => setOpenScienceId(sciOpen ? null : wo.id)}
+                                      title="Sportwissenschaftlicher Detail-Beschrieb"
                                     >
-                                      <Star size={12} color="#fbbf24" />
-                                      Abhaken
+                                      <Info size={13} color="#38bdf8" />
+                                      {sciOpen ? 'Schliessen' : 'Warum?'}
                                     </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    className={`btn btn-sm ${sciOpen ? 'btn-secondary' : 'btn-ghost'}`}
-                                    onClick={() => setOpenScienceId(sciOpen ? null : wo.id)}
-                                    title="Sportwissenschaftlicher Detail-Beschrieb"
-                                  >
-                                    <Info size={13} color="#38bdf8" />
-                                    {sciOpen ? 'Schliessen' : 'Warum?'}
-                                  </button>
-                                  {hasOptions && !isFtpTest && (
-                                    <button
-                                      type="button"
-                                      className={`btn btn-sm ${optOpen ? 'btn-accent' : 'btn-secondary'}`}
-                                      onClick={() => setOpenOptionsId(optOpen ? null : wo.id)}
-                                      title="Wähle aus 3 Optionen für dasselbe Wochenziel"
-                                    >
-                                      <Shuffle size={12} />
-                                      Optionen ({wo.options!.length})
-                                    </button>
-                                  )}
-                                  {!isFutureWeek && wo.durationMin < 110 && !isFtpTest && (
-                                    <button
-                                      type="button"
-                                      className="btn btn-ghost btn-sm"
-                                      onClick={() => onStartWorkout(buildSpontaneousExtendedWorkout(wo, 120))}
-                                      title="Spontan auf 2 Stunden Z2 verlängern"
-                                    >
-                                      +120m
-                                    </button>
-                                  )}
-                                  {!isFutureWeek ? (
-                                    <button
-                                      type="button"
-                                      className={`btn btn-sm ${isDone || isLaterThisWeek ? 'btn-secondary' : 'btn-accent'}`}
-                                      onClick={() => onStartWorkout(wo)}
-                                      title={
-                                        isLaterThisWeek
-                                          ? `Eigentlich für ${wo.scheduledDay} geplant — jetzt vorziehen`
-                                          : 'Training im Profi-HUD starten'
-                                      }
-                                    >
-                                      <Play size={12} />
-                                      {isDone ? 'Nochmal' : isLaterThisWeek ? 'Vorziehen' : 'Starten'}
-                                    </button>
-                                  ) : (
-                                    <span
-                                      className="mono"
+                                    {hasOptions && !isFtpTest && (
+                                      <button
+                                        type="button"
+                                        className={`btn btn-sm ${optOpen ? 'btn-accent' : 'btn-secondary'}`}
+                                        onClick={() => setOpenOptionsId(optOpen ? null : wo.id)}
+                                        title="Wähle aus 3 Optionen für dasselbe Wochenziel"
+                                      >
+                                        <Shuffle size={12} />
+                                        Optionen ({wo.options!.length})
+                                      </button>
+                                    )}
+                                    {!isFutureWeek && wo.durationMin < 110 && !isFtpTest && (
+                                      <button
+                                        type="button"
+                                        className="btn btn-ghost btn-sm"
+                                        onClick={() => onStartWorkout(buildSpontaneousExtendedWorkout(wo, 120))}
+                                        title="Spontan auf 2 Stunden Z2 verlängern"
+                                      >
+                                        +120m
+                                      </button>
+                                    )}
+                                    {!isFutureWeek ? (
+                                      <button
+                                        type="button"
+                                        className={`btn btn-sm ${isDone || isLaterThisWeek ? 'btn-secondary' : 'btn-accent'}`}
+                                        onClick={() => onStartWorkout(wo)}
+                                        title={
+                                          isLaterThisWeek
+                                            ? `Eigentlich für ${wo.scheduledDay} geplant — jetzt vorziehen`
+                                            : 'Training im Profi-HUD starten'
+                                        }
+                                      >
+                                        <Play size={12} />
+                                        {isDone ? 'Nochmal' : isLaterThisWeek ? 'Vorziehen' : 'Starten'}
+                                      </button>
+                                    ) : (
+                                      <span
+                                        className="mono"
+                                        style={{
+                                          fontSize: 11,
+                                          color: 'var(--text-tertiary)',
+                                          padding: '4px 8px',
+                                          borderRadius: 6,
+                                          background: 'rgba(255,255,255,0.03)',
+                                          border: '1px solid var(--border-subtle)',
+                                        }}
+                                      >
+                                        Vorschau
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : (
+                                  extMeta?.stravaActivityId && /^\d+$/.test(extMeta.stravaActivityId) && (
+                                    <a
+                                      href={`https://www.strava.com/activities/${extMeta.stravaActivityId}`}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="tag tag-green"
                                       style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: 4,
+                                        textDecoration: 'none',
                                         fontSize: 11,
-                                        color: 'var(--text-tertiary)',
-                                        padding: '4px 8px',
-                                        borderRadius: 6,
-                                        background: 'rgba(255,255,255,0.03)',
-                                        border: '1px solid var(--border-subtle)',
                                       }}
                                     >
-                                      Vorschau
+                                      Auf Strava öffnen
+                                      <ExternalLink size={11} />
+                                    </a>
+                                  )
+                                )}
+                              </div>
+
+                              <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginBottom: isExternal ? 4 : 8 }}>
+                                {wo.subtitle}
+                                {wo.completedActivityTitle && !isExternal && (
+                                  <span style={{ color: '#fde68a', marginLeft: 8 }}>
+                                    · Erledigt durch: {wo.completedActivityTitle}
+                                  </span>
+                                )}
+                              </div>
+
+                              {isExternal ? (
+                                <div
+                                  style={{
+                                    display: 'flex',
+                                    flexWrap: 'wrap',
+                                    gap: 8,
+                                    padding: '8px 10px',
+                                    borderRadius: 8,
+                                    background: 'rgba(255, 255, 255, 0.025)',
+                                    border: '1px solid var(--border-subtle)',
+                                    fontSize: 11.5,
+                                    color: 'var(--text-secondary)',
+                                  }}
+                                >
+                                  {extMeta?.avgPower && extMeta.avgPower > 0 ? (
+                                    <span className="mono" style={{ color: '#38bdf8', fontWeight: 600 }}>
+                                      Ø {extMeta.avgPower} W
+                                      {extMeta.normalizedPower && extMeta.normalizedPower !== extMeta.avgPower
+                                        ? ` (NP ${extMeta.normalizedPower} W)`
+                                        : ''}
+                                    </span>
+                                  ) : (
+                                    <span style={{ color: 'var(--text-tertiary)' }}>
+                                      Externe Aktivität ohne Watt-Intervallprofil
                                     </span>
                                   )}
+                                  {extMeta?.avgHr && extMeta.avgHr > 0 ? (
+                                    <span className="mono">
+                                      · Ø {extMeta.avgHr} bpm{extMeta.maxHr ? ` (Max ${extMeta.maxHr})` : ''}
+                                    </span>
+                                  ) : null}
+                                  {extMeta?.whoopStrain && extMeta.whoopStrain > 0 ? (
+                                    <span className="mono" style={{ color: '#fbbf24' }}>
+                                      · WHOOP Strain {extMeta.whoopStrain}
+                                    </span>
+                                  ) : null}
+                                  {extMeta?.distanceKm && extMeta.distanceKm > 0 ? (
+                                    <span className="mono">· {extMeta.distanceKm} km</span>
+                                  ) : null}
+                                  {extMeta?.elevationM && extMeta.elevationM > 0 ? (
+                                    <span className="mono">· {extMeta.elevationM} hm</span>
+                                  ) : null}
                                 </div>
-                              </div>
-
-                              <div style={{ fontSize: 12, color: 'var(--text-tertiary)', marginBottom: 8 }}>
-                                {wo.subtitle}
-                              </div>
-
-                              <WorkoutBars intervals={wo.intervals} height={46} />
+                              ) : (
+                                <WorkoutBars intervals={wo.intervals} height={46} />
+                              )}
 
                               {optOpen && wo.options && (
                                 <div

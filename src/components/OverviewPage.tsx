@@ -883,31 +883,82 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
         </div>
 
         <div className="list-stack">
-          {activities.slice(0, 4).map((act) => (
-            <div key={act.id} className="list-row">
-              <div>
-                <div style={{ fontWeight: 600, fontSize: 13.5 }}>{act.title}</div>
-                <div style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
-                  {act.date} · {act.mode === 'erg' ? 'ERG Workout' : '3D-Strecke (SIM)'} · {act.durationMin} min ·{' '}
-                  {act.distanceKm} km · {act.elevationM} hm
+          {activities.slice(0, 4).map((act) => {
+            const isWhoop = act.source === 'whoop';
+            const isStrava = act.source === 'strava';
+            const hasPower = act.avgPower > 0;
+            const modeLabel = isWhoop
+              ? act.sportName || 'WHOOP Training'
+              : isStrava
+              ? act.sportName || 'Strava Aktivität'
+              : act.mode === 'erg'
+              ? 'ERG Workout'
+              : '3D-Strecke (SIM)';
+            return (
+              <div key={act.id} className="list-row" style={{ flexWrap: 'wrap', gap: 10 }}>
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                    <span style={{ fontWeight: 600, fontSize: 13.5 }}>{act.title}</span>
+                    {isStrava && (
+                      <span
+                        className="tag"
+                        style={{
+                          fontSize: 10,
+                          background: 'rgba(252, 76, 2, 0.15)',
+                          borderColor: 'rgba(252, 76, 2, 0.4)',
+                          color: '#fdba74',
+                        }}
+                      >
+                        Strava
+                      </span>
+                    )}
+                    {isWhoop && (
+                      <span className="tag tag-green" style={{ fontSize: 10 }}>
+                        WHOOP
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
+                    {act.date} · {modeLabel} · {act.durationMin} min
+                    {act.distanceKm > 0 ? ` · ${act.distanceKm} km` : ''}
+                    {act.elevationM > 0 ? ` · ${act.elevationM} hm` : ''}
+                  </div>
                 </div>
-              </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap' }}>
-                <div className="mono" style={{ fontSize: 13, fontWeight: 600 }}>
-                  {act.avgPower} W <span style={{ color: 'var(--text-tertiary)', fontWeight: 400 }}>Ø</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+                  {hasPower ? (
+                    <div className="mono" style={{ fontSize: 13, fontWeight: 600 }}>
+                      {act.avgPower} W <span style={{ color: 'var(--text-tertiary)', fontWeight: 400 }}>Ø</span>
+                    </div>
+                  ) : act.avgHr > 0 ? (
+                    <div className="mono" style={{ fontSize: 13, fontWeight: 600 }}>
+                      {act.avgHr} <span style={{ color: 'var(--text-tertiary)', fontWeight: 400 }}>bpm</span>
+                    </div>
+                  ) : act.whoopStrain && act.whoopStrain > 0 ? (
+                    <div className="mono" style={{ fontSize: 13, fontWeight: 600 }}>
+                      Strain {act.whoopStrain}
+                    </div>
+                  ) : null}
+                  <div className="mono" style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                    {hasPower ? `${act.tss} TSS` : `~${act.tss} TSS`}
+                  </div>
+                  {isWhoop ? (
+                    act.whoopStrain && act.whoopStrain > 0 ? (
+                      <span className="tag tag-amber">Strain {act.whoopStrain}</span>
+                    ) : (
+                      <span className="tag tag-green">WHOOP</span>
+                    )
+                  ) : isStrava ? (
+                    <span className="tag tag-green">Strava Import</span>
+                  ) : act.stravaSynced ? (
+                    <span className="tag tag-green">Strava Sync</span>
+                  ) : (
+                    <span className="tag">FormBuilder</span>
+                  )}
                 </div>
-                <div className="mono" style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
-                  {act.tss} TSS
-                </div>
-                {act.stravaSynced ? (
-                  <span className="tag tag-green">Strava Sync</span>
-                ) : (
-                  <span className="tag">Lokal</span>
-                )}
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </section>
     </>

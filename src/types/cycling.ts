@@ -137,6 +137,19 @@ export interface WorkoutOptionPreview {
   favoriteReason?: string;
 }
 
+export interface ExternalActivityMeta {
+  source: 'whoop' | 'strava';
+  sportName?: string;
+  avgPower?: number;
+  normalizedPower?: number;
+  avgHr?: number;
+  maxHr?: number;
+  whoopStrain?: number;
+  distanceKm?: number;
+  elevationM?: number;
+  stravaActivityId?: string;
+}
+
 export interface StructuredWorkout {
   id: string;
   title: string;
@@ -148,9 +161,12 @@ export interface StructuredWorkout {
   scheduledDay?: string; // e.g. 'Heute', 'Di', 'Do'
   completed?: boolean;
   completedAt?: string; // YYYY-MM-DD
-  completedSource?: 'formbuilder' | 'whoop' | 'manual';
+  completedSource?: 'formbuilder' | 'whoop' | 'strava' | 'manual';
+  completedActivityTitle?: string;
   completedStars?: number;
   completedMaxStars?: number;
+  isExternalActivity?: boolean;
+  externalActivityMeta?: ExternalActivityMeta;
   intervals: WorkoutInterval[];
   rationale?: string;
   options?: WorkoutOptionPreview[];
@@ -159,7 +175,7 @@ export interface StructuredWorkout {
 export interface CompletedWorkoutRecord {
   completed: boolean;
   completedAt: string; // YYYY-MM-DD
-  source: 'formbuilder' | 'whoop' | 'manual';
+  source: 'formbuilder' | 'whoop' | 'strava' | 'manual';
   stars?: number;
   maxStars?: number;
 }

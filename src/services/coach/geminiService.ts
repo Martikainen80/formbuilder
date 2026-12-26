@@ -202,6 +202,57 @@ function summarizeWhoop14Days(history: WhoopDayMetric[]): string {
 - Letzte 5 Tage: ${last5Str}`;
 }
 
+function formatActivityLineForCoach(r: RideActivity): string {
+  const rpeMap: Record<number, string> = {
+    1: 'Gefühl: Leicht',
+    2: 'Gefühl: Genau richtig',
+    3: 'Gefühl: Hart',
+    4: 'Gefühl: Beine leer',
+  };
+  const srcLabel =
+    r.source === 'strava'
+      ? `Strava${r.sportName ? ` · ${r.sportName}` : ''}`
+      : r.source === 'whoop'
+      ? `WHOOP${r.sportName ? ` · ${r.sportName}` : ''}`
+      : 'FormBuilder';
+
+  const metrics: string[] = [`${r.durationMin}m`];
+  if (r.distanceKm > 0) metrics.push(`${r.distanceKm} km`);
+  if (r.elevationM > 0) metrics.push(`${r.elevationM} hm`);
+  if (r.avgPower > 0) {
+    metrics.push(`Ø ${r.avgPower} W`);
+    if (r.normalizedPower > 0 && r.normalizedPower !== r.avgPower) {
+      metrics.push(`NP ${r.normalizedPower} W`);
+    }
+  } else {
+    metrics.push('ohne Wattdaten');
+  }
+  if (r.avgHr > 0) metrics.push(`HF ${r.avgHr}${r.maxHr ? `/${r.maxHr}` : ''} bpm`);
+  if (r.whoopStrain && r.whoopStrain > 0) metrics.push(`WHOOP Strain ${r.whoopStrain}`);
+  metrics.push(r.avgPower > 0 ? `${r.tss} TSS` : `~${r.tss} TSS`);
+  if (r.efficiencyFactor) metrics.push(`EF ${r.efficiencyFactor}`);
+  if (r.rpe && rpeMap[r.rpe]) metrics.push(rpeMap[r.rpe]);
+
+  return `  * ${r.date} [${srcLabel}]: ${r.title} (${metrics.join(', ')})`;
+}
+
+function getActivityIso(a: { isoDate?: string; date: string }): string {
+  if (a.isoDate && /^\d{4}-\d{2}-\d{2}$/.test(a.isoDate)) return a.isoDate;
+  const parts = a.date.split('.');
+  if (parts.length === 3) {
+    return `${parts[2]}-${parts[1].padStart(2, '0')}-${parts[0].padStart(2, '0')}`;
+  }
+  return '';
+}
+
+function summarizeTodayActivities(activities: RideActivity[], todayIso: string): string {
+  const todays = (activities || []).filter((a) => getActivityIso(a) === todayIso);
+  if (todays.length === 0) {
+    return 'Heute wurden bisher noch keine abgeschlossenen Trainings über FormBuilder, Strava oder WHOOP erfasst.';
+  }
+  return todays.map(formatActivityLineForCoach).join('\n');
+}
+
 function summarizeFourWeeksTraining(activities: RideActivity[]): string {
   if (!activities || activities.length === 0) {
     return 'Noch keine abgeschlossenen Fahrten in den letzten 4 Wochen erfasst.';
@@ -216,20 +267,15 @@ function summarizeFourWeeksTraining(activities: RideActivity[]): string {
   ];
 
   activities.forEach((a) => {
-    const parsed = a.isoDate
-      ? Date.parse(a.isoDate)
-      : (() => {
-          const parts = a.date.split('.');
-          if (parts.length === 3) return Date.parse(`${parts[2]}-${parts[1]}-${parts[0]}`);
-          return NaN;
-        })();
+    const iso = getActivityIso(a);
+    const parsed = iso ? Date.parse(`${iso}T12:00:00`) : NaN;
     if (Number.isNaN(parsed)) return;
     const ageWeeks = Math.floor((now - parsed) / msPerWeek);
     if (ageWeeks >= 0 && ageWeeks < 4) {
       buckets[ageWeeks].rides += 1;
       buckets[ageWeeks].min += a.durationMin;
       buckets[ageWeeks].tss += a.tss;
-      if (a.tss >= 70 || a.normalizedPower > a.avgPower * 1.07) {
+      if (a.tss >= 70 || (a.avgPower > 0 && a.normalizedPower > a.avgPower * 1.07)) {
         buckets[ageWeeks].hardRides += 1;
       }
     }
@@ -242,23 +288,9 @@ function summarizeFourWeeksTraining(activities: RideActivity[]): string {
     )
     .join('\n');
 
-  const rpeMap: Record<number, string> = {
-    1: 'Gefühl: Leicht',
-    2: 'Gefühl: Genau richtig',
-    3: 'Gefühl: Hart',
-    4: 'Gefühl: Beine leer',
-  };
-  const recentList = activities
-    .slice(0, 6)
-    .map(
-      (r) =>
-        `  * ${r.date}: ${r.title} (${r.durationMin}m, Ø ${r.avgPower} W, NP ${r.normalizedPower} W, HF ${r.avgHr}, ${r.tss} TSS${
-          r.efficiencyFactor ? `, EF ${r.efficiencyFactor}` : ''
-        }${r.rpe && rpeMap[r.rpe] ? `, ${rpeMap[r.rpe]}` : ''})`
-    )
-    .join('\n');
+  const recentList = activities.slice(0, 10).map(formatActivityLineForCoach).join('\n');
 
-  return `4-Wochen-Trainingsbilanz:\n${bucketLines}\nLetzte Einheiten:\n${recentList}`;
+  return `4-Wochen-Trainingsbilanz:\n${bucketLines}\nLetzte Einheiten (inkl. FormBuilder, Strava/Zwift, Langlauf & WHOOP):\n${recentList}`;
 }
 
 function summarizePlannedWeeks(plannedWeeks?: PlannedWeek[]): string {
@@ -272,7 +304,14 @@ function summarizePlannedWeeks(plannedWeeks?: PlannedWeek[]): string {
       const sessions =
         w.workouts.length > 0
           ? w.workouts
-              .map((s) => `${s.scheduledDay}: ${s.title} (${s.durationMin}m, ${s.category}, ${s.tss} TSS)`)
+              .map((s) => {
+                const doneTag = s.completed
+                  ? ` [ABSOLVIERT${s.completedSource ? ` via ${s.completedSource}` : ''}${
+                      s.completedActivityTitle ? `: ${s.completedActivityTitle}` : ''
+                    }]`
+                  : '';
+                return `${s.scheduledDay}: ${s.title} (${s.durationMin}m, ${s.category}, ${s.tss} TSS)${doneTag}`;
+              })
               .join(' | ')
           : 'Ruhewoche / keine Tage geplant';
       return `- ${w.label} (${w.dateRange}, Phase ${w.phase}${w.isDeload ? ' · Deload' : ''}${
@@ -326,6 +365,9 @@ function buildHumanCoachSystemPrompt(ctx: CoachContext): string {
     month: '2-digit',
     year: 'numeric',
   });
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+    now.getDate()
+  ).padStart(2, '0')}`;
   const nowTimeDe = now.toLocaleTimeString('de-CH', { hour: '2-digit', minute: '2-digit' });
 
   return `Du bist der persönliche WorldTour-Radsport-Coach des Athleten in der App "FormBuilder".
@@ -336,6 +378,7 @@ DEINE PERSÖNLICHKEIT & HALTUNG:
 - **BESTÄNDIGKEIT DES WOCHENFOKUS:** Der aktuelle Wochenfokus ist dein roter Faden! Wenn der Athlet seine Trainingstage diese Woche verschiebt (z. B. Mittwoch keine Zeit, dafür Sonntag länger), hältst du am selben Wochenfokus fest, rettest die Key-Sessions auf die besten verbleibenden Tage und bestätigst selbstbewusst, dass wir auf Kurs bleiben.
 - **NORWEGISCHE TRAININGSLEHRE & ABWECHSLUNG:** Du beherrschst moderne norwegische Ausdauer-Methodik (Stephen Seiler 80/20 & 4×8 min, Bent Rønnestad 30/15s & Hard-Start VO2, norwegische Sub-Threshold-/Laktatkontrolle knapp unter LT2) und gestaltest Workout-Vorschläge bewusst abwechslungsreich (Over-Unders, Alpenpass-Rampen, Sitzend/Wiegetritt-Wechsel, Z2 mit Kadenz-Drills oder kurzen 15s-Sprints), damit Indoor-Training motivierend bleibt — ohne je den Wochenfokus zu verwässern!
 - Du weichst NUR vom Wochenfokus ab, wenn ein harter physiologischer Grund vorliegt (z. B. WHOOP-Trend stark negativ über mehrere Tage, Krankheit, Schmerzen oder extremer Zeitmangel) — und sagst das dann direkt und bestimmt.
+- **EHRLICHE DATEN & CROSS-TRAINING:** Beziehe dich bei Fragen nach heutigen oder kürzlichen Trainings EXAKT auf die Abschnitte "HEUTE BEREITS ABSOLVIERTE TRAININGS" und "Letzte Einheiten" (inkl. Langlauf, Zwift, Outdoor via Strava & WHOOP). Erfinde NIEMALS Wattwerte, wenn dort "ohne Wattdaten" steht!
 - Schreibe und sprich in natürlichem Schweizer Hochdeutsch (immer "ss" statt "ß", du-Form).
 - Halte Antworten prägnant und natürlich (meist 3–6 Sätze, ideal auch zum Vorlesen im Voice-Coach; nur bei expliziten Detail-Fragen länger). Verzichte auf Markdown-Sterne oder Listenwüsten, wenn Fliesstext natürlicher klingt.
 
@@ -360,6 +403,9 @@ ${eventsStr}
 - Live-Form (PMC Banister): Form-Score ${ctx.formSummary.formScore}/100 (${ctx.formSummary.statusLabel}) · Fitness CTL ${ctx.formSummary.ctl} · Ermüdung ATL ${ctx.formSummary.atl} · Form TSB ${ctx.formSummary.tsb} · Aktuelle Phase: ${PHASE_META[ctx.formSummary.currentPhase].label}${
     ctx.formSummary.daysToNextAEvent !== undefined ? ` · Noch ${ctx.formSummary.daysToNextAEvent} Tage bis ${ctx.formSummary.nextAEvent?.name}` : ''
   }.
+
+HEUTE BEREITS ABSOLVIERTE TRAININGS (${todayDateDe} — FORMBUILDER, STRAVA/ZWIFT & WHOOP):
+${summarizeTodayActivities(ctx.recentActivities, todayIso)}
 
 WHOOP 14-TAGE-VERLAUF & TREND:
 ${summarizeWhoop14Days(ctx.whoopHistory)}

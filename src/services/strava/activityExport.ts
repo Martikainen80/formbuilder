@@ -22,6 +22,36 @@ export interface StravaConnectionStatus {
   connected: boolean;
   athleteId?: number | null;
   athleteName?: string | null;
+  hasReadScope?: boolean;
+}
+
+export interface StravaActivityItem {
+  id: string;
+  stravaActivityId: string;
+  date: string;
+  isoDate: string;
+  startMs: number;
+  title: string;
+  sportType: string;
+  sportName: string;
+  isCycling: boolean;
+  hasRealPower: boolean;
+  durationMin: number;
+  distanceKm: number;
+  elevationM: number;
+  avgPower: number;
+  normalizedPower: number;
+  avgHr: number;
+  maxHr: number;
+  tss: number;
+  efficiencyFactor?: number;
+  externalId?: string | null;
+}
+
+export interface StravaSyncResult {
+  connected: boolean;
+  activities: StravaActivityItem[];
+  needsReconnect?: boolean;
 }
 
 export interface StravaUploadResult {
@@ -73,6 +103,61 @@ export async function loadStravaStatus(uid: string): Promise<StravaConnectionSta
     connected: Boolean(data.connected),
     athleteId: data.athleteId ?? null,
     athleteName: data.athleteName ?? null,
+    hasReadScope: Boolean(data.hasReadScope),
+  };
+}
+
+/**
+ * Reads cached Strava activities directly from Firestore (`users/{uid}/strava/latest`).
+ */
+export async function loadCachedStravaActivities(uid: string): Promise<StravaActivityItem[]> {
+  if (!isFirebaseConfigured || !db) return [];
+  const snap = await getDoc(doc(db, 'users', uid, 'strava', 'latest'));
+  if (!snap.exists()) return [];
+  const data = snap.data() as { activities?: StravaActivityItem[] };
+  return Array.isArray(data.activities) ? data.activities : [];
+}
+
+/**
+ * Calls the authenticated `stravaSync` Cloud Function to import recent Strava activities (Zwift, Outdoor, Langlauf etc.).
+ */
+export async function syncStravaLive(ftpHint?: number): Promise<StravaSyncResult> {
+  if (!auth?.currentUser) {
+    throw new Error('Bitte zuerst mit Google anmelden.');
+  }
+  const idToken = await auth.currentUser.getIdToken();
+  const res = await fetch(`${FUNCTIONS_BASE}/stravaSync`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ ftp: ftpHint ?? 265 }),
+  });
+
+  const data = (await res.json().catch(() => ({}))) as {
+    connected?: boolean;
+    activities?: StravaActivityItem[];
+    needsReconnect?: boolean;
+    error?: string;
+  };
+
+  if (res.status === 403 && data.needsReconnect) {
+    const err = new Error(
+      data.error ||
+        'Bitte in den Einstellungen einmal auf «Strava neu verbinden» klicken, damit Aktivitäten importiert werden können.'
+    );
+    (err as any).needsReconnect = true;
+    throw err;
+  }
+
+  if (!res.ok) {
+    throw new Error(data?.error || `Strava Sync fehlgeschlagen (${res.status})`);
+  }
+
+  return {
+    connected: Boolean(data.connected ?? true),
+    activities: Array.isArray(data.activities) ? data.activities : [],
   };
 }
 

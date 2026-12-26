@@ -193,11 +193,18 @@ export function enrichPlannedWeeksWithCompletion(
 
         if (dayMatch) {
           matchedActivityIds.add(dayMatch.id);
+          const src =
+            dayMatch.source === 'strava'
+              ? ('strava' as const)
+              : dayMatch.source === 'whoop'
+              ? ('whoop' as const)
+              : ('formbuilder' as const);
           return {
             ...wo,
             completed: true,
             completedAt: getActivityIsoDate(dayMatch),
-            completedSource: dayMatch.source === 'whoop' ? ('whoop' as const) : ('formbuilder' as const),
+            completedSource: src,
+            completedActivityTitle: src !== 'formbuilder' ? dayMatch.title : undefined,
             completedStars: dayMatch.intervalStars,
             completedMaxStars: dayMatch.intervalMaxStars,
           };
@@ -207,7 +214,7 @@ export function enrichPlannedWeeksWithCompletion(
       return wo;
     });
 
-    // IRONCLAD PROTECTION FOR WEEK 0: Never lose an already-completed training when the Coach or user replans the week!
+    // IRONCLAD PROTECTION FOR WEEK 0: Show real completed external or unplanned trainings honestly — NEVER invent fake FTP intervals!
     if (wIdx === 0 && currentWeekActivities.length > 0) {
       const coveredDays = new Set(
         enrichedWorkouts.filter((w) => w.completed && w.scheduledDay).map((w) => w.scheduledDay!)
@@ -219,28 +226,51 @@ export function enrichPlannedWeeksWithCompletion(
         if (coveredDays.has(actDay)) return;
 
         coveredDays.add(actDay);
-        const durSec = Math.max(600, act.durationMin * 60);
-        const avgZone: 1 | 2 | 3 | 4 =
-          act.tss >= 75 ? 4 : act.tss >= 50 ? 3 : act.durationMin >= 40 ? 2 : 1;
+        const src: 'formbuilder' | 'whoop' | 'strava' =
+          act.source === 'strava' ? 'strava' : act.source === 'whoop' ? 'whoop' : 'formbuilder';
+        const isExternal = src === 'whoop' || src === 'strava';
+
+        const metaParts: string[] = [act.date];
+        if (act.sportName) metaParts.push(act.sportName);
+        if (act.avgPower > 0) {
+          metaParts.push(`Ø ${act.avgPower} W${act.normalizedPower > 0 ? ` (NP ${act.normalizedPower} W)` : ''}`);
+        }
+        if (act.avgHr > 0) metaParts.push(`Ø ${act.avgHr} bpm`);
+        if (act.whoopStrain && act.whoopStrain > 0) metaParts.push(`Strain ${act.whoopStrain}`);
+        if (act.distanceKm > 0) metaParts.push(`${act.distanceKm} km`);
+        if (act.elevationM > 0) metaParts.push(`${act.elevationM} hm`);
+
         enrichedWorkouts.push({
           id: `completed-${act.id}`,
           title: act.title,
-          subtitle: `Absolvierte Einheit (${act.date}${act.avgPower > 0 ? ` · Ø ${act.avgPower} W` : ''}${act.avgHr > 0 ? ` · Ø ${act.avgHr} bpm` : ''})`,
-          category: avgZone >= 4 ? 'Threshold' : avgZone === 3 ? 'Sweet Spot' : 'Endurance',
+          subtitle: metaParts.join(' · '),
+          category: act.tss >= 75 ? 'Threshold' : act.tss >= 50 ? 'Sweet Spot' : 'Endurance',
           durationMin: act.durationMin,
           tss: act.tss,
-          intensityFactor: avgZone >= 4 ? 0.88 : avgZone === 3 ? 0.8 : 0.7,
+          intensityFactor: 0,
           scheduledDay: actDay,
           completed: true,
           completedAt: getActivityIsoDate(act),
-          completedSource: act.source === 'whoop' ? 'whoop' : 'formbuilder',
+          completedSource: src,
           completedStars: act.intervalStars,
           completedMaxStars: act.intervalMaxStars,
-          intervals: [
-            { id: `c-${act.id}-1`, name: 'Warm-up', durationSec: Math.round(durSec * 0.15), targetFtpPct: 0.58, zone: 1 },
-            { id: `c-${act.id}-2`, name: act.title, durationSec: Math.round(durSec * 0.75), targetFtpPct: avgZone >= 4 ? 0.9 : avgZone === 3 ? 0.82 : 0.68, zone: avgZone },
-            { id: `c-${act.id}-3`, name: 'Cool-down', durationSec: Math.round(durSec * 0.1), targetFtpPct: 0.52, zone: 1 },
-          ],
+          isExternalActivity: isExternal,
+          externalActivityMeta: isExternal
+            ? {
+                source: src,
+                sportName: act.sportName,
+                avgPower: act.avgPower,
+                normalizedPower: act.normalizedPower,
+                avgHr: act.avgHr,
+                maxHr: act.maxHr,
+                whoopStrain: act.whoopStrain,
+                distanceKm: act.distanceKm,
+                elevationM: act.elevationM,
+                stravaActivityId: act.stravaActivityId,
+              }
+            : undefined,
+          // Never invent synthetic watt/FTP blocks for external WHOOP/Strava or unplanned rides!
+          intervals: [],
         });
       });
 

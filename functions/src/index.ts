@@ -24,8 +24,9 @@ const WHOOP_SCOPES =
 const STRAVA_AUTH_URL = 'https://www.strava.com/oauth/authorize';
 const STRAVA_TOKEN_URL = 'https://www.strava.com/oauth/token';
 const STRAVA_UPLOADS_URL = 'https://www.strava.com/api/v3/uploads';
+const STRAVA_ACTIVITIES_URL = 'https://www.strava.com/api/v3/athlete/activities';
 const STRAVA_REDIRECT_URI = `https://${REGION}-formbuilder-caa85.cloudfunctions.net/stravaOAuthCallback`;
-const STRAVA_SCOPES = 'activity:write,read';
+const STRAVA_SCOPES = 'activity:read_all,activity:write,read';
 
 interface WhoopTokenDoc {
   accessToken: string;
@@ -129,18 +130,36 @@ async function getValidWhoopAccessToken(uid: string): Promise<string> {
   return tokenJson.access_token;
 }
 
+function getZurichDateParts(d: Date): { day: string; month: string; year: string } {
+  const parts = new Intl.DateTimeFormat('de-CH', {
+    timeZone: 'Europe/Zurich',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  }).formatToParts(d);
+  return {
+    day: parts.find((p) => p.type === 'day')?.value ?? '01',
+    month: parts.find((p) => p.type === 'month')?.value ?? '01',
+    year: parts.find((p) => p.type === 'year')?.value ?? String(d.getUTCFullYear()),
+  };
+}
+
 function formatFullDateDe(iso?: string): string {
   if (!iso) return '01.01.2026';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '01.01.2026';
-  return `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.${d.getFullYear()}`;
+  const { day, month, year } = getZurichDateParts(d);
+  return `${day}.${month}.${year}`;
 }
 
 function formatIsoDate(iso?: string): string {
-  if (!iso) return new Date().toISOString().slice(0, 10);
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return new Date().toISOString().slice(0, 10);
-  return d.toISOString().slice(0, 10);
+  const d = iso ? new Date(iso) : new Date();
+  if (Number.isNaN(d.getTime())) {
+    const now = getZurichDateParts(new Date());
+    return `${now.year}-${now.month}-${now.day}`;
+  }
+  const { day, month, year } = getZurichDateParts(d);
+  return `${year}-${month}-${day}`;
 }
 
 function localizeWhoopSport(raw?: string): string {
@@ -159,6 +178,9 @@ function localizeWhoopSport(raw?: string): string {
     swimming: 'Schwimmen',
     skiing: 'Skifahren',
     'cross-country skiing': 'Langlauf',
+    'cross country skiing': 'Langlauf',
+    'nordic skiing': 'Langlauf',
+    'backcountry skiing': 'Skitour',
     rowing: 'Rudern',
     yoga: 'Yoga / Mobility',
     tennis: 'Tennis',
@@ -167,6 +189,33 @@ function localizeWhoopSport(raw?: string): string {
   if (map[key]) return map[key];
   if (!key) return 'Training';
   return key.charAt(0).toUpperCase() + key.slice(1);
+}
+
+function localizeStravaSport(raw?: string): string {
+  const key = String(raw || '').trim();
+  const map: Record<string, string> = {
+    VirtualRide: 'Indoor Cycling',
+    Ride: 'Radfahren',
+    GravelRide: 'Gravel',
+    MountainBikeRide: 'Mountainbike',
+    EBikeRide: 'E-Bike',
+    EMountainBikeRide: 'E-MTB',
+    NordicSki: 'Langlauf',
+    BackcountrySki: 'Skitour',
+    AlpineSki: 'Ski Alpin',
+    RollerSki: 'Rollski',
+    Run: 'Laufen',
+    VirtualRun: 'Laufband',
+    TrailRun: 'Trailrunning',
+    Hike: 'Wandern',
+    Walk: 'Gehen',
+    Swim: 'Schwimmen',
+    WeightTraining: 'Krafttraining',
+    Workout: 'Training',
+    Rowing: 'Rudern',
+    Yoga: 'Yoga / Mobility',
+  };
+  return map[key] || key || 'Training';
 }
 
 async function pullAndStoreWhoopData(uid: string, accessToken: string) {
@@ -605,6 +654,126 @@ async function getValidStravaAccessToken(uid: string): Promise<string> {
   return tokenJson.access_token;
 }
 
+const CYCLING_STRAVA_TYPES = new Set([
+  'Ride',
+  'VirtualRide',
+  'GravelRide',
+  'MountainBikeRide',
+  'EBikeRide',
+  'EMountainBikeRide',
+  'Handcycle',
+  'Velomobile',
+]);
+
+async function pullAndStoreStravaActivities(uid: string, accessToken: string, ftpHint = 265) {
+  const afterSec = Math.floor((Date.now() - 35 * 86400_000) / 1000);
+  const res = await fetch(`${STRAVA_ACTIVITIES_URL}?after=${afterSec}&per_page=50`, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Cache-Control': 'no-cache',
+    },
+  });
+
+  if (res.status === 401 || res.status === 403) {
+    const err = new Error(
+      'Strava-Leseberechtigung fehlt — bitte in den Einstellungen einmal auf «Strava neu verbinden» klicken, damit Zwift- & Outdoor-Aktivitäten inkl. Watt importiert werden.'
+    );
+    (err as any).code = 'NEEDS_RECONNECT';
+    throw err;
+  }
+
+  if (!res.ok) {
+    const txt = await res.text().catch(() => '');
+    throw new Error(`Strava API Aktivitäten-Fehler (${res.status}): ${txt.slice(0, 140)}`);
+  }
+
+  const rawList = (await res.json()) as any[];
+  const safeFtp = Math.max(100, Math.min(550, Math.round(ftpHint || 265)));
+
+  const activities = (Array.isArray(rawList) ? rawList : [])
+    .filter((a) => a && a.id && (a.start_date || a.start_date_local))
+    .map((a) => {
+      const startIso = String(a.start_date || a.start_date_local);
+      const movingSec = Math.max(60, Number(a.moving_time || a.elapsed_time || 60));
+      const durationMin = Math.max(1, Math.round(movingSec / 60));
+      const sportType = String(a.sport_type || a.type || 'Workout');
+      const sportName = localizeStravaSport(sportType);
+      const isCycling = CYCLING_STRAVA_TYPES.has(sportType);
+      const distanceKm =
+        typeof a.distance === 'number' && a.distance > 0 ? Number((a.distance / 1000).toFixed(1)) : 0;
+      const elevationM =
+        typeof a.total_elevation_gain === 'number' && a.total_elevation_gain > 0
+          ? Math.round(a.total_elevation_gain)
+          : 0;
+
+      // ONLY trust real power meter / smart trainer watts (device_watts === true), NEVER Strava estimates!
+      const hasRealPower = Boolean(a.device_watts) && typeof a.average_watts === 'number' && a.average_watts > 0;
+      const avgPower = hasRealPower ? Math.round(a.average_watts) : 0;
+      const normalizedPower = hasRealPower
+        ? Math.round(
+            typeof a.weighted_average_watts === 'number' && a.weighted_average_watts > 0
+              ? a.weighted_average_watts
+              : a.average_watts
+          )
+        : 0;
+
+      const avgHr = typeof a.average_heartrate === 'number' ? Math.round(a.average_heartrate) : 0;
+      const maxHr = typeof a.max_heartrate === 'number' ? Math.round(a.max_heartrate) : 0;
+      const sufferScore = typeof a.suffer_score === 'number' ? Math.round(a.suffer_score) : 0;
+
+      let tss: number;
+      if (hasRealPower && normalizedPower > 0) {
+        const intensity = normalizedPower / safeFtp;
+        tss = Math.max(1, Math.round(((movingSec * normalizedPower * intensity) / (safeFtp * 3600)) * 100));
+      } else if (sufferScore > 0) {
+        tss = Math.min(320, Math.max(8, Math.round(sufferScore * 0.9)));
+      } else {
+        // Honest duration/HR fallback when neither power meter nor Strava relative effort is present
+        tss = Math.min(260, Math.max(8, Math.round(durationMin * (avgHr >= 145 ? 0.85 : 0.6))));
+      }
+
+      const startMs = Date.parse(startIso);
+      const efficiencyFactor =
+        hasRealPower && normalizedPower > 40 && avgHr > 60
+          ? Number((normalizedPower / avgHr).toFixed(2))
+          : undefined;
+
+      return {
+        id: `strava-${String(a.id)}`,
+        stravaActivityId: String(a.id),
+        date: formatFullDateDe(startIso),
+        isoDate: formatIsoDate(startIso),
+        startMs: Number.isNaN(startMs) ? 0 : startMs,
+        title: String(a.name || sportName).trim().slice(0, 140),
+        sportType,
+        sportName,
+        isCycling,
+        hasRealPower,
+        durationMin,
+        distanceKm,
+        elevationM,
+        avgPower,
+        normalizedPower,
+        avgHr,
+        maxHr,
+        tss,
+        ...(efficiencyFactor !== undefined ? { efficiencyFactor } : {}),
+        externalId: typeof a.external_id === 'string' ? a.external_id : null,
+      };
+    });
+
+  await db.doc(`users/${uid}/strava/latest`).set(
+    {
+      connected: true,
+      activities,
+      syncedAt: FieldValue.serverTimestamp(),
+    },
+    { merge: true }
+  );
+
+  return { activities };
+}
+
 /**
  * Step 1: Starts Strava OAuth 2.0 flow by storing a short-lived state and redirecting to Strava.
  */
@@ -628,7 +797,7 @@ export const stravaOAuthStart = onRequest({ region: REGION, cors: true }, async 
       client_id: clientId,
       redirect_uri: STRAVA_REDIRECT_URI,
       response_type: 'code',
-      approval_prompt: 'auto',
+      approval_prompt: 'force',
       scope: STRAVA_SCOPES,
       state,
     });
@@ -640,7 +809,7 @@ export const stravaOAuthStart = onRequest({ region: REGION, cors: true }, async 
 });
 
 /**
- * Step 2: Strava OAuth 2.0 callback — exchanges code for tokens, stores status, redirects back to app.
+ * Step 2: Strava OAuth 2.0 callback — exchanges code for tokens, stores status, pulls activities, redirects back to app.
  */
 export const stravaOAuthCallback = onRequest({ region: REGION }, async (req, res) => {
   try {
@@ -725,8 +894,15 @@ export const stravaOAuthCallback = onRequest({ region: REGION }, async (req, res
       connected: true,
       athleteId,
       athleteName,
+      hasReadScope: true,
       updatedAt: FieldValue.serverTimestamp(),
     });
+
+    try {
+      await pullAndStoreStravaActivities(stateData.uid, tokenJson.access_token);
+    } catch {
+      // Do not block OAuth redirect if initial activity pull fails
+    }
 
     res.redirect(`${APP_BASE_URL}/?strava=connected`);
   } catch (err: any) {
@@ -857,5 +1033,43 @@ export const stravaUpload = onRequest({ region: REGION, cors: true }, async (req
     });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || 'Strava Upload Fehler' });
+  }
+});
+
+/**
+ * Step 4: Authenticated live activity import endpoint (Zwift, Outdoor, Langlauf etc. with real watts).
+ */
+export const stravaSync = onRequest({ region: REGION, cors: true }, async (req, res) => {
+  if (req.method === 'OPTIONS') {
+    res.status(204).send('');
+    return;
+  }
+
+  try {
+    const authHeader = req.headers.authorization || '';
+    const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+    if (!idToken) {
+      res.status(401).json({ error: 'Nicht angemeldet (Firebase ID Token fehlt).' });
+      return;
+    }
+
+    const decoded = await adminAuth.verifyIdToken(idToken);
+    const ftpHint = typeof req.body?.ftp === 'number' ? req.body.ftp : 265;
+    const accessToken = await getValidStravaAccessToken(decoded.uid);
+    const result = await pullAndStoreStravaActivities(decoded.uid, accessToken, ftpHint);
+
+    res.status(200).json({
+      connected: true,
+      activities: result.activities,
+    });
+  } catch (err: any) {
+    if (err?.code === 'NEEDS_RECONNECT') {
+      res.status(403).json({
+        needsReconnect: true,
+        error: err.message,
+      });
+      return;
+    }
+    res.status(500).json({ error: err?.message || 'Strava Sync Fehler' });
   }
 });

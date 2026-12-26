@@ -16,6 +16,7 @@ interface SettingsPageProps {
   whoopSyncing: boolean;
   whoopStatusMsg: string | null;
   stravaLiveConnected: boolean;
+  stravaSyncing?: boolean;
   stravaAthleteName: string | null;
   stravaStatusMsg: string | null;
   onGoogleSignIn: () => void;
@@ -24,6 +25,7 @@ interface SettingsPageProps {
   onConnectWhoop: () => void;
   onSyncWhoop: () => void;
   onConnectStrava: () => void;
+  onSyncStravaActivities?: () => void;
   onUpdateProfile: (next: RiderProfile) => void;
   onUpdateIntegrations: (next: IntegrationState) => void;
 }
@@ -40,6 +42,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   whoopSyncing,
   whoopStatusMsg,
   stravaLiveConnected,
+  stravaSyncing = false,
   stravaAthleteName,
   stravaStatusMsg,
   onGoogleSignIn,
@@ -48,6 +51,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onConnectWhoop,
   onSyncWhoop,
   onConnectStrava,
+  onSyncStravaActivities,
   onUpdateProfile,
   onUpdateIntegrations,
 }) => {
@@ -381,28 +385,41 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
             <div className="list-row" style={{ flexWrap: 'wrap' }}>
               <div>
-                <div style={{ fontWeight: 600, fontSize: 13 }}>Strava API (Live Auto-Upload)</div>
+                <div style={{ fontWeight: 600, fontSize: 13 }}>Strava API (Upload & Aktivitäten-Import)</div>
                 <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
                   {stravaLiveConnected
-                    ? `Live verbunden${stravaAthleteName ? ` als ${stravaAthleteName}` : ''} — direkter 1-Klick-Upload (Watt, Puls & Route)`
-                    : 'OAuth 2.0 für direkten 1-Klick-Upload deiner Fahrten auf dein Strava-Profil'}
+                    ? `Live verbunden${stravaAthleteName ? ` als ${stravaAthleteName}` : ''} — 1-Klick-Upload & Import von Zwift, Outdoor & Langlauf inkl. echter Watt`
+                    : 'OAuth 2.0 für Upload deiner Fahrten & automatischen Import von Zwift, Outdoor und Langlauf'}
                 </div>
               </div>
-              <button
-                id="btn-strava-connect"
-                className={`btn btn-sm ${stravaLiveConnected ? 'btn-secondary' : 'btn-strava'}`}
-                onClick={onConnectStrava}
-              >
-                {stravaLiveConnected ? (
-                  <>
-                    <CheckCircle2 size={14} color="#22c55e" /> Neu verbinden
-                  </>
-                ) : (
-                  <>
-                    <Link2 size={14} /> Mit Strava verbinden
-                  </>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                {stravaLiveConnected && onSyncStravaActivities && (
+                  <button
+                    id="btn-strava-sync-now"
+                    className="btn btn-secondary btn-sm"
+                    onClick={onSyncStravaActivities}
+                    disabled={stravaSyncing}
+                  >
+                    <RefreshCw size={13} />
+                    {stravaSyncing ? 'Lädt...' : 'Sync'}
+                  </button>
                 )}
-              </button>
+                <button
+                  id="btn-strava-connect"
+                  className={`btn btn-sm ${stravaLiveConnected ? 'btn-secondary' : 'btn-strava'}`}
+                  onClick={onConnectStrava}
+                >
+                  {stravaLiveConnected ? (
+                    <>
+                      <CheckCircle2 size={14} color="#22c55e" /> Neu verbinden
+                    </>
+                  ) : (
+                    <>
+                      <Link2 size={14} /> Mit Strava verbinden
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
             {stravaStatusMsg && (
               <div style={{ fontSize: 12, color: 'var(--text-secondary)', padding: '0 4px' }}>
