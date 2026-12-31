@@ -157,7 +157,8 @@ interface CockpitPageProps {
   onSaveActivityTrackpoints?: (activityId: string, trackpoints: RecordedTrackpoint[]) => void;
   stravaLiveConnected?: boolean;
   onOpenSettings?: () => void;
-  onUpdateFtp?: (newFtp: number) => void;
+  onUpdateFtp?: (newFtp: number, source?: 'ramp' | '20min') => void;
+  onUpdatePowerBests?: (peaks: { s5?: number; m1?: number; m5?: number }) => void;
   onRideActiveChange?: (summary: LiveRideSummary) => void;
 }
 
@@ -194,6 +195,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   stravaLiveConnected = false,
   onOpenSettings,
   onUpdateFtp,
+  onUpdatePowerBests,
   onRideActiveChange,
 }) => {
   const btSupport = useMemo(() => getBluetoothSupport(), []);
@@ -1358,6 +1360,29 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     if (recordedPoints.length > 0) {
       onSaveActivityTrackpoints?.(activity.id, recordedPoints);
     }
+
+    // Automatically update 5s / 1m / 5m Power Bests whenever real ride trackpoints set a new PR
+    const newPowerPrLabels: string[] = [];
+    if (onUpdatePowerBests && recordedPoints.length >= 5) {
+      const curBests = profile.powerBests ?? { s5: 0, m1: 0, m5: 0, ftp: profile.ftp };
+      const peaks: { s5?: number; m1?: number; m5?: number } = {};
+      if (phys.best5sWatts > 0 && phys.best5sWatts > curBests.s5) {
+        peaks.s5 = phys.best5sWatts;
+        newPowerPrLabels.push(`5s: ${phys.best5sWatts} W`);
+      }
+      if (phys.best1mWatts > 0 && phys.best1mWatts > curBests.m1) {
+        peaks.m1 = phys.best1mWatts;
+        newPowerPrLabels.push(`1m: ${phys.best1mWatts} W`);
+      }
+      if (phys.best5mWatts > 0 && phys.best5mWatts > curBests.m5) {
+        peaks.m5 = phys.best5mWatts;
+        newPowerPrLabels.push(`5m: ${phys.best5mWatts} W`);
+      }
+      if (newPowerPrLabels.length > 0) {
+        onUpdatePowerBests(peaks);
+      }
+    }
+
     if (telemetry.distanceKm > 0.5 && telemetry.distanceKm < selectedRoute.distanceKm - 0.3) {
       onSaveRouteProgress(selectedRoute.id, telemetry.distanceKm);
     } else if (telemetry.distanceKm >= selectedRoute.distanceKm - 0.3) {
@@ -1412,8 +1437,10 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       elevationGainM: 0,
     }));
 
+    const prSuffix =
+      newPowerPrLabels.length > 0 ? ` · 🏆 Neue Bestwerte: ${newPowerPrLabels.join(', ')}!` : '';
     setStatusMessage(
-      `Fahrt "${title}" gespeichert (${durationMin} min · Ø ${avgPower} W · NP ${normalizedPower} W · EF ${phys.efficiencyFactor} · Drift ${phys.aerobicDecouplingPct} %).`
+      `Fahrt "${title}" gespeichert (${durationMin} min · Ø ${avgPower} W · NP ${normalizedPower} W · EF ${phys.efficiencyFactor} · Drift ${phys.aerobicDecouplingPct} %)${prSuffix}`
     );
   };
 
@@ -2589,7 +2616,10 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
                 className="btn btn-accent btn-sm"
                 disabled={lastSavedRide.ftpAccepted}
                 onClick={() => {
-                  onUpdateFtp(lastSavedRide.detectedNewFtp!);
+                  const ftpSource = lastSavedRide.detectionSource?.toLowerCase().includes('ramp')
+                    ? 'ramp'
+                    : '20min';
+                  onUpdateFtp(lastSavedRide.detectedNewFtp!, ftpSource);
                   setLastSavedRide({ ...lastSavedRide, ftpAccepted: true });
                   setStatusMessage(`Neue FTP (${lastSavedRide.detectedNewFtp} W) erfolgreich übernommen!`);
                 }}

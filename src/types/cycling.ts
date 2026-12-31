@@ -101,6 +101,14 @@ export interface PowerBests {
   ftp: number;
 }
 
+export interface FtpHistoryEntry {
+  isoDate: string; // YYYY-MM-DD
+  date: string; // DD.MM.YYYY
+  ftp: number;
+  wkg: number;
+  source: 'initial' | 'manual' | 'ramp' | '20min' | 'coach';
+}
+
 export interface RiderProfile {
   name: string;
   ftp: number; // Functional Threshold Power in Watts
@@ -113,6 +121,7 @@ export interface RiderProfile {
   weeklyGoalHours: number;
   trainingMethod: 'Polarized (80/20)' | 'Pyramidal' | 'Sweet Spot';
   powerBests: PowerBests;
+  ftpHistory?: FtpHistoryEntry[];
 }
 
 export interface WorkoutInterval {
@@ -257,6 +266,7 @@ export interface RouteAttempt {
 
 export interface WhoopDayMetric {
   date: string; // e.g., '01.12'
+  isoDate?: string; // e.g., '2026-12-01'
   recoveryPct: number; // 0-100
   hrvMs: number;
   restingHr: number;

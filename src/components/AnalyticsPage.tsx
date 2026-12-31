@@ -141,7 +141,8 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
   onDownloadTcx,
   onOpenSettings,
 }) => {
-  const [chartTab, setChartTab] = useState<'efficiency' | 'pmc' | 'whoop'>('efficiency');
+  const [chartTab, setChartTab] = useState<'weeks8' | 'efficiency' | 'ftp' | 'pmc' | 'whoop'>('weeks8');
+  const [volumeMetric, setVolumeMetric] = useState<'hours' | 'tss' | 'elev'>('hours');
   const [historyFilter, setHistoryFilter] = useState<'all' | 'formbuilder' | 'strava' | 'whoop'>('all');
   const [showProDetails, setShowProDetails] = useState(false);
   const [showGamification, setShowGamification] = useState(Boolean(openGamificationOnMount));
@@ -419,6 +420,126 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
     return { week, month, year };
   }, [activities, nowMs]);
 
+  // 8-Week Training Volume History (ISO calendar weeks Mon..Sun, oldest -> current week)
+  const weekly8Data = useMemo(() => {
+    const now = new Date(nowMs);
+    const dayOfWeek = now.getDay() === 0 ? 6 : now.getDay() - 1; // Mon = 0
+    const currentMonday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - dayOfWeek);
+    currentMonday.setHours(0, 0, 0, 0);
+
+    const getIsoWeekNum = (d: Date): number => {
+      const dt = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+      const dn = dt.getUTCDay() || 7;
+      dt.setUTCDate(dt.getUTCDate() + 4 - dn);
+      const ys = new Date(Date.UTC(dt.getUTCFullYear(), 0, 1));
+      return Math.ceil(((dt.getTime() - ys.getTime()) / 86_400_000 + 1) / 7);
+    };
+
+    const parseLocalMs = (a: RideActivity): number => {
+      if (a.isoDate && /^\d{4}-\d{2}-\d{2}$/.test(a.isoDate)) {
+        const [y, m, d] = a.isoDate.split('-').map(Number);
+        return new Date(y, m - 1, d, 12, 0, 0).getTime();
+      }
+      const p = a.date.split('.');
+      if (p.length === 3) {
+        return new Date(Number(p[2]), Number(p[1]) - 1, Number(p[0]), 12, 0, 0).getTime();
+      }
+      return 0;
+    };
+
+    const weeks = Array.from({ length: 8 }, (_, idx) => {
+      const offsetWeeks = 7 - idx;
+      const start = new Date(currentMonday.getTime() - offsetWeeks * 7 * 86_400_000);
+      const end = new Date(start.getTime() + 7 * 86_400_000);
+      const kw = getIsoWeekNum(start);
+      const ddMm = `${String(start.getDate()).padStart(2, '0')}.${String(start.getMonth() + 1).padStart(2, '0')}`;
+      return {
+        key: `${start.getFullYear()}-W${String(kw).padStart(2, '0')}`,
+        label: offsetWeeks === 0 ? 'Aktuell' : `KW ${kw}`,
+        startLabel: ddMm,
+        startMs: start.getTime(),
+        endMs: end.getTime(),
+        isCurrent: offsetWeeks === 0,
+        minutes: 0,
+        hours: 0,
+        tss: 0,
+        elevM: 0,
+        rides: 0,
+      };
+    });
+
+    activities.forEach((a) => {
+      const ms = parseLocalMs(a);
+      if (!ms) return;
+      for (const wk of weeks) {
+        if (ms >= wk.startMs && ms < wk.endMs) {
+          wk.minutes += a.durationMin || 0;
+          wk.tss += a.tss || 0;
+          wk.elevM += a.elevationM || 0;
+          wk.rides += 1;
+          break;
+        }
+      }
+    });
+
+    weeks.forEach((w) => {
+      w.hours = Number((w.minutes / 60).toFixed(1));
+      w.tss = Math.round(w.tss);
+      w.elevM = Math.round(w.elevM);
+    });
+
+    const totalHours8w = Number((weeks.reduce((s, w) => s + w.minutes, 0) / 60).toFixed(1));
+    const totalTss8w = weeks.reduce((s, w) => s + w.tss, 0);
+    const totalElev8w = weeks.reduce((s, w) => s + w.elevM, 0);
+    const totalRides8w = weeks.reduce((s, w) => s + w.rides, 0);
+
+    const prev4Min = weeks.slice(0, 4).reduce((s, w) => s + w.minutes, 0) / 4;
+    const last4Min = weeks.slice(4, 8).reduce((s, w) => s + w.minutes, 0) / 4;
+    const hoursTrendPct =
+      prev4Min > 15 ? Math.round(((last4Min - prev4Min) / prev4Min) * 100) : null;
+
+    return {
+      weeks,
+      totalHours8w,
+      totalTss8w,
+      totalElev8w,
+      totalRides8w,
+      avgWeeklyHours: Number((totalHours8w / 8).toFixed(1)),
+      hoursTrendPct,
+    };
+  }, [activities, nowMs]);
+
+  // FTP history progression (from profile.ftpHistory, fallback to current FTP baseline)
+  const ftpSeries = useMemo(() => {
+    const raw = Array.isArray(profile.ftpHistory) ? profile.ftpHistory : [];
+    const formatShort = (iso: string) => {
+      const p = iso.split('-');
+      return p.length === 3 ? `${p[2]}.${p[1]}.${p[0].slice(2)}` : iso;
+    };
+    const entries =
+      raw.length > 0
+        ? raw.map((e) => ({
+            label: formatShort(e.isoDate || e.date),
+            value: e.ftp,
+            wkg: e.wkg || Number((e.ftp / Math.max(40, profile.weightKg)).toFixed(2)),
+            source: e.source,
+            date: e.isoDate || e.date,
+          }))
+        : [
+            {
+              label: 'Aktuell',
+              value: profile.ftp,
+              wkg: Number((profile.ftp / Math.max(40, profile.weightKg)).toFixed(2)),
+              source: 'initial' as const,
+              date: new Date(nowMs).toISOString().slice(0, 10),
+            },
+          ];
+    return entries;
+  }, [profile.ftpHistory, profile.ftp, profile.weightKg, nowMs]);
+
+  // Keep WHOOP sparkline focused on recent 21 days even as the 365-day daily archive grows
+  const recentWhoopWindow = useMemo(() => whoopHistory.slice(-21), [whoopHistory]);
+
   return (
     <>
       <header className="page-header">
@@ -626,10 +747,24 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             <button
               type="button"
+              className={`btn btn-sm ${chartTab === 'weeks8' ? 'btn-accent' : 'btn-secondary'}`}
+              onClick={() => setChartTab('weeks8')}
+            >
+              8-Wochen-Verlauf
+            </button>
+            <button
+              type="button"
               className={`btn btn-sm ${chartTab === 'efficiency' ? 'btn-accent' : 'btn-secondary'}`}
               onClick={() => setChartTab('efficiency')}
             >
-              Motor-Effizienz (Watt/Puls)
+              Motor-Effizienz
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${chartTab === 'ftp' ? 'btn-accent' : 'btn-secondary'}`}
+              onClick={() => setChartTab('ftp')}
+            >
+              FTP & Bestwerte
             </button>
             <button
               type="button"
@@ -643,10 +778,216 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
               className={`btn btn-sm ${chartTab === 'whoop' ? 'btn-accent' : 'btn-secondary'}`}
               onClick={() => setChartTab('whoop')}
             >
-              WHOOP (Ruhepuls & HRV)
+              WHOOP (RHR & HRV)
             </button>
           </div>
         </div>
+
+        {chartTab === 'weeks8' && (() => {
+          const metricLabel =
+            volumeMetric === 'hours' ? 'Stunden' : volumeMetric === 'tss' ? 'TSS' : 'Höhenmeter';
+          const metricUnit =
+            volumeMetric === 'hours' ? 'h' : volumeMetric === 'tss' ? 'TSS' : 'hm';
+          const getVal = (w: (typeof weekly8Data.weeks)[number]) =>
+            volumeMetric === 'hours' ? w.hours : volumeMetric === 'tss' ? w.tss : w.elevM;
+          const targetHours = profile.weeklyGoalHours > 0 ? profile.weeklyGoalHours : 0;
+          const rawMax = Math.max(
+            ...weekly8Data.weeks.map(getVal),
+            volumeMetric === 'hours' ? targetHours : 0,
+            volumeMetric === 'hours' ? 2 : volumeMetric === 'tss' ? 100 : 500
+          );
+          const scaleMax = rawMax * 1.15;
+          const targetLinePct =
+            volumeMetric === 'hours' && targetHours > 0
+              ? Math.min(96, Math.round((targetHours / scaleMax) * 100))
+              : null;
+
+          return (
+            <div className="surface-card" style={{ background: 'rgba(255,255,255,0.02)' }}>
+              <div className="card-header" style={{ flexWrap: 'wrap', gap: 10 }}>
+                <div>
+                  <div className="card-title">8-Wochen-Trainingsvolumen ({metricLabel})</div>
+                  <div className="card-meta">
+                    8 Wochen gesamt: {weekly8Data.totalHours8w} h · {weekly8Data.totalTss8w} TSS ·{' '}
+                    {weekly8Data.totalElev8w.toLocaleString('de-CH')} hm ({weekly8Data.totalRides8w} Einheiten)
+                    {weekly8Data.hoursTrendPct !== null && (
+                      <span
+                        style={{
+                          marginLeft: 8,
+                          color: weekly8Data.hoursTrendPct >= 0 ? '#4ade80' : '#f59e0b',
+                          fontWeight: 600,
+                        }}
+                      >
+                        {weekly8Data.hoursTrendPct >= 0 ? '+' : ''}
+                        {weekly8Data.hoursTrendPct} % vs. Vor-4-Wochen
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  {(
+                    [
+                      { id: 'hours', label: 'Stunden' },
+                      { id: 'tss', label: 'TSS' },
+                      { id: 'elev', label: 'Höhenmeter' },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      className={`btn btn-sm ${volumeMetric === m.id ? 'btn-accent' : 'btn-secondary'}`}
+                      onClick={() => setVolumeMetric(m.id)}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div
+                style={{
+                  position: 'relative',
+                  height: 185,
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(8, minmax(0, 1fr))',
+                  gap: 8,
+                  alignItems: 'end',
+                  paddingTop: 26,
+                  paddingBottom: 4,
+                }}
+              >
+                {targetLinePct !== null && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      left: 0,
+                      right: 0,
+                      bottom: `calc(${targetLinePct}% * 0.78 + 26px)`,
+                      borderTop: '1px dashed rgba(252, 103, 25, 0.55)',
+                      pointerEvents: 'none',
+                      zIndex: 1,
+                    }}
+                  >
+                    <span
+                      className="mono"
+                      style={{
+                        position: 'absolute',
+                        right: 0,
+                        top: -16,
+                        fontSize: 10,
+                        color: '#fb923c',
+                        background: 'rgba(15, 23, 42, 0.85)',
+                        padding: '1px 5px',
+                        borderRadius: 4,
+                      }}
+                    >
+                      Ziel {targetHours} h/W
+                    </span>
+                  </div>
+                )}
+
+                {weekly8Data.weeks.map((wk) => {
+                  const val = getVal(wk);
+                  const barHeightPct = val > 0 ? Math.max(6, Math.round((val / scaleMax) * 100)) : 2;
+                  const formattedVal =
+                    volumeMetric === 'hours'
+                      ? `${val.toFixed(1)}`
+                      : volumeMetric === 'elev' && val >= 1000
+                      ? `${(val / 1000).toFixed(1)}k`
+                      : `${val}`;
+
+                  return (
+                    <div
+                      key={wk.key}
+                      title={`${wk.label} (ab ${wk.startLabel}): ${wk.hours} h · ${wk.tss} TSS · ${wk.elevM} hm · ${wk.rides} Einheiten`}
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        height: '100%',
+                        justifyContent: 'flex-end',
+                        gap: 4,
+                      }}
+                    >
+                      <span
+                        className="mono"
+                        style={{
+                          fontSize: 10.5,
+                          fontWeight: wk.isCurrent ? 700 : 500,
+                          color: wk.isCurrent ? '#fb923c' : val > 0 ? 'var(--text-primary)' : 'var(--text-tertiary)',
+                        }}
+                      >
+                        {val > 0 ? formattedVal : '–'}
+                      </span>
+                      <div
+                        style={{
+                          width: '100%',
+                          maxWidth: 44,
+                          height: '72%',
+                          display: 'flex',
+                          alignItems: 'flex-end',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: '100%',
+                            height: `${barHeightPct}%`,
+                            borderRadius: '6px 6px 3px 3px',
+                            background: wk.isCurrent
+                              ? 'linear-gradient(180deg, #fc6719, #ea580c)'
+                              : val > 0
+                              ? 'linear-gradient(180deg, rgba(56, 189, 248, 0.9), rgba(56, 189, 248, 0.45))'
+                              : 'rgba(255, 255, 255, 0.06)',
+                            border: wk.isCurrent
+                              ? '1px solid rgba(251, 146, 60, 0.65)'
+                              : '1px solid rgba(56, 189, 248, 0.22)',
+                            transition: 'height 0.25s ease',
+                          }}
+                        />
+                      </div>
+                      <div style={{ textAlign: 'center', lineHeight: 1.15 }}>
+                        <div
+                          style={{
+                            fontSize: 10.5,
+                            fontWeight: wk.isCurrent ? 700 : 500,
+                            color: wk.isCurrent ? '#fb923c' : 'var(--text-secondary)',
+                          }}
+                        >
+                          {wk.label}
+                        </div>
+                        <div style={{ fontSize: 9.5, color: 'var(--text-tertiary)' }}>
+                          {wk.rides > 0 ? `${wk.rides}×` : wk.startLabel}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 8,
+                  marginTop: 10,
+                  paddingTop: 8,
+                  borderTop: '1px solid var(--border-subtle)',
+                  fontSize: 11.5,
+                  color: 'var(--text-tertiary)',
+                }}
+              >
+                <span>
+                  Ø letzte 8 Wochen: <strong className="mono" style={{ color: 'var(--text-primary)' }}>{weekly8Data.avgWeeklyHours} h/W</strong>
+                </span>
+                <span>
+                  Einheit: <strong className="mono" style={{ color: 'var(--text-primary)' }}>{metricUnit}</strong> · Orange = laufende Woche
+                </span>
+              </div>
+            </div>
+          );
+        })()}
 
         {chartTab === 'efficiency' && (
           <TrendChart
@@ -658,22 +999,97 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
           />
         )}
 
+        {chartTab === 'ftp' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {ftpSeries.length >= 2 ? (
+              <TrendChart
+                title="FTP-Entwicklung"
+                subtitle="Automatisch protokolliert bei Ramp-Test, 20-Min-Bestwert, Coach-Update oder Profil-Anpassung"
+                unit="W"
+                color="#fc6719"
+                data={ftpSeries.map((e) => ({ label: e.label, value: e.value }))}
+              />
+            ) : (
+              <div className="surface-card" style={{ background: 'rgba(255,255,255,0.02)' }}>
+                <div className="card-header">
+                  <div>
+                    <div className="card-title">FTP-Entwicklung (Verlauf aktiv)</div>
+                    <div className="card-meta">
+                      Startwert erfasst — jede künftige FTP-Anpassung (Ramp-Test, 20-Min-Peak, Coach oder Setup) zeichnet automatisch deine Fortschrittskurve.
+                    </div>
+                  </div>
+                  <div style={{ textAlign: 'right' }}>
+                    <div className="mono" style={{ fontSize: 22, fontWeight: 700, color: '#fc6719' }}>
+                      {profile.ftp} W
+                    </div>
+                    <div className="card-meta mono">
+                      {(profile.ftp / Math.max(40, profile.weightKg)).toFixed(2)} W/kg
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))',
+                gap: 10,
+              }}
+            >
+              {(
+                [
+                  { label: '5 Sek (Sprint)', watts: profile.powerBests?.s5 ?? 0, color: '#f97316' },
+                  { label: '1 Min (Anaerob)', watts: profile.powerBests?.m1 ?? 0, color: '#eab308' },
+                  { label: '5 Min (VO2 Max)', watts: profile.powerBests?.m5 ?? 0, color: '#38bdf8' },
+                  { label: 'FTP (Schwelle)', watts: profile.ftp, color: '#4ade80' },
+                ] as const
+              ).map((peak) => (
+                <div
+                  key={peak.label}
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 10,
+                    background: 'rgba(255,255,255,0.03)',
+                    border: '1px solid var(--border-subtle)',
+                  }}
+                >
+                  <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>{peak.label}</div>
+                  <div className="mono" style={{ fontSize: 20, fontWeight: 700, color: peak.color, marginTop: 4 }}>
+                    {peak.watts > 0 ? `${peak.watts} W` : '–'}
+                  </div>
+                  <div className="mono" style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
+                    {peak.watts > 0
+                      ? `${(peak.watts / Math.max(40, profile.weightKg)).toFixed(2)} W/kg`
+                      : 'Noch offen'}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
+              5s-, 1m- und 5m-Bestwerte werden nach jeder FormBuilder-Fahrt automatisch aus deinen echten Watt-Sekundendaten aktualisiert.
+            </div>
+          </div>
+        )}
+
         {chartTab === 'pmc' && <PmcChart series={pmcSeries} summary={formSummary} />}
 
         {chartTab === 'whoop' && (
           <div className="grid-2">
             <TrendChart
               title="Ruhepuls (RHR)"
+              subtitle={`Letzte ${recentWhoopWindow.length} Tage · Tagesarchiv: ${whoopHistory.length} Tage`}
               unit="bpm"
               color="#22c55e"
               invertDeltaGood
-              data={whoopHistory.map((d) => ({ label: d.date, value: d.restingHr }))}
+              data={recentWhoopWindow.map((d) => ({ label: d.date, value: d.restingHr }))}
             />
             <TrendChart
               title="Herzfrequenzvariabilität (HRV)"
+              subtitle={`Letzte ${recentWhoopWindow.length} Tage · Tagesarchiv: ${whoopHistory.length} Tage`}
               unit="ms"
               color="#38bdf8"
-              data={whoopHistory.map((d) => ({ label: d.date, value: d.hrvMs }))}
+              data={recentWhoopWindow.map((d) => ({ label: d.date, value: d.hrvMs }))}
             />
           </div>
         )}

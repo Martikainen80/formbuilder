@@ -311,30 +311,69 @@ export function computeGamificationSummary(params: {
   whoopHistory: WhoopDayMetric[];
   profile: RiderProfile;
 }): GamificationSummary {
-  const { activities, seasonPlan, whoopHistory } = params;
+  const { activities, seasonPlan, whoopHistory, profile } = params;
 
-  // 1. Plan workouts & Perfect Weeks
-  let completedPlanWorkouts = 0;
-  let perfectWeeksCount = 0;
+  const getIsoWeekKey = (isoDate: string): string => {
+    const [y, m, d] = isoDate.split('-').map(Number);
+    if (!y || !m || !d) return '0000-W00';
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    const dayNum = dt.getUTCDay() || 7;
+    dt.setUTCDate(dt.getUTCDate() + 4 - dayNum);
+    const yearStart = new Date(Date.UTC(dt.getUTCFullYear(), 0, 1));
+    const weekNo = Math.ceil(((dt.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+    return `${dt.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+  };
+
+  const now = new Date();
+  const currentWeekIsoKey = getIsoWeekKey(getLocalIsoDate(now));
+
+  // Group all recorded activities by ISO week (used for persistent Perfect Weeks, XP & Streaks)
+  const activitiesByIsoWeek = new Map<string, RideActivity[]>();
+  activities.forEach((a) => {
+    const iso = getActivityIsoDate(a);
+    if (!iso) return;
+    const wk = getIsoWeekKey(iso);
+    const list = activitiesByIsoWeek.get(wk);
+    if (list) list.push(a);
+    else activitiesByIsoWeek.set(wk, [a]);
+  });
+
+  // 1. Current week plan progress + persistent historical Perfect Weeks & completed sessions
+  const currentWeek = seasonPlan[0];
+  const currentWeekPlanned = currentWeek?.workouts ?? [];
+  const currentWeekDoneWorkouts = currentWeekPlanned.filter((w) => w.completed);
+  const currentWeekCompleted = currentWeekDoneWorkouts.length;
+  const currentWeekTotal = currentWeekPlanned.length;
+  const isCurrentWeekPerfect = currentWeekTotal > 0 && currentWeekCompleted === currentWeekTotal;
+
   let planIntervalStars = 0;
+  currentWeekDoneWorkouts.forEach((w) => {
+    if (w.completedStars) planIntervalStars += w.completedStars;
+  });
 
-  seasonPlan.forEach((week) => {
-    const planned = week.workouts ?? [];
-    const done = planned.filter((w) => w.completed);
-    completedPlanWorkouts += done.length;
-    done.forEach((w) => {
-      if (w.completedStars) planIntervalStars += w.completedStars;
-    });
-    if (planned.length > 0 && done.length === planned.length) {
-      perfectWeeksCount += 1;
+  // Derive past ISO weeks deterministically from real activities so XP & Perfect Weeks NEVER reset on Monday
+  const weeklyTargetSessions = Math.max(
+    3,
+    Math.min(6, currentWeekTotal > 0 ? currentWeekTotal : Math.round((profile.weeklyGoalHours || 6) / 1.5))
+  );
+  const weeklyTargetMinutes = Math.max(120, Math.round((profile.weeklyGoalHours || 6) * 60 * 0.8));
+
+  let pastCompletedWorkouts = 0;
+  let pastPerfectWeeksCount = 0;
+  activitiesByIsoWeek.forEach((weekActs, wkKey) => {
+    if (wkKey === '0000-W00' || wkKey >= currentWeekIsoKey) return;
+    const qualifying = weekActs.filter((a) => (a.durationMin || 0) >= 20);
+    if (qualifying.length === 0) return;
+    const distinctDays = new Set(qualifying.map((a) => getActivityIsoDate(a))).size;
+    const weekMinutes = qualifying.reduce((s, a) => s + (a.durationMin || 0), 0);
+    pastCompletedWorkouts += Math.min(weeklyTargetSessions, distinctDays);
+    if (distinctDays >= weeklyTargetSessions || weekMinutes >= weeklyTargetMinutes) {
+      pastPerfectWeeksCount += 1;
     }
   });
 
-  const currentWeek = seasonPlan[0];
-  const currentWeekPlanned = currentWeek?.workouts ?? [];
-  const currentWeekCompleted = currentWeekPlanned.filter((w) => w.completed).length;
-  const currentWeekTotal = currentWeekPlanned.length;
-  const isCurrentWeekPerfect = currentWeekTotal > 0 && currentWeekCompleted === currentWeekTotal;
+  const completedPlanWorkouts = pastCompletedWorkouts + currentWeekCompleted;
+  const perfectWeeksCount = pastPerfectWeeksCount + (isCurrentWeekPerfect ? 1 : 0);
 
   // 2. WHOOP Shield (Protects streak when WHOOP Recovery is Red < 34%)
   const recentWhoop = whoopHistory.slice(-7);
@@ -351,29 +390,11 @@ export function computeGamificationSummary(params: {
       : null;
 
   // 3. Weekly Streak (consecutive ISO weeks with >= 2 rides OR a perfect plan week OR WHOOP shield)
-  const ridesByIsoWeek = new Map<string, number>();
-  const getIsoWeekKey = (isoDate: string): string => {
-    const [y, m, d] = isoDate.split('-').map(Number);
-    if (!y || !m || !d) return '0000-W00';
-    const dt = new Date(Date.UTC(y, m - 1, d));
-    const dayNum = dt.getUTCDay() || 7;
-    dt.setUTCDate(dt.getUTCDate() + 4 - dayNum);
-    const yearStart = new Date(Date.UTC(dt.getUTCFullYear(), 0, 1));
-    const weekNo = Math.ceil(((dt.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
-    return `${dt.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
-  };
-
-  activities.forEach((a) => {
-    const wk = getIsoWeekKey(getActivityIsoDate(a));
-    ridesByIsoWeek.set(wk, (ridesByIsoWeek.get(wk) ?? 0) + 1);
-  });
-
-  const now = new Date();
   let weekStreak = 0;
   for (let offset = 0; offset < 52; offset++) {
     const probe = new Date(now.getTime() - offset * 7 * 86400000);
     const wkKey = getIsoWeekKey(getLocalIsoDate(probe));
-    const count = ridesByIsoWeek.get(wkKey) ?? 0;
+    const count = activitiesByIsoWeek.get(wkKey)?.length ?? 0;
     const qualifyingCurrentWeek =
       offset === 0 && (count >= 1 || currentWeekCompleted >= 1 || whoopShieldActive);
     if (qualifyingCurrentWeek || count >= 2) {
@@ -400,26 +421,39 @@ export function computeGamificationSummary(params: {
   const monthLabel = now.toLocaleDateString('de-CH', { month: 'long', year: 'numeric' });
   const monthActivities = activities.filter((a) => getActivityIsoDate(a).startsWith(currentMonthPrefix));
   const monthElevationM = monthActivities.reduce((s, a) => s + (a.elevationM || 0), 0);
-  const monthZ2Count = monthActivities.filter(
-    (a) =>
-      a.durationMin >= 40 &&
-      (a.title.toLowerCase().includes('z2') ||
-        a.title.toLowerCase().includes('grundlage') ||
-        a.title.toLowerCase().includes('endurance') ||
-        a.source === 'whoop' ||
-        (a.aerobicDecouplingPct !== undefined && a.aerobicDecouplingPct <= 6))
-  ).length;
+  const z2WattCeiling = profile.ftp > 0 ? profile.ftp * 0.77 : 0;
+  const monthZ2Count = monthActivities.filter((a) => {
+    if (a.durationMin < 40) return false;
+    const lowerTitle = a.title.toLowerCase();
+    const titleMatchesZ2 =
+      lowerTitle.includes('z2') ||
+      lowerTitle.includes('grundlage') ||
+      lowerTitle.includes('endurance') ||
+      lowerTitle.includes('ga1') ||
+      lowerTitle.includes('ausdauer') ||
+      lowerTitle.includes('locker');
+    const powerMatchesZ2 =
+      z2WattCeiling > 0 &&
+      a.avgPower > 0 &&
+      (a.normalizedPower > 0 ? a.normalizedPower : a.avgPower) <= z2WattCeiling;
+    return (
+      titleMatchesZ2 ||
+      powerMatchesZ2 ||
+      a.source === 'whoop' ||
+      (a.aerobicDecouplingPct !== undefined && a.aerobicDecouplingPct <= 6)
+    );
+  }).length;
   const monthPlanTarget = Math.max(4, Math.min(12, currentWeekTotal * 3 || 8));
   const monthPlanDone = Math.max(
-    completedPlanWorkouts,
-    monthActivities.filter((a) => (a.source ?? 'formbuilder') === 'formbuilder').length
+    currentWeekCompleted,
+    monthActivities.filter((a) => (a.durationMin || 0) >= 20).length
   );
 
   const monthlyChallenges: MonthlyChallenge[] = [
     {
       id: 'month_plan',
       title: 'Plan-Treue',
-      description: 'Strukturierte Einheiten in diesem Monat meistern',
+      description: 'Trainingseinheiten (≥ 20 min) in diesem Monat meistern',
       current: monthPlanDone,
       target: monthPlanTarget,
       unit: 'Einheiten',
@@ -439,7 +473,7 @@ export function computeGamificationSummary(params: {
     {
       id: 'month_z2',
       title: 'Grundlagen-Motor',
-      description: 'Ruhige Ausdauer- oder WHOOP-Einheiten ≥ 40 min',
+      description: 'Ruhige Z2-Watt-, Ausdauer- oder WHOOP-Einheiten ≥ 40 min',
       current: monthZ2Count,
       target: 4,
       unit: 'Fahrten',

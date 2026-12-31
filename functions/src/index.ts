@@ -36,6 +36,7 @@ interface WhoopTokenDoc {
 
 interface WhoopDayMetric {
   date: string;
+  isoDate?: string;
   recoveryPct: number;
   hrvMs: number;
   restingHr: number;
@@ -273,7 +274,7 @@ async function pullAndStoreWhoopData(uid: string, accessToken: string) {
     }
   });
 
-  const history: WhoopDayMetric[] = recoveries
+  const freshHistory: WhoopDayMetric[] = recoveries
     .filter((r) => r?.score && (r.score_state === 'SCORED' || r.score.recovery_score != null))
     .map((r) => {
       const cycleKey = r.cycle_id != null ? String(r.cycle_id) : '';
@@ -284,6 +285,7 @@ async function pullAndStoreWhoopData(uid: string, accessToken: string) {
         ts: Number.isNaN(ts) ? 0 : ts,
         metric: {
           date: formatDayMonth(dateIso),
+          isoDate: formatIsoDate(dateIso),
           recoveryPct: Math.round(r.score.recovery_score ?? 0),
           hrvMs: Math.round(r.score.hrv_rmssd_milli ?? 0),
           restingHr: Math.round(r.score.resting_heart_rate ?? 50),
@@ -294,6 +296,39 @@ async function pullAndStoreWhoopData(uid: string, accessToken: string) {
     })
     .sort((a, b) => a.ts - b.ts)
     .map((item) => item.metric);
+
+  // Merge with existing archived daily WHOOP history in Firestore (up to 365 days)
+  // so historical training days ALWAYS retain their true WHOOP recovery!
+  const whoopDocRef = db.doc(`users/${uid}/whoop/latest`);
+  const existingSnap = await whoopDocRef.get().catch(() => null);
+  const existingHistory: WhoopDayMetric[] =
+    existingSnap?.exists && Array.isArray(existingSnap.data()?.history)
+      ? (existingSnap.data()!.history as WhoopDayMetric[])
+      : [];
+
+  const mergedByKey = new Map<string, WhoopDayMetric>();
+  for (const item of existingHistory) {
+    if (!item || !item.date) continue;
+    const key = item.isoDate && /^\d{4}-\d{2}-\d{2}$/.test(item.isoDate) ? item.isoDate : item.date;
+    mergedByKey.set(key, item);
+  }
+  for (const item of freshHistory) {
+    const key = item.isoDate && /^\d{4}-\d{2}-\d{2}$/.test(item.isoDate) ? item.isoDate : item.date;
+    // Remove legacy dd.MM-only duplicate if we now have an exact YYYY-MM-DD key
+    if (item.isoDate && mergedByKey.has(item.date)) {
+      mergedByKey.delete(item.date);
+    }
+    mergedByKey.set(key, item);
+  }
+
+  const history: WhoopDayMetric[] = Array.from(mergedByKey.values())
+    .sort((a, b) => {
+      if (a.isoDate && b.isoDate) return a.isoDate.localeCompare(b.isoDate);
+      if (a.isoDate) return 1;
+      if (b.isoDate) return -1;
+      return 0;
+    })
+    .slice(-365);
 
   const workouts = rawWorkouts
     .filter((w) => w?.start)
@@ -342,7 +377,7 @@ async function pullAndStoreWhoopData(uid: string, accessToken: string) {
     };
   }
 
-  await db.doc(`users/${uid}/whoop/latest`).set(
+  await whoopDocRef.set(
     {
       connected: true,
       history,

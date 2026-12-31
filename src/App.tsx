@@ -103,6 +103,7 @@ import type {
   CoachActionSummary,
   CoachMemoryNote,
   CoachMessage,
+  FtpHistoryEntry,
   IntegrationState,
   NavTab,
   RebalanceSuggestion,
@@ -281,6 +282,140 @@ function mergeAllActivities(
   return [...baseRides, ...extraWhoopRides].sort((a, b) => parseDateMs(b) - parseDateMs(a));
 }
 
+function mergeWhoopHistory(
+  existing: WhoopDayMetric[],
+  incoming: WhoopDayMetric[]
+): WhoopDayMetric[] {
+  const byKey: Record<string, WhoopDayMetric> = {};
+
+  const addEntry = (item: WhoopDayMetric) => {
+    if (!item || (!item.isoDate && !item.date)) return;
+    if (item.isoDate) {
+      // Remove any legacy dd.MM entry without isoDate that represents the same day
+      const legacyKey = `ddmm:${item.date}`;
+      if (legacyKey in byKey) {
+        delete byKey[legacyKey];
+      }
+      byKey[item.isoDate] = item;
+    } else {
+      // Only add legacy dd.MM entry if no ISO entry already covers this dd.MM
+      const alreadyCoveredByIso = Object.values(byKey).some(
+        (v) => Boolean(v.isoDate) && v.date === item.date
+      );
+      if (!alreadyCoveredByIso) {
+        byKey[`ddmm:${item.date}`] = item;
+      }
+    }
+  };
+
+  existing.forEach(addEntry);
+  incoming.forEach(addEntry);
+
+  const merged = Object.values(byKey);
+  merged.sort((a, b) => {
+    if (a.isoDate && b.isoDate) return a.isoDate.localeCompare(b.isoDate);
+    if (a.isoDate && !b.isoDate) return 1;
+    if (!a.isoDate && b.isoDate) return -1;
+    return 0;
+  });
+  return merged.slice(-365);
+}
+
+function resolveActivityIsoDate(activity: RideActivity): string {
+  if (activity.isoDate && /^\d{4}-\d{2}-\d{2}$/.test(activity.isoDate)) {
+    return activity.isoDate;
+  }
+  const parts = (activity.date || '').split('.');
+  if (parts.length === 3) {
+    const [dd, mm, yyyy] = parts;
+    if (yyyy?.length === 4) {
+      return `${yyyy}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}`;
+    }
+  }
+  return '';
+}
+
+function findWhoopForActivityDate(
+  history: WhoopDayMetric[],
+  activity: RideActivity,
+  todayIso: string
+): { whoopOnRideDay: WhoopDayMetric | null; isRideFromToday: boolean } {
+  const actIso = resolveActivityIsoDate(activity);
+  const isRideFromToday = actIso === todayIso;
+
+  if (!actIso || history.length === 0) {
+    return { whoopOnRideDay: null, isRideFromToday };
+  }
+
+  // 1. Exact ISO date match (YYYY-MM-DD)
+  const exactIso = history.find((w) => w.isoDate === actIso);
+  if (exactIso) {
+    return { whoopOnRideDay: exactIso, isRideFromToday };
+  }
+
+  // 2. Fallback for legacy WHOOP entries without isoDate (dd.MM format) if ride is within 60 days
+  const actMs = Date.parse(`${actIso}T12:00:00`);
+  const todayMs = Date.parse(`${todayIso}T12:00:00`);
+  const ageDays =
+    !Number.isNaN(actMs) && !Number.isNaN(todayMs)
+      ? Math.round((todayMs - actMs) / 86_400_000)
+      : 999;
+
+  if (ageDays >= -1 && ageDays <= 60) {
+    const ddMm = `${actIso.slice(8, 10)}.${actIso.slice(5, 7)}`;
+    const legacyMatch = history.find((w) => !w.isoDate && w.date === ddMm);
+    if (legacyMatch) {
+      return { whoopOnRideDay: legacyMatch, isRideFromToday };
+    }
+  }
+
+  // Never fall back to today's WHOOP recovery for past trainings!
+  return { whoopOnRideDay: null, isRideFromToday };
+}
+
+function formatChDateFromIso(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-');
+  return y && m && d ? `${d}.${m}.${y}` : isoDate;
+}
+
+function appendFtpHistory(
+  prevProfile: RiderProfile,
+  nextFtp: number,
+  nextWeightKg: number,
+  source: FtpHistoryEntry['source'],
+  isoDate: string
+): FtpHistoryEntry[] {
+  const existing = Array.isArray(prevProfile.ftpHistory) ? [...prevProfile.ftpHistory] : [];
+  if (existing.length === 0 && prevProfile.ftp > 0 && prevProfile.ftp !== nextFtp) {
+    // Seed prior baseline 1 day before so user immediately sees the step change
+    const dt = new Date(`${isoDate}T12:00:00`);
+    dt.setDate(dt.getDate() - 1);
+    const prevIso = getLocalIsoDate(dt);
+    existing.push({
+      isoDate: prevIso,
+      date: formatChDateFromIso(prevIso),
+      ftp: prevProfile.ftp,
+      wkg: Number((prevProfile.ftp / Math.max(40, prevProfile.weightKg)).toFixed(2)),
+      source: 'initial',
+    });
+  }
+  const idx = existing.findIndex((e) => e.isoDate === isoDate);
+  const entry: FtpHistoryEntry = {
+    isoDate,
+    date: formatChDateFromIso(isoDate),
+    ftp: nextFtp,
+    wkg: Number((nextFtp / Math.max(40, nextWeightKg)).toFixed(2)),
+    source,
+  };
+  if (idx >= 0) {
+    existing[idx] = entry;
+  } else {
+    existing.push(entry);
+  }
+  existing.sort((a, b) => a.isoDate.localeCompare(b.isoDate));
+  return existing.slice(-120);
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [liveRideSummary, setLiveRideSummary] = useState<LiveRideSummary>({
@@ -401,7 +536,9 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [cloudHydrated, setCloudHydrated] = useState(false);
 
-  const [whoopHistory, setWhoopHistory] = useState<WhoopDayMetric[]>(INITIAL_WHOOP_HISTORY);
+  const [whoopHistory, setWhoopHistory] = useState<WhoopDayMetric[]>(() =>
+    loadSaved<WhoopDayMetric[]>('fb_whoop_history', INITIAL_WHOOP_HISTORY)
+  );
   const [whoopWorkouts, setWhoopWorkouts] = useState<WhoopWorkoutItem[]>([]);
   const [whoopLiveConnected, setWhoopLiveConnected] = useState(false);
   const [whoopSyncing, setWhoopSyncing] = useState(false);
@@ -459,7 +596,7 @@ export default function App() {
         setWhoopWorkouts(workouts);
       }
       if (history.length > 0) {
-        setWhoopHistory(history);
+        setWhoopHistory((prev) => mergeWhoopHistory(prev, history));
         setWhoopLiveConnected(true);
         const latestRhr = history[history.length - 1]?.restingHr;
         setProfile((prev) => ({
@@ -896,6 +1033,9 @@ export default function App() {
       localStorage.setItem('fb_activities', JSON.stringify(activities));
       localStorage.setItem('fb_coach_memory', JSON.stringify(coachMemory));
       localStorage.setItem('fb_activity_feedback', JSON.stringify(activityFeedback));
+      if (whoopHistory.length > 0) {
+        localStorage.setItem('fb_whoop_history', JSON.stringify(whoopHistory));
+      }
       if (savedWeeklyFocus) {
         localStorage.setItem('fb_weekly_focus', JSON.stringify(savedWeeklyFocus));
       }
@@ -915,6 +1055,7 @@ export default function App() {
     coachMemory,
     savedWeeklyFocus,
     activityFeedback,
+    whoopHistory,
   ]);
 
   // Merge FormBuilder + Strava (Zwift/Outdoor/Langlauf with real watts) + WHOOP workouts without duplicates
@@ -1204,6 +1345,7 @@ export default function App() {
             ...prev,
             ftp: nextFtp,
             powerBests: { ...prev.powerBests, ftp: nextFtp },
+            ftpHistory: appendFtpHistory(prev, nextFtp, prev.weightKg, 'coach', todayIso),
           }));
           applied.push({
             type: 'update_ftp',
@@ -1274,17 +1416,50 @@ export default function App() {
     };
   }, [plannedWeeks, todayIso, todayKey, allAvailableWorkouts, selectedWorkoutId]);
 
-  const handleProfileUpdate = (next: RiderProfile) => {
-    if (next.ftp !== profile.ftp) {
+  const handleProfileUpdate = (
+    next: RiderProfile,
+    ftpSource: FtpHistoryEntry['source'] = 'manual'
+  ) => {
+    const ftpChanged = next.ftp !== profile.ftp;
+    if (ftpChanged) {
       const wkg = (next.ftp / next.weightKg).toFixed(2);
       setFtpUpdateNotice(
         `FTP auf ${next.ftp} W (${wkg} W/kg) aktualisiert — alle geplanten Trainings & Ziel-Watt wurden automatisch angepasst.`
       );
       window.setTimeout(() => setFtpUpdateNotice(null), 5000);
     }
-    setProfile({
-      ...next,
-      powerBests: { ...next.powerBests, ftp: next.ftp },
+    setProfile((prev) => {
+      const nextHistory =
+        ftpChanged || !prev.ftpHistory || prev.ftpHistory.length === 0
+          ? appendFtpHistory(prev, next.ftp, next.weightKg, ftpChanged ? ftpSource : 'initial', todayIso)
+          : next.ftpHistory ?? prev.ftpHistory;
+      return {
+        ...next,
+        powerBests: { ...next.powerBests, ftp: next.ftp },
+        ftpHistory: nextHistory,
+      };
+    });
+  };
+
+  const handleUpdatePowerBests = (peaks: { s5?: number; m1?: number; m5?: number }) => {
+    setProfile((prev) => {
+      const cur = prev.powerBests ?? { s5: 0, m1: 0, m5: 0, ftp: prev.ftp };
+      const nextS5 = peaks.s5 && peaks.s5 > cur.s5 ? peaks.s5 : cur.s5;
+      const nextM1 = peaks.m1 && peaks.m1 > cur.m1 ? peaks.m1 : cur.m1;
+      const nextM5 = peaks.m5 && peaks.m5 > cur.m5 ? peaks.m5 : cur.m5;
+      if (nextS5 === cur.s5 && nextM1 === cur.m1 && nextM5 === cur.m5) {
+        return prev;
+      }
+      return {
+        ...prev,
+        powerBests: {
+          ...cur,
+          s5: nextS5,
+          m1: nextM1,
+          m5: nextM5,
+          ftp: prev.ftp,
+        },
+      };
     });
   };
 
@@ -1305,10 +1480,16 @@ export default function App() {
   };
 
   const handleGenerateActivityFeedback = async (activity: RideActivity) => {
+    const { whoopOnRideDay, isRideFromToday } = findWhoopForActivityDate(
+      whoopHistory,
+      activity,
+      todayIso
+    );
     const feedback = await generateActivityCoachFeedback(activity, {
       profile,
       formSummary,
-      latestWhoop,
+      whoopOnRideDay,
+      isRideFromToday,
       weeklyFocus: activeWeeklyFocus,
     });
     setActivityFeedback((prev) => ({ ...prev, [activity.id]: feedback }));
@@ -1758,13 +1939,17 @@ export default function App() {
                   onSaveActivityTrackpoints={handleSaveActivityTrackpoints}
                   stravaLiveConnected={stravaLiveConnected}
                   onOpenSettings={() => setActiveTab('settings')}
-                  onUpdateFtp={(newFtp) =>
-                    handleProfileUpdate({
-                      ...profile,
-                      ftp: newFtp,
-                      powerBests: { ...profile.powerBests, ftp: newFtp },
-                    })
+                  onUpdateFtp={(newFtp, source) =>
+                    handleProfileUpdate(
+                      {
+                        ...profile,
+                        ftp: newFtp,
+                        powerBests: { ...profile.powerBests, ftp: newFtp },
+                      },
+                      source ?? '20min'
+                    )
                   }
+                  onUpdatePowerBests={handleUpdatePowerBests}
                   onRideActiveChange={setLiveRideSummary}
                 />
               </div>

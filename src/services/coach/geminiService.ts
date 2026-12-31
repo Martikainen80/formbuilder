@@ -741,17 +741,24 @@ function buildLocalAdaptiveReply(
 
 /**
  * Generates a concise, confident 1–2 sentence Swiss-German Coach assessment
- * for any completed FormBuilder ride or WHOOP workout.
+ * for any completed FormBuilder ride, Strava activity, or WHOOP workout,
+ * strictly using the WHOOP recovery recorded on THAT training day (never today's recovery for past rides!).
  */
 export async function generateActivityCoachFeedback(
   activity: RideActivity,
-  ctx: Pick<CoachContext, 'profile' | 'formSummary' | 'latestWhoop' | 'weeklyFocus'>
+  ctx: Pick<CoachContext, 'profile' | 'formSummary' | 'weeklyFocus'> & {
+    whoopOnRideDay: WhoopDayMetric | null;
+    isRideFromToday: boolean;
+  }
 ): Promise<string> {
   const isWhoopOnly = activity.source === 'whoop';
-  const hasPower = activity.normalizedPower > 40 && activity.avgHr > 60;
-  const ef = hasPower
+  const isStrava = activity.source === 'strava';
+  const hasPower = activity.avgPower > 0;
+  const hasEf = activity.normalizedPower > 40 && activity.avgHr > 60;
+  const ef = hasEf
     ? Number((activity.efficiencyFactor ?? activity.normalizedPower / activity.avgHr).toFixed(2))
     : null;
+  const whoopDay = ctx.whoopOnRideDay;
 
   if (isFirebaseConfigured && ai) {
     try {
@@ -760,25 +767,37 @@ export async function generateActivityCoachFeedback(
         systemInstruction: `Du bist der persönliche WorldTour-Radsport-Coach in "FormBuilder".
 Schreibe eine knackige, wertschätzende und sportwissenschaftlich fundierte Einschätzung zu genau dieser absolvierten Trainingseinheit.
 REGELN:
-- Maximal 2 kurze, klare Sätze (max. 240 Zeichen) in natürlichem Schweizer Hochdeutsch ("ss" statt "ß", du-Form).
+- Maximal 2 kurze, klare Sätze (max. 260 Zeichen) in natürlichem Schweizer Hochdeutsch ("ss" statt "ß", du-Form).
 - Kein Markdown, keine Sternchen, keine Aufzählungen.
-- Beziehe dich konkret auf die Zahlen der Einheit (Watt/Effizienz/Drift oder Puls/Strain/Dauer) und gib 1 konkreten Ausblick (z. B. ob der Reiz gut zum Wochenfokus passt oder ob morgen locker angesagt ist).`,
+- Beziehe dich konkret auf die Zahlen dieser Einheit (Watt/Effizienz/Drift oder Puls/Strain/Dauer).
+- WICHTIG FÜR VERGANGENE TRAININGS: Wenn die Einheit NICHT von heute ist, gib keinen "morgen locker"-Tipp für morgen, sondern ordne den Trainingsreiz sachlich in den bisherigen Aufbau ein.
+- WICHTIG FÜR WHOOP: Nutze ausschliesslich den WHOOP-Wert vom jeweiligen Trainingstag, falls vorhanden. Wenn "nicht vorhanden" steht, erwähne oder erfinde KEINEN WHOOP-Erholungswert!`,
       });
 
+      const sourceLabel = isStrava
+        ? `Strava (${activity.sportName ?? 'Aktivität'})`
+        : isWhoopOnly
+        ? `WHOOP (${activity.sportName ?? 'Workout'})`
+        : 'FormBuilder Rolle';
+
       const details = [
-        `Einheit: ${activity.title} (${activity.date})`,
-        `Quelle: ${isWhoopOnly ? 'WHOOP Workout' : 'FormBuilder Rolle'}`,
+        `Einheit: ${activity.title} (${activity.date}${ctx.isRideFromToday ? ' — HEUTE' : ' — VERGANGENE EINHEIT'})`,
+        `Quelle: ${sourceLabel}`,
         `Dauer: ${activity.durationMin} min`,
         activity.distanceKm > 0 ? `Distanz: ${activity.distanceKm} km` : '',
         activity.elevationM > 0 ? `Höhenmeter: ${activity.elevationM} hm` : '',
-        hasPower ? `Ø Leistung: ${activity.avgPower} W, NP: ${activity.normalizedPower} W (FTP ${ctx.profile.ftp} W)` : '',
+        hasPower
+          ? `Ø Leistung: ${activity.avgPower} W, NP: ${activity.normalizedPower} W (FTP ${ctx.profile.ftp} W)`
+          : 'Leistung: ohne Wattdaten (keine Watt erfinden!)',
         activity.avgHr > 0 ? `Ø Puls: ${activity.avgHr} bpm${activity.maxHr ? ` (Max ${activity.maxHr})` : ''}` : '',
         ef ? `Motor-Effizienz: ${ef} W/bpm` : '',
         activity.aerobicDecouplingPct !== undefined ? `Puls-Drift (Decoupling): ${activity.aerobicDecouplingPct}%` : '',
         activity.whoopStrain ? `WHOOP Strain: ${activity.whoopStrain}` : '',
-        `Geschätzte/gemessene Last: ${activity.tss} TSS`,
-        `Aktueller Wochenfokus: ${ctx.weeklyFocus?.title ?? ctx.formSummary.currentPhase}`,
-        `WHOOP heute: ${ctx.latestWhoop.recoveryPct}% Recovery, TSB ${ctx.formSummary.tsb}`,
+        `Last: ${hasPower ? `${activity.tss} TSS` : `~${activity.tss} TSS (geschätzt)`}`,
+        whoopDay && whoopDay.recoveryPct > 0
+          ? `WHOOP-Erholung AM TRAININGSTAG (${activity.date}): ${whoopDay.recoveryPct}% Recovery, HRV ${whoopDay.hrvMs} ms, Ruhepuls ${whoopDay.restingHr} bpm, Schlaf ${whoopDay.sleepPerfPct}%`
+          : `WHOOP-Erholung am Trainingstag (${activity.date}): nicht vorhanden`,
+        ctx.isRideFromToday ? `Aktueller Wochenfokus: ${ctx.weeklyFocus?.title ?? ctx.formSummary.currentPhase}` : '',
       ]
         .filter(Boolean)
         .join('\n');
@@ -794,6 +813,10 @@ REGELN:
   }
 
   // Deterministic sport-science fallback
+  const whoopDayNote =
+    whoopDay && whoopDay.recoveryPct > 0
+      ? ` bei ${whoopDay.recoveryPct} % Tages-Recovery`
+      : '';
   if (hasPower && ef) {
     const driftNote =
       activity.aerobicDecouplingPct !== undefined
@@ -801,18 +824,26 @@ REGELN:
           ? ` bei sehr stabilem Puls-Drift (${activity.aerobicDecouplingPct} %)`
           : ` (Puls-Drift ${activity.aerobicDecouplingPct} % zeigt hohe Ermüdung)`
         : '';
-    return `Starke Einheit mit ${ef} W/bpm Motor-Effizienz${driftNote} und ${activity.tss} TSS. ${
-      activity.tss >= 75
+    return `Starke Einheit mit Ø ${activity.avgPower} W (${ef} W/bpm Effizienz)${driftNote}${whoopDayNote} und ${activity.tss} TSS. ${
+      ctx.isRideFromToday && activity.tss >= 75
         ? 'Ein echter Aufbau-Reiz — achte morgen auf saubere Regeneration.'
-        : 'Passt optimal in deinen Wochenfokus und baut solide Basis auf.'
+        : 'Wertvoller Baustein für deinen nachhaltigen Formaufbau.'
+    }`;
+  }
+
+  if (hasPower) {
+    return `Saubere ${activity.durationMin}-Min-Einheit mit Ø ${activity.avgPower} W (${activity.tss} TSS)${whoopDayNote}. ${
+      ctx.isRideFromToday && activity.tss >= 75
+        ? 'Starker Trainingsreiz — gib den Beinen morgen genügend Erholung.'
+        : 'Zahlt direkt auf deine aerobe Leistungsfähigkeit ein.'
     }`;
   }
 
   return `${activity.durationMin} Min ${activity.sportName ?? 'Training'} (${
-    activity.whoopStrain ? `Strain ${activity.whoopStrain}` : `${activity.tss} TSS`
-  }${activity.avgHr > 0 ? `, Ø ${activity.avgHr} bpm` : ''}) — wertvoller Reiz für deine Gesamtform. ${
-    (activity.whoopStrain ?? 0) >= 14
-      ? 'Ordentliche Belastung, morgen locker bleiben.'
+    activity.whoopStrain ? `Strain ${activity.whoopStrain}` : `~${activity.tss} TSS`
+  }${activity.avgHr > 0 ? `, Ø ${activity.avgHr} bpm` : ''})${whoopDayNote} — wertvoller Reiz für deine Gesamtform. ${
+    ctx.isRideFromToday && (activity.whoopStrain ?? 0) >= 14
+      ? 'Ordentliche Belastung — morgen locker bleiben.'
       : 'Gute Ergänzung zu deinem Wochenplan.'
   }`;
 }

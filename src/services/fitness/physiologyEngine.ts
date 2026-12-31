@@ -268,9 +268,19 @@ export function computeRidePhysiology(
   aerobicDecouplingPct: number;
   detectedNewFtp: number | null;
   detectionSource?: string;
+  best5sWatts: number;
+  best1mWatts: number;
+  best5mWatts: number;
 } {
   if (samples.length < 4) {
-    return { efficiencyFactor: 0, aerobicDecouplingPct: 0, detectedNewFtp: null };
+    return {
+      efficiencyFactor: 0,
+      aerobicDecouplingPct: 0,
+      detectedNewFtp: null,
+      best5sWatts: 0,
+      best1mWatts: 0,
+      best5mWatts: 0,
+    };
   }
 
   const avgPower = samples.reduce((s, x) => s + x.powerWatts, 0) / samples.length;
@@ -304,6 +314,10 @@ export function computeRidePhysiology(
     return best / windowSec;
   };
 
+  const best5sWatts = Math.round(bestWindowAvg(5));
+  const best1mWatts = Math.round(bestWindowAvg(60));
+  const best5mWatts = Math.round(bestWindowAvg(300));
+
   let detectedNewFtp: number | null = null;
   let detectionSource: string | undefined;
 
@@ -328,5 +342,8 @@ export function computeRidePhysiology(
     aerobicDecouplingPct,
     detectedNewFtp,
     detectionSource,
+    best5sWatts,
+    best1mWatts,
+    best5mWatts,
   };
 }
