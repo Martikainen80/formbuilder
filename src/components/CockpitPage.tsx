@@ -267,6 +267,13 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   const stopHudVoiceRef = useRef<(() => void) | null>(null);
   const [workoutCompleteOverlay, setWorkoutCompleteOverlay] = useState<WorkoutCompleteOverlayState | null>(null);
   const workoutCompletedShownRef = useRef(false);
+  const completedWorkoutSnapshotRef = useRef<{
+    id: string;
+    title: string;
+    intervalsLength: number;
+    starsEarned: number;
+    isRampTest: boolean;
+  } | null>(null);
   const [intervalStars, setIntervalStars] = useState<Record<number, number>>({});
   const [activeIntervalAccuracyPct, setActiveIntervalAccuracyPct] = useState<number>(100);
   const [starBanner, setStarBanner] = useState<{ title: string; stars: number; accuracyPct: number } | null>(null);
@@ -1275,12 +1282,27 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     const avgPower = Math.round(powerSumRef.current / count);
     const avgHr = Math.round(hrSumRef.current / count);
     const durationMin = Math.max(1, Math.round(telemetry.elapsedSec / 60));
-    const intensity = avgPower / Math.max(1, profile.ftp);
-    const tss = Math.max(1, Math.round(((telemetry.elapsedSec * avgPower * intensity) / (profile.ftp * 3600)) * 100));
 
+    // Real Coggan 30-second Normalized Power (4th power mean) + NP-based TSS
+    const rawRollingNp =
+      rolling30CountRef.current > 0
+        ? Math.round(Math.pow(rolling30Pow4SumRef.current / rolling30CountRef.current, 0.25))
+        : avgPower;
+    const normalizedPower = Math.max(avgPower, rawRollingNp);
+    const safeFtp = Math.max(1, profile.ftp);
+    const intensity = normalizedPower / safeFtp;
+    const tss = Math.max(
+      1,
+      Math.round(((telemetry.elapsedSec * normalizedPower * intensity) / (safeFtp * 3600)) * 100)
+    );
+
+    const completedSnap = completedWorkoutSnapshotRef.current;
+    const wasStructuredWorkout = hasStructuredWorkout || completedSnap !== null;
+    const savedMode: TrainerControlMode = wasStructuredWorkout ? 'erg' : mode;
     const isRampTest =
-      mode === 'erg' &&
-      (activeWorkout.id.toLowerCase().includes('ramp') || /ramp/i.test(activeWorkout.title));
+      completedSnap?.isRampTest ??
+      (wasStructuredWorkout &&
+        (activeWorkout.id.toLowerCase().includes('ramp') || /ramp/i.test(activeWorkout.title)));
     const phys = computeRidePhysiology(trackpointsRef.current, profile.ftp, isRampTest);
 
     const finalStarsMap = { ...intervalStars };
@@ -1289,8 +1311,9 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       const pct = Math.round((acc.hitSec / acc.totalSec) * 100);
       finalStarsMap[acc.idx] = pct >= 80 ? 1 : pct >= 55 ? 0.5 : 0;
     }
-    const starsEarned = hasStructuredWorkout
-      ? Number(
+    const starsEarned = wasStructuredWorkout
+      ? completedSnap?.starsEarned ??
+        Number(
           Object.values(finalStarsMap)
             .reduce((s, v) => s + v, 0)
             .toFixed(1)
@@ -1299,25 +1322,29 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
 
     const nowDate = new Date();
     const localIso = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}-${String(nowDate.getDate()).padStart(2, '0')}`;
-    const title = hasStructuredWorkout ? activeWorkout.title : selectedRoute.name;
+    const title = wasStructuredWorkout
+      ? completedSnap?.title ?? activeWorkout.title
+      : selectedRoute.name;
     const activity: RideActivity = {
       id: `act-${Date.now()}`,
       date: nowDate.toLocaleDateString('de-CH'),
       isoDate: localIso,
       title,
-      mode,
+      mode: savedMode,
       durationMin,
       distanceKm: Number(telemetry.distanceKm.toFixed(1)),
       elevationM: Math.round(telemetry.elevationGainM),
       avgPower,
-      normalizedPower: Math.round(avgPower * 1.04),
+      normalizedPower,
       avgHr,
       tss,
       efficiencyFactor: phys.efficiencyFactor,
       aerobicDecouplingPct: phys.aerobicDecouplingPct,
-      workoutId: hasStructuredWorkout ? activeWorkout.id : undefined,
+      workoutId: wasStructuredWorkout ? completedSnap?.id ?? activeWorkout.id : undefined,
       intervalStars: starsEarned,
-      intervalMaxStars: hasStructuredWorkout ? activeWorkout.intervals.length : undefined,
+      intervalMaxStars: wasStructuredWorkout
+        ? completedSnap?.intervalsLength ?? activeWorkout.intervals.length
+        : undefined,
       stravaSynced: false,
     };
 
@@ -1347,6 +1374,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     setWorkoutCompleteOverlay(null);
     setKinoHud(false);
     workoutCompletedShownRef.current = false;
+    completedWorkoutSnapshotRef.current = null;
     lastCoachIntervalRef.current = -1;
     lastHalfwayIntervalRef.current = -1;
     lastOneMinIntervalRef.current = -1;
@@ -1373,6 +1401,8 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     maxPowerRef.current = 0;
     maxHrRef.current = 0;
     recentPower30Ref.current = [];
+    rolling30Pow4SumRef.current = 0;
+    rolling30CountRef.current = 0;
     recentHr30Ref.current = [];
     setTelemetry((prev) => ({
       ...prev,
@@ -1383,7 +1413,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     }));
 
     setStatusMessage(
-      `Fahrt "${title}" gespeichert (${durationMin} min · Ø ${avgPower} W · EF ${phys.efficiencyFactor} · Drift ${phys.aerobicDecouplingPct} %).`
+      `Fahrt "${title}" gespeichert (${durationMin} min · Ø ${avgPower} W · NP ${normalizedPower} W · EF ${phys.efficiencyFactor} · Drift ${phys.aerobicDecouplingPct} %).`
     );
   };
 
@@ -1405,6 +1435,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     setKinoHud(false);
     autoPausedRef.current = false;
     workoutCompletedShownRef.current = false;
+    completedWorkoutSnapshotRef.current = null;
     lastCoachIntervalRef.current = -1;
     lastHalfwayIntervalRef.current = -1;
     lastOneMinIntervalRef.current = -1;
@@ -1429,6 +1460,8 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     maxPowerRef.current = 0;
     maxHrRef.current = 0;
     recentPower30Ref.current = [];
+    rolling30Pow4SumRef.current = 0;
+    rolling30CountRef.current = 0;
     recentHr30Ref.current = [];
     setTelemetry((prev) => ({
       ...prev,
@@ -1669,18 +1702,22 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     }
 
     workoutCompletedShownRef.current = true;
-    setMode('sim');
 
     const count = Math.max(1, sampleCountRef.current);
     const avgPower = Math.round(powerSumRef.current / count);
     const avgHr = Math.round(hrSumRef.current / count);
     const durationMin = Math.max(1, Math.round(telemetry.elapsedSec / 60));
-    const intensity = avgPower / Math.max(1, profile.ftp);
+    const rawRollingNp =
+      rolling30CountRef.current > 0
+        ? Math.round(Math.pow(rolling30Pow4SumRef.current / rolling30CountRef.current, 0.25))
+        : avgPower;
+    const normalizedPower = Math.max(avgPower, rawRollingNp);
+    const safeFtp = Math.max(1, profile.ftp);
+    const intensity = normalizedPower / safeFtp;
     const tss = Math.max(
       1,
-      Math.round(((telemetry.elapsedSec * avgPower * intensity) / (profile.ftp * 3600)) * 100)
+      Math.round(((telemetry.elapsedSec * normalizedPower * intensity) / (safeFtp * 3600)) * 100)
     );
-    const normalizedPower = Math.round(avgPower * 1.04);
 
     // Finalize the last interval's star score
     const finalStarsMap = { ...intervalStars };
@@ -1696,6 +1733,16 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         .toFixed(1)
     );
     const maxStars = activeWorkout.intervals.length;
+
+    // Preserve completed ERG workout metadata before switching live trainer to SIM cooldown
+    completedWorkoutSnapshotRef.current = {
+      id: activeWorkout.id,
+      title: activeWorkout.title,
+      intervalsLength: maxStars,
+      starsEarned,
+      isRampTest: activeWorkout.id.toLowerCase().includes('ramp') || /ramp/i.test(activeWorkout.title),
+    };
+    setMode('sim');
 
     setWorkoutCompleteOverlay({
       workoutTitle: activeWorkout.title,

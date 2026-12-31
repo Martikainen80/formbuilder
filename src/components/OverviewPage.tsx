@@ -140,20 +140,27 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
     ? '#f59e0b'
     : '#ef4444';
 
+  const nowDt = new Date();
+  const todayIso = `${nowDt.getFullYear()}-${String(nowDt.getMonth() + 1).padStart(2, '0')}-${String(
+    nowDt.getDate()
+  ).padStart(2, '0')}`;
   const dayKeys = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'] as const;
   const weekOrder = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'] as const;
-  const todayKey = dayKeys[new Date().getDay()];
+  const todayKey = dayKeys[nowDt.getDay()];
   const todayOrderIdx = weekOrder.indexOf(todayKey);
 
-  const scheduledToday = workouts.find(
-    (w) => w.scheduledDay === todayKey || w.scheduledDay === 'Heute'
+  const rideableWorkouts = workouts.filter((w) => !w.isExternalActivity && w.intervals.length > 0);
+  const scheduledToday = rideableWorkouts.find(
+    (w) =>
+      w.scheduledIsoDate === todayIso ||
+      (!w.scheduledIsoDate && (w.scheduledDay === todayKey || w.scheduledDay === 'Heute'))
   );
   const nextScheduledWorkout =
-    workouts.find((w) => {
+    rideableWorkouts.find((w) => {
       if (!w.scheduledDay) return false;
       const idx = weekOrder.indexOf(w.scheduledDay as (typeof weekOrder)[number]);
       return idx > todayOrderIdx;
-    }) ?? workouts[0];
+    }) ?? rideableWorkouts[0];
   const heroWorkout = scheduledToday ?? nextScheduledWorkout;
 
   const featuredPasses = useMemo(() => {
@@ -177,9 +184,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   });
 
   const totalSessions = activities.length;
-  const weeklyHours = Number(
-    (activities.reduce((sum, a) => sum + a.durationMin, 0) / 60).toFixed(1)
-  );
+  const weeklyHours = Number((weeklyBudget.doneMin / 60).toFixed(1));
   const wkg = (profile.ftp / profile.weightKg).toFixed(2);
   const phaseInfo = PHASE_META[formSummary.currentPhase];
 
@@ -812,7 +817,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             <span className="kpi-unit">Rides</span>
           </div>
           <div className="kpi-delta">
-            {weeklyHours} h von {seasonPlan.baselineWeeklyHours} h Wochenbasis
+            Diese Woche: {weeklyHours} h von {seasonPlan.baselineWeeklyHours} h Basis
           </div>
         </div>
       </section>

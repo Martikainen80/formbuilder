@@ -883,11 +883,24 @@ function buildAdaptiveWorkout(
     coachCue: 'Sanft ausrollen — die Watt fallen stufenlos ab, Puls runterfahren.',
   });
 
-  const actualDurationMin = Math.max(
-    20,
-    Math.round(intervals.reduce((s, iv) => s + iv.durationSec, 0) / 60)
-  );
-  const tss = Math.max(12, Math.round((actualDurationMin / 60) * intensityFactor * intensityFactor * 100));
+  const actualDurationSec = intervals.reduce((s, iv) => s + Math.max(0, iv.durationSec), 0);
+  const actualDurationMin = Math.max(20, Math.round(actualDurationSec / 60));
+  // Compute real Coggan 4th-power weighted Intensity Factor across all actual intervals (including ramps & Z2 extensions)
+  let weightedPow4Sum = 0;
+  for (const iv of intervals) {
+    const sec = Math.max(0, iv.durationSec);
+    if (sec <= 0) continue;
+    const avgPct =
+      iv.startFtpPct !== undefined && iv.endFtpPct !== undefined
+        ? (iv.startFtpPct + iv.endFtpPct) / 2
+        : iv.targetFtpPct;
+    weightedPow4Sum += sec * Math.pow(Math.max(0.3, avgPct), 4);
+  }
+  const effectiveIf =
+    actualDurationSec > 0
+      ? Number(Math.pow(weightedPow4Sum / actualDurationSec, 0.25).toFixed(2))
+      : intensityFactor;
+  const tss = Math.max(12, Math.round((actualDurationMin / 60) * effectiveIf * effectiveIf * 100));
   const syncedSubtitle = subtitle.replace(/^\d+\s*min/, `${actualDurationMin} min`);
 
   return {
@@ -897,7 +910,7 @@ function buildAdaptiveWorkout(
     category,
     durationMin: actualDurationMin,
     tss,
-    intensityFactor,
+    intensityFactor: effectiveIf,
     scheduledDay: day,
     intervals,
   };

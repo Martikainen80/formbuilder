@@ -1216,9 +1216,12 @@ export default function App() {
     return applied;
   };
 
-  // Combine current week's adaptive workouts with Free Ride, Ramp-Test & any coach-created workouts
+  // Combine current week's rideable adaptive workouts with Free Ride, Ramp-Test & any coach-created workouts
+  // (Never include imported external WHOOP/Strava activities with empty intervals as rideable ERG workouts!)
   const allAvailableWorkouts = useMemo(() => {
-    const currentWeekWorkouts = plannedWeeks[0]?.workouts ?? [];
+    const currentWeekWorkouts = (plannedWeeks[0]?.workouts ?? []).filter(
+      (w) => !w.isExternalActivity && w.intervals.length > 0
+    );
     const rampTest = INITIAL_WORKOUTS.find((w) => w.id === 'wo-ftp-ramp-test');
     const merged = [...currentWeekWorkouts];
     if (!merged.some((w) => w.id === FREE_RIDE_WORKOUT.id)) {
@@ -1228,7 +1231,12 @@ export default function App() {
       merged.push(rampTest);
     }
     customWorkouts.forEach((cw) => {
-      if (!merged.some((m) => m.id === cw.id) && !INITIAL_WORKOUTS.some((iw) => iw.id === cw.id)) {
+      if (
+        !cw.isExternalActivity &&
+        cw.intervals.length > 0 &&
+        !merged.some((m) => m.id === cw.id) &&
+        !INITIAL_WORKOUTS.some((iw) => iw.id === cw.id)
+      ) {
         merged.unshift(cw);
       }
     });
@@ -1237,12 +1245,16 @@ export default function App() {
 
   // Smart default workout: today's planned session -> next upcoming session this week -> Free Ride
   const { activeWorkout, isTodayRestDay } = useMemo(() => {
-    const currentWeekWorkouts = plannedWeeks[0]?.workouts ?? [];
+    const currentWeekWorkouts = (plannedWeeks[0]?.workouts ?? []).filter(
+      (w) => !w.isExternalActivity && w.intervals.length > 0
+    );
     const weekOrder: WeekdayKey[] = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
     const todayIdx = weekOrder.indexOf(todayKey);
 
     const scheduledToday = currentWeekWorkouts.find(
-      (w) => w.scheduledDay === todayKey || w.scheduledDay === 'Heute'
+      (w) =>
+        w.scheduledIsoDate === todayIso ||
+        (!w.scheduledIsoDate && (w.scheduledDay === todayKey || w.scheduledDay === 'Heute'))
     );
     const nextUpcoming =
       currentWeekWorkouts.find((w) => {
@@ -1260,7 +1272,7 @@ export default function App() {
       activeWorkout: resolved,
       isTodayRestDay: !scheduledToday,
     };
-  }, [plannedWeeks, todayKey, allAvailableWorkouts, selectedWorkoutId]);
+  }, [plannedWeeks, todayIso, todayKey, allAvailableWorkouts, selectedWorkoutId]);
 
   const handleProfileUpdate = (next: RiderProfile) => {
     if (next.ftp !== profile.ftp) {

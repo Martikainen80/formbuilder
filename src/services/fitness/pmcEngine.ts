@@ -312,29 +312,43 @@ export function calculatePmcAndForm(
   const tssByDate = new Map<string, number>();
   activities.forEach((act) => {
     const iso = parseActivityIsoDate(act);
-    if (iso) {
+    if (iso && iso <= todayIso) {
       tssByDate.set(iso, (tssByDate.get(iso) ?? 0) + act.tss);
     }
   });
+  const recordedDates = Array.from(tssByDate.keys()).sort();
+  const earliestRecordedIso = recordedDates[0] ?? null;
 
-  // Seed initial CTL/ATL from rider's baseline weekly hours (~58 TSS per hour)
+  // Seed initial CTL/ATL from rider's baseline weekly hours (~58 TSS per hour) for cold-start before history begins
   const baselineDailyTss = (plan.baselineWeeklyHours * 58) / 7;
-  let ctl = baselineDailyTss * 0.92;
-  let atl = baselineDailyTss * 0.95;
+  let ctl = earliestRecordedIso ? baselineDailyTss * 0.78 : baselineDailyTss * 0.85;
+  let atl = earliestRecordedIso ? baselineDailyTss * 0.78 : baselineDailyTss * 0.85;
 
   const series: PmcPoint[] = [];
 
-  // 1. Past 42 days up to today
+  // 1. Past 42 days up to today — real rest days are ALWAYS 0 TSS (never phantom TSS!)
   for (let offset = -41; offset <= 0; offset++) {
     const d = addDays(today, offset);
     const iso = toIsoDate(d);
     const recorded = tssByDate.get(iso);
 
-    // Realistic weekday training pattern when no explicit ride was logged yet
-    const dow = d.getDay();
-    const syntheticDayTss =
-      dow === 1 || dow === 5 ? 0 : dow === 0 ? baselineDailyTss * 1.9 : baselineDailyTss * 1.12;
-    const tss = recorded !== undefined ? recorded : offset < -10 ? syntheticDayTss : offset === 0 ? 0 : syntheticDayTss * 0.85;
+    let tss: number;
+    if (recorded !== undefined) {
+      tss = recorded;
+    } else if (earliestRecordedIso !== null) {
+      // Once real tracking has begun, any day without a ride is a real rest day (0 TSS).
+      // Only bootstrap gently strictly before the earliest recorded activity so CTL doesn't drop to 0 on day 1.
+      if (iso >= earliestRecordedIso) {
+        tss = 0;
+      } else {
+        const dow = d.getDay();
+        tss = dow === 1 || dow === 5 ? 0 : dow === 0 ? baselineDailyTss * 1.5 : baselineDailyTss * 0.9;
+      }
+    } else {
+      // Brand-new account with zero logged rides yet: gentle historical baseline prior to last 7 days
+      const dow = d.getDay();
+      tss = offset < -7 ? (dow === 1 || dow === 5 ? 0 : baselineDailyTss * 0.85) : 0;
+    }
 
     ctl = ctl + (tss - ctl) / 42;
     atl = atl + (tss - atl) / 7;
