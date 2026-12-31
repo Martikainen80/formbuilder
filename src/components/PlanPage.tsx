@@ -60,18 +60,17 @@ interface PlanPageProps {
   timeline: PeriodizationBlock[];
   plannedWeeks: PlannedWeek[];
   defaultAvailability: WeeklyAvailability;
-  weekOverrides: Record<number, WeeklyAvailability>;
-  pauseWeeks: number[];
+  weekOverrides: Record<string, WeeklyAvailability>;
+  pauseWeeks: string[];
   rebalanceSuggestion: RebalanceSuggestion | null;
   pmcSeries: PmcPoint[];
   formSummary: FormSummary;
   gamification?: GamificationSummary;
   onUpdateSeasonPlan: (next: SeasonPlan) => void;
   onUpdateDefaultAvailability: (next: WeeklyAvailability) => void;
-  onUpdateWeekOverride: (weekIndex: number, next: WeeklyAvailability | null) => void;
-  onTogglePauseWeek: (weekIndex: number) => void;
+  onUpdateWeekOverride: (isoWeekKey: string, next: WeeklyAvailability | null) => void;
+  onTogglePauseWeek: (isoWeekKey: string) => void;
   onSelectWorkoutVariant: (workoutId: string, optionIndex: number) => void;
-  onToggleWorkoutCompleted: (workoutId: string, nextCompleted: boolean) => void;
   onResetPlan: () => void;
   onAcceptRebalance: () => void;
   onDismissRebalance: () => void;
@@ -99,7 +98,6 @@ export const PlanPage: React.FC<PlanPageProps> = ({
   onUpdateWeekOverride,
   onTogglePauseWeek,
   onSelectWorkoutVariant,
-  onToggleWorkoutCompleted,
   onResetPlan,
   onAcceptRebalance,
   onDismissRebalance,
@@ -126,10 +124,16 @@ export const PlanPage: React.FC<PlanPageProps> = ({
   const [openOptionsId, setOpenOptionsId] = useState<string | null>(null);
   const [openWeekGoalIdx, setOpenWeekGoalIdx] = useState<number | null>(null);
 
-  const savedAvail: WeeklyAvailability =
+  const editingWeekObj =
     editingScope === 'default'
+      ? null
+      : plannedWeeks.find((w) => w.weekIndex === editingScope) ?? plannedWeeks[0] ?? null;
+  const editingWeekKey = editingWeekObj?.isoWeekKey ?? null;
+
+  const savedAvail: WeeklyAvailability =
+    editingScope === 'default' || !editingWeekKey
       ? defaultAvailability
-      : weekOverrides[editingScope] ?? defaultAvailability;
+      : weekOverrides[editingWeekKey] ?? defaultAvailability;
 
   const activeAvail: WeeklyAvailability = draftAvail ?? savedAvail;
 
@@ -188,16 +192,16 @@ export const PlanPage: React.FC<PlanPageProps> = ({
 
   const handleSaveAvailability = () => {
     const toCommit: WeeklyAvailability = { ...activeAvail };
-    if (editingScope === 'default') {
+    if (editingScope === 'default' || !editingWeekKey) {
       onUpdateDefaultAvailability(toCommit);
       const totalHrs = Number((WEEKDAYS.reduce((s, d) => s + toCommit[d], 0) / 60).toFixed(1));
       onUpdateSeasonPlan({ ...seasonPlan, baselineWeeklyHours: Math.max(2, totalHrs) });
       setSaveNotice('Standard-Woche gespeichert — alle nicht individuell angepassten Wochen wurden aktualisiert.');
     } else {
-      onUpdateWeekOverride(editingScope, toCommit);
+      onUpdateWeekOverride(editingWeekKey, toCommit);
       setExpandedWeek(editingScope);
       const activeDays = WEEKDAYS.filter((d) => (toCommit[d] ?? 0) > 0).length;
-      const weekLabel = plannedWeeks.find((w) => w.weekIndex === editingScope)?.label ?? 'Woche';
+      const weekLabel = editingWeekObj?.label ?? 'Woche';
       setSaveNotice(
         `${weekLabel} gespeichert (${activeDays} Trainingstage · ${activeTotalHours} h) — Trainings wurden angepasst bzw. an Ruhetagen gelöscht.`
       );
@@ -637,18 +641,18 @@ export const PlanPage: React.FC<PlanPageProps> = ({
               {plannedWeeks.map((w) => (
                 <option key={w.weekIndex} value={String(w.weekIndex)}>
                   {w.weekIndex === 0 ? `Aktuelle Woche · ${w.dateRange}` : `${w.label} (${w.dateRange})`}
-                  {weekOverrides[w.weekIndex] ? ' ★' : ''}
+                  {w.isoWeekKey && weekOverrides[w.isoWeekKey] ? ' ★' : ''}
                 </option>
               ))}
               <option value="default">Standard-Woche (alle übrigen Wochen)</option>
             </select>
 
-            {editingScope !== 'default' && weekOverrides[editingScope] && (
+            {editingScope !== 'default' && editingWeekKey && weekOverrides[editingWeekKey] && (
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
                 onClick={() => {
-                  onUpdateWeekOverride(editingScope, null);
+                  onUpdateWeekOverride(editingWeekKey, null);
                   setDraftAvail(null);
                   setSaveNotice('Woche auf deine Standard-Woche zurückgesetzt.');
                 }}
@@ -799,7 +803,7 @@ export const PlanPage: React.FC<PlanPageProps> = ({
         <div className="list-stack">
           {plannedWeeks.map((week) => {
             const isOpen = expandedWeek === week.weekIndex;
-            const isPaused = Boolean(week.isPause) || pauseSet.has(week.weekIndex);
+            const isPaused = Boolean(week.isPause) || Boolean(week.isoWeekKey && pauseSet.has(week.isoWeekKey));
             const phaseMeta = PHASE_META[week.phase];
 
             return (
@@ -930,7 +934,7 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                     <button
                       type="button"
                       className={`btn btn-sm ${isPaused ? 'btn-accent' : 'btn-ghost'}`}
-                      onClick={() => onTogglePauseWeek(week.weekIndex)}
+                      onClick={() => week.isoWeekKey && onTogglePauseWeek(week.isoWeekKey)}
                       title="Woche als bewusste Trainingspause / Ferien markieren"
                     >
                       <Palmtree size={13} />
@@ -1068,13 +1072,11 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                                     {wo.title}
                                   </strong>
                                   {isDone && (
-                                    <button
-                                      type="button"
-                                      onClick={() => !isExternal && onToggleWorkoutCompleted(wo.id, false)}
+                                    <span
                                       title={
-                                        isExternal
-                                          ? 'Importierte externe Aktivität (Strava / WHOOP)'
-                                          : 'Als erledigt markiert — klicken zum Zurücksetzen'
+                                        wo.completedAt
+                                          ? `Automatisch erkannt anhand deiner gefahrenen Aktivität am ${wo.completedAt}`
+                                          : 'Automatisch anhand deiner gefahrenen Aktivität erkannt'
                                       }
                                       style={{
                                         display: 'inline-flex',
@@ -1091,7 +1093,6 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                                         color: isStravaDone ? '#fdba74' : '#fde68a',
                                         fontSize: 10.5,
                                         fontWeight: 700,
-                                        cursor: isExternal ? 'default' : 'pointer',
                                       }}
                                     >
                                       <Star size={10} color="#fbbf24" fill="#fbbf24" />
@@ -1100,7 +1101,7 @@ export const PlanPage: React.FC<PlanPageProps> = ({
                                       {wo.completedStars !== undefined && wo.completedMaxStars
                                         ? ` · ${wo.completedStars}/${wo.completedMaxStars} ★`
                                         : ''}
-                                    </button>
+                                    </span>
                                   )}
                                   <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
                                     {wo.durationMin} min · {isExternal && !(extMeta?.avgPower && extMeta.avgPower > 0) ? `~${wo.tss}` : wo.tss} TSS
@@ -1109,17 +1110,6 @@ export const PlanPage: React.FC<PlanPageProps> = ({
 
                                 {!isExternal ? (
                                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                                    {!isFutureWeek && !isDone && (
-                                      <button
-                                        type="button"
-                                        className="btn btn-ghost btn-sm"
-                                        onClick={() => onToggleWorkoutCompleted(wo.id, true)}
-                                        title="Training manuell als absolviert markieren (z. B. Outdoor-Fahrt)"
-                                      >
-                                        <Star size={12} color="#fbbf24" />
-                                        Abhaken
-                                      </button>
-                                    )}
                                     <button
                                       type="button"
                                       className={`btn btn-sm ${sciOpen ? 'btn-secondary' : 'btn-ghost'}`}

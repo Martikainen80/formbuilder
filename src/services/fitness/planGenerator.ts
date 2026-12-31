@@ -1036,18 +1036,58 @@ export function getWeekGoalBrief(week: PlannedWeek, seasonPlan: SeasonPlan): Wee
   };
 }
 
+export function toLocalIsoDateString(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function getIsoWeekKeyForDate(d: Date): string {
+  const dt = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  const dayNum = dt.getUTCDay() || 7;
+  dt.setUTCDate(dt.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(dt.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((dt.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+  return `${dt.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+}
+
+const ISO_WEEK_KEY_RE = /^\d{4}-W\d{2}$/;
+
+/**
+ * Strips legacy relative numeric week keys ("0", "1", ...) so overrides never bleed into future weeks.
+ */
+export function sanitizeCalendarWeekOverrides(
+  raw: unknown
+): Record<string, WeeklyAvailability> {
+  if (!raw || typeof raw !== 'object') return {};
+  const out: Record<string, WeeklyAvailability> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, WeeklyAvailability>)) {
+    if (ISO_WEEK_KEY_RE.test(k) && v && typeof v === 'object') {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+export function sanitizeCalendarPauseWeeks(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((v): v is string => typeof v === 'string' && ISO_WEEK_KEY_RE.test(v));
+}
+
 /**
  * Generates a full multi-week adaptive schedule from this week up to the A-Highlight
  * (up to 14 weeks), respecting each week's Mo–So availability, season focus, phase,
  * 3:1 deloads, conscious Pause/Vacation weeks, automatic FTP Ramp-Tests & per-workout variant overrides.
+ * All workouts and week overrides are strictly anchored to real calendar dates (YYYY-MM-DD / YYYY-Www).
  */
 export function generateMultiWeekPlan(
   seasonPlan: SeasonPlan,
   timeline: PeriodizationBlock[],
   defaultAvailability: WeeklyAvailability,
-  weekOverrides: Record<number, WeeklyAvailability>,
+  weekOverrides: Record<string, WeeklyAvailability>,
   rebalanceCurrentWeekEasy = false,
-  pauseWeeks: number[] = [],
+  pauseWeeks: string[] = [],
   workoutVariantOverrides: Record<string, number> = {},
   today = new Date()
 ): PlannedWeek[] {
@@ -1077,6 +1117,15 @@ export function generateMultiWeekPlan(
   };
 
   const weeks: PlannedWeek[] = [];
+  const dayOffsetMap: Record<WeekdayKey, number> = {
+    Mo: 0,
+    Di: 1,
+    Mi: 2,
+    Do: 3,
+    Fr: 4,
+    Sa: 5,
+    So: 6,
+  };
 
   for (let w = 0; w < weekCount; w++) {
     // Resolve which PeriodizationBlock week `w` belongs to
@@ -1090,17 +1139,20 @@ export function generateMultiWeekPlan(
       acc += blk.weeks;
     }
 
-    const isPause = pauseSet.has(w);
-    const prevWasPause = w > 0 && pauseSet.has(w - 1);
-    const isDeload = !isPause && phase !== 'Taper' && phase !== 'Recovery' && w > 0 && w % 4 === 3;
-    const avail = weekOverrides[w] ?? defaultAvailability;
-
     const weekStart = addDays(monday0, w * 7);
     const weekEnd = addDays(weekStart, 6);
+    const isoWeekKey = getIsoWeekKeyForDate(weekStart);
+    const prevWeekKey = w > 0 ? getIsoWeekKeyForDate(addDays(monday0, (w - 1) * 7)) : null;
+
+    const isPause = pauseSet.has(isoWeekKey);
+    const prevWasPause = prevWeekKey !== null && pauseSet.has(prevWeekKey);
+    const isDeload = !isPause && phase !== 'Taper' && phase !== 'Recovery' && w > 0 && w % 4 === 3;
+    const avail = weekOverrides[isoWeekKey] ?? defaultAvailability;
 
     if (isPause) {
       weeks.push({
         weekIndex: w,
+        isoWeekKey,
         label: w === 0 ? 'Diese Woche · Pause' : w === 1 ? 'Nächste Woche · Pause' : `Woche ${w + 1} · Pause`,
         dateRange: `${formatShortDe(weekStart)} – ${formatShortDe(weekEnd)}`,
         phase: 'Recovery',
@@ -1182,6 +1234,7 @@ export function generateMultiWeekPlan(
     const buildSlotWithOptions = (
       slotId: string,
       day: WeekdayKey,
+      scheduledIsoDate: string,
       slotType: 'key_vo2' | 'key_sweetspot' | 'key_climb' | 'endurance' | 'recovery' | 'taper_opener',
       mins: number,
       baseVariant: number,
@@ -1189,7 +1242,10 @@ export function generateMultiWeekPlan(
     ): StructuredWorkout => {
       const optionCount = slotType === 'taper_opener' ? 1 : slotType === 'recovery' ? 2 : 3;
       const safeSelected = ((selectedOffset % optionCount) + optionCount) % optionCount;
-      const rawActive = buildAdaptiveWorkout(slotId, day, slotType, mins, phase, baseVariant + safeSelected);
+      const rawActive: StructuredWorkout = {
+        ...buildAdaptiveWorkout(slotId, day, slotType, mins, phase, baseVariant + safeSelected),
+        scheduledIsoDate,
+      };
       const isKeySlot = slotType === 'key_vo2' || slotType === 'key_sweetspot' || slotType === 'key_climb';
       const active: StructuredWorkout =
         isKeySlot && blockProgressionFactor !== 1.0
@@ -1235,26 +1291,32 @@ export function generateMultiWeekPlan(
         mins = Math.max(30, Math.round(mins * 0.78));
       }
 
-      const slotId = `w${w}-${day}`;
+      const dayDate = addDays(weekStart, dayOffsetMap[day]);
+      const scheduledIsoDate = toLocalIsoDateString(dayDate);
+      // Real calendar date ID prevents past weeks' workouts from ever leaking into new weeks!
+      const slotId = `plan-${scheduledIsoDate}`;
       const variantOffset = workoutVariantOverrides[slotId] ?? 0;
 
       // Auto-place FTP Ramp-Test on the first training day of a post-deload week
       if (shouldScheduleFtpTest && !ftpTestAssigned && idx === 0) {
         ftpTestAssigned = true;
         lastDayWasHard = true;
-        return buildScheduledFtpRampTest(`${slotId}-ftp`, day);
+        return {
+          ...buildScheduledFtpRampTest(`${slotId}-ftp`, day),
+          scheduledIsoDate,
+        };
       }
 
       // If current week was rebalanced after a spontaneous heavy ride, convert first key session to recovery/Z2
       if (w === 0 && rebalanceCurrentWeekEasy && idx === 0) {
         lastDayWasHard = false;
-        return buildSlotWithOptions(slotId, day, 'recovery', Math.min(45, mins), w + idx + seed, variantOffset);
+        return buildSlotWithOptions(slotId, day, scheduledIsoDate, 'recovery', Math.min(45, mins), w + idx + seed, variantOffset);
       }
 
       // Long weekend rides (>= 105 min) default to Z2 Endurance
       if (mins >= 105) {
         lastDayWasHard = false;
-        return buildSlotWithOptions(slotId, day, 'endurance', mins, w + idx + 1 + seed, variantOffset);
+        return buildSlotWithOptions(slotId, day, scheduledIsoDate, 'endurance', mins, w + idx + 1 + seed, variantOffset);
       }
 
       // Assign up to 2 key sessions per week, avoiding back-to-back hard days
@@ -1263,11 +1325,11 @@ export function generateMultiWeekPlan(
         const baseVariant = w + keyAssigned + seed;
         keyAssigned += 1;
         lastDayWasHard = slot === 'key_vo2' || slot === 'key_sweetspot' || slot === 'key_climb';
-        return buildSlotWithOptions(slotId, day, slot, mins, baseVariant, variantOffset);
+        return buildSlotWithOptions(slotId, day, scheduledIsoDate, slot, mins, baseVariant, variantOffset);
       }
 
       lastDayWasHard = false;
-      return buildSlotWithOptions(slotId, day, 'endurance', mins, w + idx + seed, variantOffset);
+      return buildSlotWithOptions(slotId, day, scheduledIsoDate, 'endurance', mins, w + idx + seed, variantOffset);
     });
 
     const totalMin = workouts.reduce((s, wo) => s + wo.durationMin, 0);
@@ -1275,6 +1337,7 @@ export function generateMultiWeekPlan(
 
     weeks.push({
       weekIndex: w,
+      isoWeekKey,
       label:
         w === 0
           ? 'Diese Woche'

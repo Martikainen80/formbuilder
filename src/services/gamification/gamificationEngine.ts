@@ -1,8 +1,8 @@
 import type {
-  CompletedWorkoutRecord,
   PlannedWeek,
   RideActivity,
   RiderProfile,
+  StructuredWorkout,
   WhoopDayMetric,
 } from '../../types/cycling';
 
@@ -150,68 +150,81 @@ function getIsoWeekKeyForDate(isoDate: string): string {
 }
 
 /**
- * Enriches dynamically generated PlannedWeek[] with completion status:
- * 1) Explicit user/Profi-HUD completion records (completedWorkouts[wo.id])
- * 2) Automatic match in Week 0 (current week) against FormBuilder rides OR WHOOP workouts
- *    occurring on the same weekday in the current ISO week (unless explicitly unchecked).
+ * Enriches dynamically generated PlannedWeek[] strictly from REAL recorded activities
+ * (FormBuilder, Strava, WHOOP) matching the exact calendar date (YYYY-MM-DD) <= today:
+ * - Never marks future days (e.g. Saturday when today is Thursday) as completed.
+ * - Never carries over stale completion flags from previous weeks.
+ * - Deleting an activity automatically removes its completion status.
  */
 export function enrichPlannedWeeksWithCompletion(
   weeks: PlannedWeek[],
-  activities: RideActivity[],
-  completedWorkouts: Record<string, CompletedWorkoutRecord>
+  activities: RideActivity[]
 ): PlannedWeek[] {
-  const currentIsoWeek = getIsoWeekKeyForDate(getLocalIsoDate());
-  const currentWeekActivities = activities.filter(
-    (a) => getIsoWeekKeyForDate(getActivityIsoDate(a)) === currentIsoWeek && a.durationMin >= 10
+  const todayIso = getLocalIsoDate();
+  const currentIsoWeek = getIsoWeekKeyForDate(todayIso);
+  const validActivities = activities.filter((a) => {
+    const iso = getActivityIsoDate(a);
+    return a.durationMin >= 10 && iso <= todayIso;
+  });
+  const currentWeekActivities = validActivities.filter(
+    (a) => getIsoWeekKeyForDate(getActivityIsoDate(a)) === currentIsoWeek
   );
   const dayOrder: Record<string, number> = { Mo: 0, Di: 1, Mi: 2, Do: 3, Fr: 4, Sa: 5, So: 6 };
 
   return weeks.map((week, wIdx) => {
     const matchedActivityIds = new Set<string>();
-    const enrichedWorkouts = week.workouts.map((wo) => {
-      const explicit = completedWorkouts[wo.id];
-      if (explicit !== undefined) {
+    const enrichedWorkouts: StructuredWorkout[] = week.workouts.map((wo) => {
+      const woIso = wo.scheduledIsoDate;
+      // Future days (or missing date) can NEVER be marked completed!
+      if (!woIso || woIso > todayIso) {
         return {
           ...wo,
-          completed: explicit.completed,
-          completedAt: explicit.completed ? explicit.completedAt : undefined,
-          completedSource: explicit.completed ? explicit.source : undefined,
-          completedStars: explicit.completed ? explicit.stars : undefined,
-          completedMaxStars: explicit.completed ? explicit.maxStars : undefined,
+          completed: false,
+          completedAt: undefined,
+          completedSource: undefined,
+          completedActivityTitle: undefined,
+          completedStars: undefined,
+          completedMaxStars: undefined,
         };
       }
 
-      // Automatic detection for current week (Week 0): by exact workoutId OR matching weekday
-      if (wIdx === 0) {
-        const directMatch = currentWeekActivities.find((a) => a.workoutId === wo.id);
-        const dayMatch =
-          directMatch ??
-          currentWeekActivities.find((a) => {
-            const actDay = getGermanWeekdayShort(getActivityIsoDate(a));
-            return wo.scheduledDay === actDay;
-          });
+      // Match ONLY a real activity recorded on this exact calendar date (YYYY-MM-DD)
+      const sameDateActivities = validActivities.filter(
+        (a) => getActivityIsoDate(a) === woIso && !matchedActivityIds.has(a.id)
+      );
+      const dayMatch =
+        sameDateActivities.find((a) => a.workoutId === wo.id) ??
+        sameDateActivities.find((a) => (a.source ?? 'formbuilder') === 'formbuilder') ??
+        sameDateActivities[0];
 
-        if (dayMatch) {
-          matchedActivityIds.add(dayMatch.id);
-          const src =
-            dayMatch.source === 'strava'
-              ? ('strava' as const)
-              : dayMatch.source === 'whoop'
-              ? ('whoop' as const)
-              : ('formbuilder' as const);
-          return {
-            ...wo,
-            completed: true,
-            completedAt: getActivityIsoDate(dayMatch),
-            completedSource: src,
-            completedActivityTitle: src !== 'formbuilder' ? dayMatch.title : undefined,
-            completedStars: dayMatch.intervalStars,
-            completedMaxStars: dayMatch.intervalMaxStars,
-          };
-        }
+      if (dayMatch) {
+        matchedActivityIds.add(dayMatch.id);
+        const src =
+          dayMatch.source === 'strava'
+            ? ('strava' as const)
+            : dayMatch.source === 'whoop'
+            ? ('whoop' as const)
+            : ('formbuilder' as const);
+        return {
+          ...wo,
+          completed: true,
+          completedAt: getActivityIsoDate(dayMatch),
+          completedSource: src,
+          completedActivityTitle: src !== 'formbuilder' ? dayMatch.title : undefined,
+          completedStars: dayMatch.intervalStars,
+          completedMaxStars: dayMatch.intervalMaxStars,
+        };
       }
 
-      return wo;
+      return {
+        ...wo,
+        completed: false,
+        completedAt: undefined,
+        completedSource: undefined,
+        completedActivityTitle: undefined,
+        completedStars: undefined,
+        completedMaxStars: undefined,
+      };
     });
 
     // IRONCLAD PROTECTION FOR WEEK 0: Show real completed external or unplanned trainings honestly — NEVER invent fake FTP intervals!

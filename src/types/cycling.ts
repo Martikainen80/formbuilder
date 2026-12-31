@@ -58,6 +58,7 @@ export type WeeklyAvailability = Record<WeekdayKey, number>; // Minutes per day 
 
 export interface PlannedWeek {
   weekIndex: number; // 0 = current week, 1 = next week, ...
+  isoWeekKey?: string; // e.g. "2026-W53" (real ISO calendar week key)
   label: string; // e.g. "Woche 1 (Aktuell)"
   dateRange: string; // e.g. "14.12 – 20.12"
   phase: TrainingPhaseName;
@@ -159,6 +160,7 @@ export interface StructuredWorkout {
   tss: number;
   intensityFactor: number;
   scheduledDay?: string; // e.g. 'Heute', 'Di', 'Do'
+  scheduledIsoDate?: string; // e.g. '2026-12-31' (real calendar date)
   completed?: boolean;
   completedAt?: string; // YYYY-MM-DD
   completedSource?: 'formbuilder' | 'whoop' | 'strava' | 'manual';

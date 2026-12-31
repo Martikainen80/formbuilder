@@ -47,6 +47,9 @@ import { calculatePmcAndForm } from './services/fitness/pmcEngine';
 import {
   DEFAULT_WEEKLY_AVAILABILITY,
   generateMultiWeekPlan,
+  getIsoWeekKeyForDate,
+  sanitizeCalendarPauseWeeks,
+  sanitizeCalendarWeekOverrides,
 } from './services/fitness/planGenerator';
 import {
   buildCoachGamificationHint,
@@ -100,7 +103,6 @@ import type {
   CoachActionSummary,
   CoachMemoryNote,
   CoachMessage,
-  CompletedWorkoutRecord,
   IntegrationState,
   NavTab,
   RebalanceSuggestion,
@@ -306,11 +308,11 @@ export default function App() {
   const [defaultAvailability, setDefaultAvailability] = useState<WeeklyAvailability>(() =>
     loadSaved('fb_default_avail', DEFAULT_WEEKLY_AVAILABILITY)
   );
-  const [weekOverrides, setWeekOverrides] = useState<Record<number, WeeklyAvailability>>(() =>
-    loadSaved('fb_week_overrides', {})
+  const [weekOverrides, setWeekOverrides] = useState<Record<string, WeeklyAvailability>>(() =>
+    sanitizeCalendarWeekOverrides(loadSaved('fb_week_overrides', {}))
   );
-  const [pauseWeeks, setPauseWeeks] = useState<number[]>(() =>
-    loadSaved<number[]>('fb_pause_weeks', [])
+  const [pauseWeeks, setPauseWeeks] = useState<string[]>(() =>
+    sanitizeCalendarPauseWeeks(loadSaved('fb_pause_weeks', []))
   );
   const [workoutVariantOverrides, setWorkoutVariantOverrides] = useState<Record<string, number>>(() =>
     loadSaved<Record<string, number>>('fb_workout_variants', {})
@@ -349,9 +351,6 @@ export default function App() {
   }, [todayIso]);
   const [activities, setActivities] = useState<RideActivity[]>(() =>
     dedupeFormBuilderActivities(stripDemoActivities(loadSaved('fb_activities', INITIAL_ACTIVITIES)))
-  );
-  const [completedWorkouts, setCompletedWorkouts] = useState<Record<string, CompletedWorkoutRecord>>(() =>
-    loadSaved<Record<string, CompletedWorkoutRecord>>('fb_completed_workouts', {})
   );
   const [openGamificationPanel, setOpenGamificationPanel] = useState(false);
   const [coachMessages, setCoachMessages] = useState<CoachMessage[]>(INITIAL_COACH_MESSAGES);
@@ -657,11 +656,10 @@ export default function App() {
           if (remote.seasonPlan) setSeasonPlan(remote.seasonPlan);
           if (remote.seasonEvents) setSeasonEvents(stripDemoEvents(remote.seasonEvents));
           if (remote.defaultAvailability) setDefaultAvailability(remote.defaultAvailability);
-          if (remote.weekOverrides) setWeekOverrides(remote.weekOverrides);
-          if (Array.isArray(remote.pauseWeeks)) setPauseWeeks(remote.pauseWeeks);
+          if (remote.weekOverrides) setWeekOverrides(sanitizeCalendarWeekOverrides(remote.weekOverrides));
+          if (Array.isArray(remote.pauseWeeks)) setPauseWeeks(sanitizeCalendarPauseWeeks(remote.pauseWeeks));
           if (remote.workoutVariantOverrides) setWorkoutVariantOverrides(remote.workoutVariantOverrides);
           if (remote.workoutIntensityOverrides) setWorkoutIntensityOverrides(remote.workoutIntensityOverrides);
-          if (remote.completedWorkouts) setCompletedWorkouts(remote.completedWorkouts);
           if (Array.isArray(remote.customRoutes)) setCustomRoutes(remote.customRoutes);
           if (Array.isArray(remote.routeAttempts)) setRouteAttempts(remote.routeAttempts);
           if (remote.routeProgress) setRouteProgress(remote.routeProgress);
@@ -841,7 +839,7 @@ export default function App() {
           pauseWeeks,
           workoutVariantOverrides,
           workoutIntensityOverrides,
-          completedWorkouts,
+          completedWorkouts: {},
           customRoutes,
           routeAttempts,
           routeProgress,
@@ -871,7 +869,6 @@ export default function App() {
     pauseWeeks,
     workoutVariantOverrides,
     workoutIntensityOverrides,
-    completedWorkouts,
     customRoutes,
     routeAttempts,
     routeProgress,
@@ -895,7 +892,7 @@ export default function App() {
       localStorage.setItem('fb_pause_weeks', JSON.stringify(pauseWeeks));
       localStorage.setItem('fb_workout_variants', JSON.stringify(workoutVariantOverrides));
       localStorage.setItem('fb_workout_intensity', JSON.stringify(workoutIntensityOverrides));
-      localStorage.setItem('fb_completed_workouts', JSON.stringify(completedWorkouts));
+      localStorage.removeItem('fb_completed_workouts');
       localStorage.setItem('fb_activities', JSON.stringify(activities));
       localStorage.setItem('fb_coach_memory', JSON.stringify(coachMemory));
       localStorage.setItem('fb_activity_feedback', JSON.stringify(activityFeedback));
@@ -914,7 +911,6 @@ export default function App() {
     pauseWeeks,
     workoutVariantOverrides,
     workoutIntensityOverrides,
-    completedWorkouts,
     activities,
     coachMemory,
     savedWeeklyFocus,
@@ -975,8 +971,7 @@ export default function App() {
   const plannedWeeks = useMemo(() => {
     const withCompletion = enrichPlannedWeeksWithCompletion(
       rawPlannedWeeks,
-      mergedActivities,
-      completedWorkouts
+      mergedActivities
     );
     if (Object.keys(workoutIntensityOverrides).length === 0) return withCompletion;
     return withCompletion.map((week) => {
@@ -1009,7 +1004,7 @@ export default function App() {
         totalTss: scaledWorkouts.reduce((s, w) => s + w.tss, 0),
       };
     });
-  }, [rawPlannedWeeks, mergedActivities, completedWorkouts, workoutIntensityOverrides]);
+  }, [rawPlannedWeeks, mergedActivities, workoutIntensityOverrides]);
 
   const gamificationSummary = useMemo(
     () =>
@@ -1027,7 +1022,8 @@ export default function App() {
     [gamificationSummary]
   );
 
-  const currentWeekAvailability = weekOverrides[0] ?? defaultAvailability;
+  const currentWeekIsoKey = plannedWeeks[0]?.isoWeekKey ?? getIsoWeekKeyForDate(todayDate);
+  const currentWeekAvailability = weekOverrides[currentWeekIsoKey] ?? defaultAvailability;
 
   // Locked Weekly Focus for the current ISO week — stays consistent even when training days shift
   const activeWeeklyFocus = useMemo<WeeklyFocusGoal>(() => {
@@ -1069,10 +1065,10 @@ export default function App() {
 
   const handleUpdateCurrentWeekDay = (day: WeekdayKey, minutes: number) => {
     setWeekOverrides((prev) => {
-      const base = prev[0] ?? defaultAvailability;
+      const base = prev[currentWeekIsoKey] ?? defaultAvailability;
       return {
         ...prev,
-        0: { ...base, [day]: Math.max(0, Math.min(360, minutes)) },
+        [currentWeekIsoKey]: { ...base, [day]: Math.max(0, Math.min(360, minutes)) },
       };
     });
   };
@@ -1084,6 +1080,7 @@ export default function App() {
     actions.forEach((act) => {
       if (act.type === 'update_week_availability' && act.changes) {
         const wIdx = typeof act.weekIndex === 'number' && act.weekIndex >= 0 ? act.weekIndex : 0;
+        const targetWeekKey = plannedWeeks[wIdx]?.isoWeekKey ?? currentWeekIsoKey;
         const sanitized: Partial<WeeklyAvailability> = {};
         const dayParts: string[] = [];
         const dayOrder: Record<WeekdayKey, number> = { Mo: 0, Di: 1, Mi: 2, Do: 3, Fr: 4, Sa: 5, So: 6 };
@@ -1107,8 +1104,8 @@ export default function App() {
         });
         if (dayParts.length > 0) {
           setWeekOverrides((prev) => {
-            const base = prev[wIdx] ?? defaultAvailability;
-            return { ...prev, [wIdx]: { ...base, ...sanitized } };
+            const base = prev[targetWeekKey] ?? defaultAvailability;
+            return { ...prev, [targetWeekKey]: { ...base, ...sanitized } };
           });
           applied.push({
             type: 'update_week_availability',
@@ -1186,8 +1183,8 @@ export default function App() {
         if (dayOrder[targetDay] >= todayOrder && !completedDaysWeek0.has(targetDay)) {
           const clampedMin = Math.max(20, Math.min(240, Math.round(act.durationMin / 5) * 5));
           setWeekOverrides((prev) => {
-            const base = prev[0] ?? defaultAvailability;
-            return { ...prev, 0: { ...base, [targetDay]: clampedMin } };
+            const base = prev[currentWeekIsoKey] ?? defaultAvailability;
+            return { ...prev, [currentWeekIsoKey]: { ...base, [targetDay]: clampedMin } };
           });
           applied.push({
             type: 'set_workout_duration',
@@ -1320,20 +1317,6 @@ export default function App() {
       return dedupeFormBuilderActivities(nextList);
     });
 
-    // Automatically mark the completed plan workout with a Golden Star
-    if (enriched.workoutId) {
-      setCompletedWorkouts((prev) => ({
-        ...prev,
-        [enriched.workoutId!]: {
-          completed: true,
-          completedAt: enriched.isoDate ?? getLocalIsoDate(),
-          source: 'formbuilder',
-          stars: enriched.intervalStars,
-          maxStars: enriched.intervalMaxStars,
-        },
-      }));
-    }
-
     // Automatically generate & store a concise Coach assessment for newly saved rides
     if (isNew) {
       void handleGenerateActivityFeedback(enriched);
@@ -1359,17 +1342,6 @@ export default function App() {
       delete next[activityId];
       return next;
     });
-  };
-
-  const handleToggleWorkoutCompleted = (workoutId: string, nextCompleted: boolean) => {
-    setCompletedWorkouts((prev) => ({
-      ...prev,
-      [workoutId]: {
-        completed: nextCompleted,
-        completedAt: getLocalIsoDate(),
-        source: 'manual',
-      },
-    }));
   };
 
   const handleSaveActivityTrackpoints = (activityId: string, trackpoints: RecordedTrackpoint[]) => {
@@ -1860,20 +1832,20 @@ export default function App() {
                 gamification={gamificationSummary}
                 onUpdateSeasonPlan={setSeasonPlan}
                 onUpdateDefaultAvailability={setDefaultAvailability}
-                onUpdateWeekOverride={(weekIdx, next) =>
+                onUpdateWeekOverride={(isoWeekKey, next) =>
                   setWeekOverrides((prev) => {
                     const copy = { ...prev };
                     if (next === null) {
-                      delete copy[weekIdx];
+                      delete copy[isoWeekKey];
                     } else {
-                      copy[weekIdx] = next;
+                      copy[isoWeekKey] = next;
                     }
                     return copy;
                   })
                 }
-                onTogglePauseWeek={(weekIdx) =>
+                onTogglePauseWeek={(isoWeekKey) =>
                   setPauseWeeks((prev) =>
-                    prev.includes(weekIdx) ? prev.filter((w) => w !== weekIdx) : [...prev, weekIdx]
+                    prev.includes(isoWeekKey) ? prev.filter((w) => w !== isoWeekKey) : [...prev, isoWeekKey]
                   )
                 }
                 onSelectWorkoutVariant={(workoutId, optionIndex) =>
@@ -1882,7 +1854,6 @@ export default function App() {
                     [workoutId]: optionIndex,
                   }))
                 }
-                onToggleWorkoutCompleted={handleToggleWorkoutCompleted}
                 onResetPlan={() => {
                   setSeasonPlan({
                     ...INITIAL_SEASON_PLAN,
@@ -1892,7 +1863,6 @@ export default function App() {
                   setWeekOverrides({});
                   setPauseWeeks([]);
                   setWorkoutVariantOverrides({});
-                  setCompletedWorkouts({});
                   setDefaultAvailability(DEFAULT_WEEKLY_AVAILABILITY);
                   setRebalanceCurrentWeekEasy(false);
                   setSavedWeeklyFocus(null);

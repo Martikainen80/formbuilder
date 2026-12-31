@@ -34,8 +34,8 @@ export interface CloudUserState {
   seasonPlan: SeasonPlan;
   seasonEvents: SeasonEvent[];
   defaultAvailability: WeeklyAvailability;
-  weekOverrides: Record<number, WeeklyAvailability>;
-  pauseWeeks?: number[];
+  weekOverrides: Record<string, WeeklyAvailability>;
+  pauseWeeks?: string[];
   workoutVariantOverrides?: Record<string, number>;
   workoutIntensityOverrides?: Record<string, number>;
   completedWorkouts?: Record<string, CompletedWorkoutRecord>;
