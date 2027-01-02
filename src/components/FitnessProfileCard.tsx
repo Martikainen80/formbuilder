@@ -416,7 +416,7 @@ export const FitnessProfileCard: React.FC<FitnessProfileCardProps> = ({
       </div>
 
       {/* 7-Tier Visual Coggan Scale */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: 6 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(88px, 1fr))', gap: 6 }}>
         {COGGAN_TIERS.map((tier) => {
           const isCurrent = tier.level === evalResult.currentTier.level;
           const minWkg = (profile.sex || 'male') === 'male' ? tier.minFtpWkgMale : tier.minFtpWkgFemale;

@@ -1848,7 +1848,7 @@ export default function App() {
     return (
       <div
         style={{
-          minHeight: '100vh',
+          minHeight: '100dvh',
           display: 'grid',
           placeItems: 'center',
           background: 'var(--bg-canvas)',

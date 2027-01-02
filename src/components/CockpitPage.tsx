@@ -2207,28 +2207,34 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
               </span>
             </button>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: 8 }}>
               <button
                 id="btn-connect-hr"
                 type="button"
                 className="btn btn-secondary btn-sm"
+                style={{ minWidth: 0 }}
                 onClick={handleConnectHr}
                 disabled={!btSupport.supported}
               >
-                <Heart size={14} color={hrSensorName ? '#ef4444' : undefined} />
-                {hrSensorName ? `${hrSensorName} (${telemetry.heartRateBpm || '–'})` : 'Whoop / HF-Gurt'}
+                <Heart size={14} color={hrSensorName ? '#ef4444' : undefined} style={{ flexShrink: 0 }} />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {hrSensorName ? `${hrSensorName} (${telemetry.heartRateBpm || '–'})` : 'Whoop / HF-Gurt'}
+                </span>
               </button>
 
               <button
                 id="btn-connect-zwift"
                 type="button"
                 className="btn btn-secondary btn-sm"
+                style={{ minWidth: 0 }}
                 onClick={handleConnectZwiftController}
                 disabled={!btSupport.supported}
                 title="Zwift Ride Lenker-Schalthebel oder Zwift Click per Bluetooth verbinden"
               >
-                <Gamepad2 size={14} color={zwiftCtrlName ? '#22c55e' : undefined} />
-                {zwiftCtrlName ? zwiftCtrlName : 'Zwift Schaltung'}
+                <Gamepad2 size={14} color={zwiftCtrlName ? '#22c55e' : undefined} style={{ flexShrink: 0 }} />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {zwiftCtrlName ? zwiftCtrlName : 'Zwift Schaltung'}
+                </span>
               </button>
             </div>
           </div>
@@ -2333,11 +2339,11 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
               })}
             </select>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 8 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
               <select
                 aria-label="Strecke wählen"
                 className="text-input"
-                style={{ padding: '9px 12px', fontSize: 13 }}
+                style={{ flex: '1 1 200px', minWidth: 0, padding: '9px 12px', fontSize: 13 }}
                 value={selectedRoute.id}
                 onChange={(e) => {
                   onSelectRouteId(e.target.value);
@@ -2356,7 +2362,7 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
               <select
                 aria-label="Ziel-Pacer-Bot wählen"
                 className="text-input"
-                style={{ width: 'auto', padding: '9px 10px', fontSize: 12.5 }}
+                style={{ flex: '0 1 135px', width: 'auto', padding: '9px 10px', fontSize: 12.5 }}
                 value={pacerWkg ?? ''}
                 onChange={(e) => setPacerWkg(e.target.value ? Number(e.target.value) : null)}
                 title="Optionaler Ziel-Pacer-Ghost"
@@ -2791,6 +2797,8 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
             style={{
               maxWidth: 440,
               width: '100%',
+              maxHeight: 'calc(100dvh - 24px)',
+              overflowY: 'auto',
               display: 'flex',
               flexDirection: 'column',
               gap: 14,

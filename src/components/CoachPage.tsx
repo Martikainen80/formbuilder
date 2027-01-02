@@ -611,7 +611,7 @@ export const CoachPage: React.FC<CoachPageProps> = ({
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(7, minmax(0, 1fr))',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(84px, 1fr))',
                 gap: 6,
               }}
             >

@@ -1079,125 +1079,128 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
                 </div>
               </div>
 
-              <div
-                style={{
-                  position: 'relative',
-                  height: 185,
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(8, minmax(0, 1fr))',
-                  gap: 8,
-                  alignItems: 'end',
-                  paddingTop: 26,
-                  paddingBottom: 4,
-                }}
-              >
-                {targetLinePct !== null && (
-                  <div
-                    style={{
-                      position: 'absolute',
-                      left: 0,
-                      right: 0,
-                      bottom: `calc(${targetLinePct}% * 0.78 + 26px)`,
-                      borderTop: '1px dashed rgba(252, 103, 25, 0.55)',
-                      pointerEvents: 'none',
-                      zIndex: 1,
-                    }}
-                  >
-                    <span
-                      className="mono"
+              <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch', paddingBottom: 2 }}>
+                <div
+                  style={{
+                    position: 'relative',
+                    height: 185,
+                    minWidth: 400,
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(8, minmax(0, 1fr))',
+                    gap: 8,
+                    alignItems: 'end',
+                    paddingTop: 26,
+                    paddingBottom: 4,
+                  }}
+                >
+                  {targetLinePct !== null && (
+                    <div
                       style={{
                         position: 'absolute',
+                        left: 0,
                         right: 0,
-                        top: -16,
-                        fontSize: 10,
-                        color: '#fb923c',
-                        background: 'rgba(15, 23, 42, 0.85)',
-                        padding: '1px 5px',
-                        borderRadius: 4,
-                      }}
-                    >
-                      Ziel {targetHours} h/W
-                    </span>
-                  </div>
-                )}
-
-                {weekly8Data.weeks.map((wk) => {
-                  const val = getVal(wk);
-                  const barHeightPct = val > 0 ? Math.max(6, Math.round((val / scaleMax) * 100)) : 2;
-                  const formattedVal =
-                    volumeMetric === 'hours'
-                      ? `${val.toFixed(1)}`
-                      : volumeMetric === 'elev' && val >= 1000
-                      ? `${(val / 1000).toFixed(1)}k`
-                      : `${val}`;
-
-                  return (
-                    <div
-                      key={wk.key}
-                      title={`${wk.label} (ab ${wk.startLabel}): ${wk.hours} h · ${wk.tss} TSS · ${wk.elevM} hm · ${wk.rides} Einheiten`}
-                      style={{
-                        display: 'flex',
-                        flexDirection: 'column',
-                        alignItems: 'center',
-                        height: '100%',
-                        justifyContent: 'flex-end',
-                        gap: 4,
+                        bottom: `calc(${targetLinePct}% * 0.78 + 26px)`,
+                        borderTop: '1px dashed rgba(252, 103, 25, 0.55)',
+                        pointerEvents: 'none',
+                        zIndex: 1,
                       }}
                     >
                       <span
                         className="mono"
                         style={{
-                          fontSize: 10.5,
-                          fontWeight: wk.isCurrent ? 700 : 500,
-                          color: wk.isCurrent ? '#fb923c' : val > 0 ? 'var(--text-primary)' : 'var(--text-tertiary)',
+                          position: 'absolute',
+                          right: 0,
+                          top: -16,
+                          fontSize: 10,
+                          color: '#fb923c',
+                          background: 'rgba(15, 23, 42, 0.85)',
+                          padding: '1px 5px',
+                          borderRadius: 4,
                         }}
                       >
-                        {val > 0 ? formattedVal : '–'}
+                        Ziel {targetHours} h/W
                       </span>
+                    </div>
+                  )}
+
+                  {weekly8Data.weeks.map((wk) => {
+                    const val = getVal(wk);
+                    const barHeightPct = val > 0 ? Math.max(6, Math.round((val / scaleMax) * 100)) : 2;
+                    const formattedVal =
+                      volumeMetric === 'hours'
+                        ? `${val.toFixed(1)}`
+                        : volumeMetric === 'elev' && val >= 1000
+                        ? `${(val / 1000).toFixed(1)}k`
+                        : `${val}`;
+
+                    return (
                       <div
+                        key={wk.key}
+                        title={`${wk.label} (ab ${wk.startLabel}): ${wk.hours} h · ${wk.tss} TSS · ${wk.elevM} hm · ${wk.rides} Einheiten`}
                         style={{
-                          width: '100%',
-                          maxWidth: 44,
-                          height: '72%',
                           display: 'flex',
-                          alignItems: 'flex-end',
-                          justifyContent: 'center',
+                          flexDirection: 'column',
+                          alignItems: 'center',
+                          height: '100%',
+                          justifyContent: 'flex-end',
+                          gap: 4,
                         }}
                       >
-                        <div
-                          style={{
-                            width: '100%',
-                            height: `${barHeightPct}%`,
-                            borderRadius: '6px 6px 3px 3px',
-                            background: wk.isCurrent
-                              ? 'linear-gradient(180deg, #fc6719, #ea580c)'
-                              : val > 0
-                              ? 'linear-gradient(180deg, rgba(56, 189, 248, 0.9), rgba(56, 189, 248, 0.45))'
-                              : 'rgba(255, 255, 255, 0.06)',
-                            border: wk.isCurrent
-                              ? '1px solid rgba(251, 146, 60, 0.65)'
-                              : '1px solid rgba(56, 189, 248, 0.22)',
-                            transition: 'height 0.25s ease',
-                          }}
-                        />
-                      </div>
-                      <div style={{ textAlign: 'center', lineHeight: 1.15 }}>
-                        <div
+                        <span
+                          className="mono"
                           style={{
                             fontSize: 10.5,
                             fontWeight: wk.isCurrent ? 700 : 500,
-                            color: wk.isCurrent ? '#fb923c' : 'var(--text-secondary)',
+                            color: wk.isCurrent ? '#fb923c' : val > 0 ? 'var(--text-primary)' : 'var(--text-tertiary)',
                           }}
                         >
-                          {wk.label}
+                          {val > 0 ? formattedVal : '–'}
+                        </span>
+                        <div
+                          style={{
+                            width: '100%',
+                            maxWidth: 44,
+                            height: '72%',
+                            display: 'flex',
+                            alignItems: 'flex-end',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: '100%',
+                              height: `${barHeightPct}%`,
+                              borderRadius: '6px 6px 3px 3px',
+                              background: wk.isCurrent
+                                ? 'linear-gradient(180deg, #fc6719, #ea580c)'
+                                : val > 0
+                                ? 'linear-gradient(180deg, rgba(56, 189, 248, 0.9), rgba(56, 189, 248, 0.45))'
+                                : 'rgba(255, 255, 255, 0.06)',
+                              border: wk.isCurrent
+                                ? '1px solid rgba(251, 146, 60, 0.65)'
+                                : '1px solid rgba(56, 189, 248, 0.22)',
+                              transition: 'height 0.25s ease',
+                            }}
+                          />
                         </div>
-                        <div style={{ fontSize: 9.5, color: 'var(--text-tertiary)' }}>
-                          {wk.rides > 0 ? `${wk.rides}×` : wk.startLabel}
+                        <div style={{ textAlign: 'center', lineHeight: 1.15 }}>
+                          <div
+                            style={{
+                              fontSize: 10.5,
+                              fontWeight: wk.isCurrent ? 700 : 500,
+                              color: wk.isCurrent ? '#fb923c' : 'var(--text-secondary)',
+                            }}
+                          >
+                            {wk.label}
+                          </div>
+                          <div style={{ fontSize: 9.5, color: 'var(--text-tertiary)' }}>
+                            {wk.rides > 0 ? `${wk.rides}×` : wk.startLabel}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
 
               <div

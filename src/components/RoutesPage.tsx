@@ -1413,9 +1413,13 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
               ? {
                   position: 'fixed',
                   inset: 0,
+                  height: '100dvh',
                   zIndex: 1100,
                   borderRadius: 0,
-                  padding: 0,
+                  paddingTop: 'env(safe-area-inset-top)',
+                  paddingBottom: 'env(safe-area-inset-bottom)',
+                  paddingLeft: 'env(safe-area-inset-left)',
+                  paddingRight: 'env(safe-area-inset-right)',
                   overflow: 'hidden',
                   display: 'flex',
                   flexDirection: 'column',
@@ -1635,7 +1639,7 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
                 ref={mapContainerRef}
                 style={{
                   width: '100%',
-                  height: plannerFullscreen ? '100%' : 'clamp(560px, 66vh, 780px)',
+                  height: plannerFullscreen ? '100%' : 'clamp(300px, 55dvh, 720px)',
                   background: '#0b0d10',
                 }}
               />
@@ -1881,7 +1885,7 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fill, minmax(295px, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(min(280px, 100%), 1fr))',
               gap: 14,
             }}
           >
@@ -1899,7 +1903,7 @@ export const RoutesPage: React.FC<RoutesPageProps> = ({
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fill, minmax(295px, 1fr))',
+            gridTemplateColumns: 'repeat(auto-fill, minmax(min(280px, 100%), 1fr))',
             gap: 14,
           }}
         >
