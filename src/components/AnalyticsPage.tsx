@@ -24,7 +24,14 @@ import {
 import { evaluateFitnessProfile, getKarvonenHrZones } from '../services/fitness/physiologyEngine';
 import { getRpeLabel } from '../services/coach/coachInsights';
 import type { GamificationSummary } from '../services/gamification/gamificationEngine';
-import type { FormSummary, PmcPoint, RideActivity, RiderProfile, WhoopDayMetric } from '../types/cycling';
+import type {
+  FormSummary,
+  PmcPoint,
+  RideActivity,
+  RiderCardMonthlySnapshot,
+  RiderProfile,
+  WhoopDayMetric,
+} from '../types/cycling';
 import { FitnessProfileCard } from './FitnessProfileCard';
 import { NumberField } from './NumberField';
 import { PmcChart } from './PmcChart';
@@ -43,6 +50,7 @@ interface AnalyticsPageProps {
   onGenerateActivityFeedback: (activity: RideActivity) => Promise<void>;
   onDeleteActivity?: (activityId: string) => void;
   onUpdateProfile: (next: RiderProfile) => void;
+  onSaveMonthlySnapshot?: (snapshot: RiderCardMonthlySnapshot) => void;
   onAdoptTierGoal: (goalStatement: string, targetFtp: number) => void;
   stravaLiveConnected?: boolean;
   onSyncStrava: (activityId: string) => Promise<string | void> | void;
@@ -140,6 +148,7 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
   onGenerateActivityFeedback,
   onDeleteActivity,
   onUpdateProfile,
+  onSaveMonthlySnapshot,
   onAdoptTierGoal,
   stravaLiveConnected = false,
   onSyncStrava,
@@ -914,6 +923,7 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
         whoopHistory={whoopHistory}
         activities={activities}
         gamification={gamification}
+        onSaveMonthlySnapshot={onSaveMonthlySnapshot}
       />
 
       {/* 2. ONE CLEAN SWITCHABLE TREND CHART */}

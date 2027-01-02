@@ -2,9 +2,13 @@ import { getGenerativeModel, ResponseModality } from 'firebase/ai';
 import { ai, isFirebaseConfigured } from '../firebase/client';
 import { evaluateFitnessProfile } from './physiologyEngine';
 import type { GamificationSummary } from '../gamification/gamificationEngine';
-import type { FormSummary, RideActivity, RiderProfile, WhoopDayMetric } from '../../types/cycling';
-
-export type RiderCardBackdrop = 'studio' | 'alps';
+import type {
+  FormSummary,
+  RideActivity,
+  RiderCardMonthlySnapshot,
+  RiderProfile,
+  WhoopDayMetric,
+} from '../../types/cycling';
 
 export interface RiderCardStatItem {
   code: 'FTP' | 'BRG' | 'SPR' | 'ANA' | 'EFF' | 'REG';
@@ -14,20 +18,73 @@ export interface RiderCardStatItem {
   detail: string;
 }
 
-export interface RiderCardSummary {
-  ovr: number;
-  positionCode: 'CLM' | 'ALL' | 'PUN' | 'SPR' | 'TT';
-  positionLabel: string;
+export interface RiderCardTierVisual {
   tierKey: 'bronze' | 'silver' | 'gold' | 'worldtour' | 'icon';
   tierLabel: string;
   tierAccent: string;
   tierGlow: string;
   tierGradient: string;
+}
+
+export interface RiderCardSummary extends RiderCardTierVisual {
+  ovr: number;
+  positionCode: 'CLM' | 'ALL' | 'PUN' | 'SPR' | 'TT';
+  positionLabel: string;
   bmi: number;
   buildLabel: string;
   ftpWkg: number;
   stats: RiderCardStatItem[];
   nextUpgradeHint: string;
+}
+
+export function getTierVisuals(tierKey: RiderCardTierVisual['tierKey']): RiderCardTierVisual {
+  switch (tierKey) {
+    case 'icon':
+      return {
+        tierKey: 'icon',
+        tierLabel: 'WORLDTOUR ICON',
+        tierAccent: '#fde047',
+        tierGlow: 'rgba(253, 224, 71, 0.42)',
+        tierGradient:
+          'linear-gradient(155deg, rgba(253, 224, 71, 0.28) 0%, rgba(252, 103, 25, 0.2) 34%, rgba(12, 15, 22, 0.98) 100%)',
+      };
+    case 'worldtour':
+      return {
+        tierKey: 'worldtour',
+        tierLabel: 'PRO EDITION',
+        tierAccent: '#fc6719',
+        tierGlow: 'rgba(252, 103, 25, 0.38)',
+        tierGradient:
+          'linear-gradient(155deg, rgba(252, 103, 25, 0.28) 0%, rgba(17, 22, 32, 0.96) 44%, rgba(10, 12, 18, 0.99) 100%)',
+      };
+    case 'gold':
+      return {
+        tierKey: 'gold',
+        tierLabel: 'GOLD RACER',
+        tierAccent: '#fbbf24',
+        tierGlow: 'rgba(251, 191, 36, 0.34)',
+        tierGradient:
+          'linear-gradient(155deg, rgba(251, 191, 36, 0.26) 0%, rgba(17, 21, 30, 0.96) 44%, rgba(11, 13, 18, 0.99) 100%)',
+      };
+    case 'silver':
+      return {
+        tierKey: 'silver',
+        tierLabel: 'SILVER AERO',
+        tierAccent: '#38bdf8',
+        tierGlow: 'rgba(56, 189, 248, 0.32)',
+        tierGradient:
+          'linear-gradient(155deg, rgba(56, 189, 248, 0.24) 0%, rgba(16, 21, 30, 0.96) 44%, rgba(11, 13, 18, 0.99) 100%)',
+      };
+    default:
+      return {
+        tierKey: 'bronze',
+        tierLabel: 'ROOKIE CARBON',
+        tierAccent: '#cd7f32',
+        tierGlow: 'rgba(205, 127, 50, 0.32)',
+        tierGradient:
+          'linear-gradient(155deg, rgba(205, 127, 50, 0.24) 0%, rgba(16, 19, 25, 0.96) 42%, rgba(11, 13, 18, 0.99) 100%)',
+      };
+  }
 }
 
 function clampRating(val: number): number {
@@ -86,20 +143,12 @@ export function computeRiderCardStats(params: {
   const m5Wkg = Number((bests.m5 / Math.max(40, bests.m5WeightKg ?? profile.weightKg)).toFixed(2));
   const ftpWkg = fitEval.ftpWkg;
 
-  // 1. FTP (Schwelle)
   const ftpScore = mapLinear(ftpWkg, 1.6 * sexScale, 5.8 * sexScale, 45, 99);
-
-  // 2. BRG (Berg / Klettern — 60% FTP W/kg + 40% 5m W/kg)
   const climbComposite = ftpWkg * 0.6 + m5Wkg * 0.4;
   const brgScore = mapLinear(climbComposite, 1.9 * sexScale, 6.3 * sexScale, 45, 99);
-
-  // 3. SPR (Sprint — 5s W/kg)
   const sprScore = mapLinear(s5Wkg, 8.0 * sexScale, 21.5 * sexScale, 45, 99);
-
-  // 4. ANA (Punch / 1m W/kg)
   const anaScore = mapLinear(m1Wkg, 4.0 * sexScale, 10.2 * sexScale, 45, 99);
 
-  // 5. EFF (Motor-Effizienz W/bpm from recent power + HR rides)
   const efRides = activities
     .filter((a) => a.normalizedPower > 40 && a.avgHr > 60)
     .slice(0, 6);
@@ -118,7 +167,6 @@ export function computeRiderCardStats(params: {
     ? mapLinear(avgEf, 0.85, 2.05, 48, 99)
     : clampRating(52 + Math.round(formSummary.formScore * 0.3));
 
-  // 6. REG (Erholung & Form — 7-day WHOOP Recovery + Form Score + Weekly Streak)
   const recent7 = whoopHistory.slice(-7).filter((d) => d.recoveryPct > 0);
   const avgRec =
     recent7.length > 0
@@ -146,42 +194,13 @@ export function computeRiderCardStats(params: {
 
   const pos = derivePosition(fitEval.riderType);
 
-  let tierKey: RiderCardSummary['tierKey'] = 'bronze';
-  let tierLabel = 'ROOKIE CARBON';
-  let tierAccent = '#cd7f32';
-  let tierGlow = 'rgba(205, 127, 50, 0.32)';
-  let tierGradient =
-    'linear-gradient(155deg, rgba(205, 127, 50, 0.24) 0%, rgba(16, 19, 25, 0.96) 42%, rgba(11, 13, 18, 0.99) 100%)';
+  let tierKey: RiderCardTierVisual['tierKey'] = 'bronze';
+  if (ovr >= 88 || fitEval.currentTier.level >= 6) tierKey = 'icon';
+  else if (ovr >= 78 || fitEval.currentTier.level >= 5) tierKey = 'worldtour';
+  else if (ovr >= 68 || fitEval.currentTier.level >= 4) tierKey = 'gold';
+  else if (ovr >= 58 || fitEval.currentTier.level >= 3) tierKey = 'silver';
 
-  if (ovr >= 88 || fitEval.currentTier.level >= 6) {
-    tierKey = 'icon';
-    tierLabel = 'WORLDTOUR ICON';
-    tierAccent = '#fde047';
-    tierGlow = 'rgba(253, 224, 71, 0.42)';
-    tierGradient =
-      'linear-gradient(155deg, rgba(253, 224, 71, 0.28) 0%, rgba(252, 103, 25, 0.2) 34%, rgba(12, 15, 22, 0.98) 100%)';
-  } else if (ovr >= 78 || fitEval.currentTier.level >= 5) {
-    tierKey = 'worldtour';
-    tierLabel = 'PRO EDITION';
-    tierAccent = '#fc6719';
-    tierGlow = 'rgba(252, 103, 25, 0.38)';
-    tierGradient =
-      'linear-gradient(155deg, rgba(252, 103, 25, 0.28) 0%, rgba(17, 22, 32, 0.96) 44%, rgba(10, 12, 18, 0.99) 100%)';
-  } else if (ovr >= 68 || fitEval.currentTier.level >= 4) {
-    tierKey = 'gold';
-    tierLabel = 'GOLD RACER';
-    tierAccent = '#fbbf24';
-    tierGlow = 'rgba(251, 191, 36, 0.34)';
-    tierGradient =
-      'linear-gradient(155deg, rgba(251, 191, 36, 0.26) 0%, rgba(17, 21, 30, 0.96) 44%, rgba(11, 13, 18, 0.99) 100%)';
-  } else if (ovr >= 58 || fitEval.currentTier.level >= 3) {
-    tierKey = 'silver';
-    tierLabel = 'SILVER AERO';
-    tierAccent = '#38bdf8';
-    tierGlow = 'rgba(56, 189, 248, 0.32)';
-    tierGradient =
-      'linear-gradient(155deg, rgba(56, 189, 248, 0.24) 0%, rgba(16, 21, 30, 0.96) 44%, rgba(11, 13, 18, 0.99) 100%)';
-  }
+  const visuals = getTierVisuals(tierKey);
 
   const stats: RiderCardStatItem[] = [
     {
@@ -236,14 +255,10 @@ export function computeRiderCardStats(params: {
     : 'Spitzen-Niveau erreicht — halte deine Effizienz & Erholung hoch!';
 
   return {
+    ...visuals,
     ovr,
     positionCode: pos.code,
     positionLabel: pos.label,
-    tierKey,
-    tierLabel,
-    tierAccent,
-    tierGlow,
-    tierGradient,
     bmi: fitEval.bmi,
     buildLabel: describeBuild(fitEval.bmi),
     ftpWkg,
@@ -252,8 +267,63 @@ export function computeRiderCardStats(params: {
   };
 }
 
+const DE_MONTH_SHORT = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'];
+
+export function formatMonthShortLabel(monthKey: string): string {
+  const [y, m] = monthKey.split('-').map(Number);
+  if (!y || !m || m < 1 || m > 12) return monthKey;
+  return `${DE_MONTH_SHORT[m - 1]} ${String(y).slice(2)}`;
+}
+
+export function buildMonthlyRiderSnapshot(
+  profile: RiderProfile,
+  card: RiderCardSummary,
+  todayIso: string
+): RiderCardMonthlySnapshot {
+  const monthKey = todayIso.slice(0, 7);
+  const byCode = (code: RiderCardStatItem['code']) =>
+    card.stats.find((s) => s.code === code)?.score ?? 50;
+
+  return {
+    monthKey,
+    monthLabel: formatMonthShortLabel(monthKey),
+    savedAtIso: todayIso,
+    ovr: card.ovr,
+    positionCode: card.positionCode,
+    positionLabel: card.positionLabel,
+    tierKey: card.tierKey,
+    tierLabel: card.tierLabel,
+    ftp: profile.ftp,
+    weightKg: Number(profile.weightKg.toFixed(1)),
+    ftpWkg: card.ftpWkg,
+    stats: {
+      FTP: byCode('FTP'),
+      BRG: byCode('BRG'),
+      EFF: byCode('EFF'),
+      ANA: byCode('ANA'),
+      SPR: byCode('SPR'),
+      REG: byCode('REG'),
+    },
+  };
+}
+
+export function upsertMonthlyRiderSnapshot(
+  existing: RiderCardMonthlySnapshot[] | undefined,
+  snapshot: RiderCardMonthlySnapshot
+): RiderCardMonthlySnapshot[] {
+  const list = Array.isArray(existing) ? [...existing] : [];
+  const idx = list.findIndex((item) => item.monthKey === snapshot.monthKey);
+  if (idx >= 0) {
+    list[idx] = snapshot;
+  } else {
+    list.push(snapshot);
+  }
+  list.sort((a, b) => a.monthKey.localeCompare(b.monthKey));
+  return list.slice(-36);
+}
+
 /**
- * Compresses a base64 image Data URL via canvas so it stays crisp (~80-140 KB) for localStorage persistence.
+ * Compresses a base64 image Data URL via canvas so it stays crisp (~80-130 KB) for localStorage persistence.
  */
 async function compressDataUrl(dataUrl: string, maxWidth = 540, quality = 0.84): Promise<string> {
   return new Promise((resolve) => {
@@ -279,18 +349,17 @@ async function compressDataUrl(dataUrl: string, maxWidth = 540, quality = 0.84):
 }
 
 /**
- * Generates a personalized photorealistic pro-cyclist portrait from the athlete's real metrics
+ * Generates a personalized photorealistic Studio pro-cyclist portrait from the athlete's real metrics
  * via Firebase AI Gemini image generation.
  */
 export async function generateCustomRiderAvatar(params: {
   profile: RiderProfile;
-  backdrop: RiderCardBackdrop;
   summary: RiderCardSummary;
 }): Promise<string> {
   if (!isFirebaseConfigured || !ai) {
     throw new Error('Firebase AI ist in dieser Umgebung nicht aktiv.');
   }
-  const { profile, backdrop, summary } = params;
+  const { profile, summary } = params;
   const genderTerm = profile.sex === 'female' ? 'female European road cyclist' : 'male European road cyclist';
   const buildPrompt =
     summary.bmi < 20.8
@@ -301,16 +370,11 @@ export async function generateCustomRiderAvatar(params: {
       ? 'strong athletic classics/puncheur cyclist build, muscular thighs and broader shoulders'
       : 'powerful robust rouleur/sprinter cyclist physique, solid shoulders and strong legs';
 
-  const scenePrompt =
-    backdrop === 'studio'
-      ? 'Standing confidently beside a sleek matte-black carbon aero road bike in a dark slate sports photography studio (#0d1117), subtle cool cyan and warm electric-orange rim lighting, Hasselblad 85mm f/2.8 editorial team portrait.'
-      : 'Climbing a dramatic Swiss Alpine mountain pass road (like Susten or Gotthard) on a sleek matte-black carbon aero road bike at golden hour, warm alpine rim light against rocky granite peaks, Sony A1 70-200mm f/2.8 pro cycling editorial photo.';
-
-  const prompt = `Ultra-photorealistic commercial cycling photograph of a ${genderTerm}, height ${
+  const prompt = `Ultra-photorealistic commercial sports studio portrait of a ${genderTerm}, height ${
     profile.heightCm || 179
   } cm, weight ${profile.weightKg.toFixed(1)} kg, ${buildPrompt}. Rider specialization: ${
     summary.positionLabel
-  } (${summary.ftpWkg} W/kg). Wearing a modern matte-black WorldTour cycling jersey and bib shorts with subtle electric-orange (#fc6719) and ice-blue trim, matte-black aero road helmet, dark mirrored cycling sunglasses, white aero road shoes. ${scenePrompt} Portrait 3:4 framing, natural authentic skin and fabric textures, zero text, zero watermarks, zero logos.`;
+  } (${summary.ftpWkg} W/kg). Standing confidently beside a sleek matte-black carbon aero road bike in a dark slate sports photography studio (#0d1117), subtle cool cyan and warm electric-orange rim lighting, Hasselblad 85mm f/2.8 editorial team portrait. Wearing a modern matte-black WorldTour cycling jersey and bib shorts with subtle electric-orange (#fc6719) and ice-blue trim, matte-black aero road helmet, dark mirrored cycling sunglasses, white aero road shoes. Portrait 3:4 framing, natural authentic skin and fabric textures, zero text, zero watermarks, zero logos.`;
 
   const model = getGenerativeModel(ai, {
     model: 'gemini-2.5-flash-image',

@@ -2,32 +2,31 @@ import React, { useMemo, useState } from 'react';
 import {
   Activity,
   ArrowRight,
-  Award,
+  BarChart3,
   CheckCircle2,
   Flag,
   Flame,
   HeartPulse,
   Info,
-  Mountain,
   Play,
   RefreshCw,
+  Shield,
   Sparkles,
   TrendingDown,
 } from 'lucide-react';
 import { getRecoveryTier } from '../data/mockData';
-import { SWISS_CLASSIC_ROUTES } from '../data/swissClassicRoutes';
 import { PHASE_META, SEASON_FOCUS_META } from '../services/fitness/pmcEngine';
+import type { GamificationSummary } from '../services/gamification/gamificationEngine';
 import type {
   FormSummary,
   NavTab,
   PlannedWeek,
   RebalanceSuggestion,
   RideActivity,
+  RiderCardMonthlySnapshot,
   RiderProfile,
-  RouteAttempt,
   SeasonPlan,
   StructuredWorkout,
-  VirtualRoute,
   WhoopDayMetric,
 } from '../types/cycling';
 import {
@@ -38,6 +37,7 @@ import {
   buildMorningCoachBriefing,
   computeWeeklyBudgetAndReview,
 } from '../services/coach/coachInsights';
+import { ProRiderCard } from './ProRiderCard';
 import { WorkoutBars } from './WorkoutBars';
 
 interface OverviewPageProps {
@@ -50,52 +50,37 @@ interface OverviewPageProps {
   workouts: StructuredWorkout[];
   plannedWeeks?: PlannedWeek[];
   activities: RideActivity[];
-  routeAttempts?: RouteAttempt[];
+  gamification?: GamificationSummary;
   rebalanceSuggestion?: RebalanceSuggestion | null;
   onAcceptRebalance?: () => void;
   onDismissRebalance?: () => void;
   onAdjustTodayWorkout?: (deltaPct: number) => void;
+  onSaveMonthlySnapshot?: (snapshot: RiderCardMonthlySnapshot) => void;
   onStartWorkout: (workout: StructuredWorkout) => void;
-  onStartRoute?: (routeId: string) => void;
   onNavigate: (tab: NavTab) => void;
   onOpenCoachWithPrompt?: (draft: string) => void;
 }
 
-function buildRouteSparklinePath(route: VirtualRoute): { line: string; area: string } {
-  const pts = route.points;
-  if (!pts || pts.length < 2) {
-    return {
-      line: 'M 0 46 L 220 12',
-      area: 'M 0 54 L 0 46 L 220 12 L 220 54 Z',
-    };
-  }
-  const sampleCount = 28;
-  const eles: number[] = [];
-  for (let i = 0; i < sampleCount; i++) {
-    const idx = Math.min(pts.length - 1, Math.round((i / (sampleCount - 1)) * (pts.length - 1)));
-    eles.push(pts[idx].eleM);
-  }
-  const minE = Math.min(...eles);
-  const maxE = Math.max(...eles);
-  const span = Math.max(20, maxE - minE);
-  const coords = eles.map((e, i) => {
-    const x = (i / (sampleCount - 1)) * 220;
-    const y = 48 - ((e - minE) / span) * 36;
-    return [Number(x.toFixed(1)), Number(y.toFixed(1))] as const;
-  });
-  const line = coords.map(([x, y], i) => `${i === 0 ? 'M' : 'L'} ${x} ${y}`).join(' ');
-  const area = `${line} L 220 54 L 0 54 Z`;
-  return { line, area };
+const DAY_KEYS = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'] as const;
+const WEEK_ORDER = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'] as const;
+
+function getTodayDateMeta() {
+  const nowDt = new Date();
+  const todayIso = `${nowDt.getFullYear()}-${String(nowDt.getMonth() + 1).padStart(2, '0')}-${String(
+    nowDt.getDate()
+  ).padStart(2, '0')}`;
+  const todayKey = DAY_KEYS[nowDt.getDay()];
+  const todayOrderIdx = WEEK_ORDER.indexOf(todayKey);
+  return { todayIso, todayKey, todayOrderIdx };
 }
 
-function formatDurationClock(sec: number): string {
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  const s = Math.floor(sec % 60);
-  if (h > 0) {
-    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+function resolveActivityIso(act: RideActivity): string {
+  if (act.isoDate && /^\d{4}-\d{2}-\d{2}$/.test(act.isoDate)) return act.isoDate;
+  const parts = (act.date || '').split('.');
+  if (parts.length === 3 && parts[2]?.length === 4) {
+    return `${parts[2]}-${parts[1].padStart(2, '0')}-${parts[0].padStart(2, '0')}`;
   }
-  return `${m}:${String(s).padStart(2, '0')}`;
+  return '';
 }
 
 export const OverviewPage: React.FC<OverviewPageProps> = ({
@@ -108,19 +93,21 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   workouts,
   plannedWeeks = [],
   activities,
-  routeAttempts = [],
+  gamification,
   rebalanceSuggestion,
   onAcceptRebalance,
   onDismissRebalance,
   onAdjustTodayWorkout,
+  onSaveMonthlySnapshot,
   onStartWorkout,
-  onStartRoute,
   onNavigate,
   onOpenCoachWithPrompt,
 }) => {
   const [showScienceInfo, setShowScienceInfo] = useState(false);
   const [showWeeklyReview, setShowWeeklyReview] = useState(false);
   const [briefingAdjusted, setBriefingAdjusted] = useState(false);
+  const [todayMeta] = useState(getTodayDateMeta);
+  const { todayIso, todayKey, todayOrderIdx } = todayMeta;
   const hasWhoopData = whoopHistory.length > 0;
   const latestWhoop = whoopHistory[whoopHistory.length - 1] ?? {
     date: '–',
@@ -140,40 +127,70 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
     ? '#f59e0b'
     : '#ef4444';
 
-  const nowDt = new Date();
-  const todayIso = `${nowDt.getFullYear()}-${String(nowDt.getMonth() + 1).padStart(2, '0')}-${String(
-    nowDt.getDate()
-  ).padStart(2, '0')}`;
-  const dayKeys = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'] as const;
-  const weekOrder = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'] as const;
-  const todayKey = dayKeys[nowDt.getDay()];
-  const todayOrderIdx = weekOrder.indexOf(todayKey);
+  // Live detection of ALL trainings already completed today (FormBuilder, Strava/Zwift, WHOOP)
+  const todayActivities = useMemo(
+    () => activities.filter((a) => resolveActivityIso(a) === todayIso),
+    [activities, todayIso]
+  );
 
-  const rideableWorkouts = workouts.filter((w) => !w.isExternalActivity && w.intervals.length > 0);
+  const rideableWorkouts = useMemo(
+    () => workouts.filter((w) => !w.isExternalActivity && w.intervals.length > 0),
+    [workouts]
+  );
+  const freeRideWorkout = rideableWorkouts.find((w) => w.id === 'wo-free-ride-z2') ?? null;
   const scheduledToday = rideableWorkouts.find(
     (w) =>
       w.scheduledIsoDate === todayIso ||
       (!w.scheduledIsoDate && (w.scheduledDay === todayKey || w.scheduledDay === 'Heute'))
   );
-  const nextScheduledWorkout =
-    rideableWorkouts.find((w) => {
-      if (!w.scheduledDay) return false;
-      const idx = weekOrder.indexOf(w.scheduledDay as (typeof weekOrder)[number]);
-      return idx > todayOrderIdx;
-    }) ?? rideableWorkouts[0];
-  const heroWorkout = scheduledToday ?? nextScheduledWorkout;
+  const isTodayDone = todayActivities.length > 0 || Boolean(scheduledToday?.completed);
 
-  const featuredPasses = useMemo(() => {
-    const climbs = SWISS_CLASSIC_ROUTES.filter((r) => r.elevationGainM >= 600);
-    return (climbs.length >= 3 ? climbs : SWISS_CLASSIC_ROUTES).slice(0, 3);
-  }, []);
+  // Next uncompleted workout (later this week, or first workout of next week!)
+  const nextScheduledWorkout = useMemo(() => {
+    const laterThisWeek = rideableWorkouts.find((w) => {
+      if (w.completed || w.id === 'wo-free-ride-z2' || w.id === 'wo-ftp-ramp-test') return false;
+      if (w.scheduledIsoDate) return w.scheduledIsoDate > todayIso;
+      if (!w.scheduledDay) return false;
+      const idx = WEEK_ORDER.indexOf(w.scheduledDay as (typeof WEEK_ORDER)[number]);
+      return idx > todayOrderIdx;
+    });
+    if (laterThisWeek) return laterThisWeek;
+    const nextWeekFirst = (plannedWeeks[1]?.workouts ?? []).find(
+      (w) => !w.isExternalActivity && w.intervals.length > 0
+    );
+    return nextWeekFirst ?? freeRideWorkout ?? rideableWorkouts[0];
+  }, [rideableWorkouts, plannedWeeks, todayIso, todayOrderIdx, freeRideWorkout]);
+
+  const heroWorkout = !isTodayDone ? scheduledToday ?? nextScheduledWorkout : nextScheduledWorkout;
+
+  const todaySummary = useMemo(() => {
+    if (todayActivities.length === 0) return null;
+    const totalMin = todayActivities.reduce((s, a) => s + (a.durationMin || 0), 0);
+    const totalTss = todayActivities.reduce((s, a) => s + (a.tss || 0), 0);
+    const totalKm = Number(todayActivities.reduce((s, a) => s + (a.distanceKm || 0), 0).toFixed(1));
+    const totalElev = Math.round(todayActivities.reduce((s, a) => s + (a.elevationM || 0), 0));
+    const primary = todayActivities[0];
+    const hrGuardDowns = todayActivities.reduce(
+      (s, a) => s + (a.hrGuardEvents ?? []).filter((e) => e.direction === 'down').length,
+      0
+    );
+    return {
+      count: todayActivities.length,
+      primary,
+      totalMin,
+      totalTss,
+      totalKm,
+      totalElev,
+      hrGuardDowns,
+    };
+  }, [todayActivities]);
 
   const morningBriefing = buildMorningCoachBriefing({
     profile,
     latestWhoop,
     whoopHistory,
     formSummary,
-    todayWorkout: scheduledToday,
+    todayWorkout: isTodayDone ? undefined : scheduledToday,
     activities,
   });
 
@@ -195,9 +212,21 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
 
   return (
     <>
-      {/* ==================== ZWIFT BROADCAST HERO STAGE ==================== */}
-      <section className="zwift-hero-stage" aria-label="Heutige Trainingsbühne">
-        {/* Atmospheric Alpine Silhouette + Glowing Orange Elevation Curve */}
+      {/* ==================== DYNAMIC LIVE-STAND HERO STAGE ==================== */}
+      <section
+        className="zwift-hero-stage"
+        aria-label="Heutiger Live-Stand"
+        style={
+          isTodayDone
+            ? {
+                borderColor: 'rgba(34, 197, 94, 0.45)',
+                background:
+                  'radial-gradient(circle at 86% 18%, rgba(34, 197, 94, 0.16), transparent 52%), linear-gradient(135deg, rgba(16, 26, 22, 0.96), rgba(14, 16, 22, 0.98))',
+              }
+            : undefined
+        }
+      >
+        {/* Atmospheric Alpine Silhouette + Glowing Elevation Curve */}
         <svg
           className="zwift-hero-mountain"
           viewBox="0 0 560 280"
@@ -206,13 +235,13 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
         >
           <defs>
             <linearGradient id="heroMtnFill" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#fc6719" stopOpacity="0.22" />
+              <stop offset="0%" stopColor={isTodayDone ? '#22c55e' : '#fc6719'} stopOpacity="0.22" />
               <stop offset="100%" stopColor="#0e1014" stopOpacity="0" />
             </linearGradient>
             <linearGradient id="heroCurveStroke" x1="0" y1="0" x2="1" y2="0">
-              <stop offset="0%" stopColor="#fc6719" stopOpacity="0.15" />
-              <stop offset="60%" stopColor="#fc6719" stopOpacity="0.85" />
-              <stop offset="100%" stopColor="#ffb36b" stopOpacity="1" />
+              <stop offset="0%" stopColor={isTodayDone ? '#22c55e' : '#fc6719'} stopOpacity="0.15" />
+              <stop offset="60%" stopColor={isTodayDone ? '#22c55e' : '#fc6719'} stopOpacity="0.85" />
+              <stop offset="100%" stopColor={isTodayDone ? '#86efac' : '#ffb36b'} stopOpacity="1" />
             </linearGradient>
           </defs>
           <path
@@ -231,21 +260,33 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
           />
         </svg>
 
-        <div style={{ position: 'relative', zIndex: 2, display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div style={{ position: 'relative', zIndex: 2, display: 'flex', flexDirection: 'column', gap: 15 }}>
           {/* Top Eyebrow Strip */}
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <span
                 className="tag"
                 style={{
-                  background: 'rgba(252, 103, 25, 0.2)',
-                  color: '#ff9c63',
-                  borderColor: 'rgba(252, 103, 25, 0.45)',
+                  background: isTodayDone ? 'rgba(34, 197, 94, 0.22)' : 'rgba(252, 103, 25, 0.2)',
+                  color: isTodayDone ? '#86efac' : '#ff9c63',
+                  borderColor: isTodayDone ? 'rgba(34, 197, 94, 0.5)' : 'rgba(252, 103, 25, 0.45)',
                   textTransform: 'uppercase',
                   letterSpacing: '0.06em',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
                 }}
               >
-                {scheduledToday ? `HEUTE (${todayKey}) · ${scheduledToday.category}` : `HEUTE (${todayKey}) · RUHETAG`}
+                {isTodayDone ? (
+                  <>
+                    <CheckCircle2 size={13} />
+                    HEUTE ({todayKey}) · ERLEDIGT
+                  </>
+                ) : scheduledToday ? (
+                  `HEUTE (${todayKey}) · ${scheduledToday.category}`
+                ) : (
+                  `HEUTE (${todayKey}) · RUHETAG`
+                )}
               </span>
               <span
                 className="tag"
@@ -258,6 +299,11 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
               >
                 {phaseInfo.label}
               </span>
+              {weeklyBudget.plannedRidesCount > 0 && (
+                <span className="tag tag-amber mono">
+                  Woche: ★ {weeklyBudget.doneRidesCount}/{weeklyBudget.plannedRidesCount} ({weeklyBudget.pctMin} %)
+                </span>
+              )}
               {formSummary.daysToNextAEvent !== undefined && formSummary.nextAEvent && (
                 <span className="tag tag-green mono">
                   {formSummary.nextAEvent.name} · noch {formSummary.daysToNextAEvent} T
@@ -283,247 +329,296 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             </div>
           </div>
 
-          {/* Hero Title & Subtitle */}
-          <div>
-            <h1 className="zwift-hero-title">
-              {scheduledToday
-                ? `${scheduledToday.title} · ${scheduledToday.durationMin} MIN`
-                : 'RUHETAG — FORM AUFBAUEN'}
-            </h1>
-            <p style={{ marginTop: 6, fontSize: 13.5, color: 'var(--text-secondary)', maxWidth: 680 }}>
-              {scheduledToday
-                ? scheduledToday.rationale || formSummary.explanation
-                : `Erholung wandelt deine letzten Trainingsreize in echte Watt-Steigerung um. Nächste geplante Einheit: ${
-                    nextScheduledWorkout ? `${nextScheduledWorkout.title} (${nextScheduledWorkout.scheduledDay ?? 'Wochenplan'})` : 'Freies Fahren'
-                  }.`}
-            </p>
-          </div>
-
-          {/* Prominent Workout Ramp Bars */}
-          {heroWorkout && (
-            <div
-              style={{
-                padding: '12px 14px 10px',
-                borderRadius: 12,
-                background: 'rgba(10, 12, 16, 0.66)',
-                border: '1px solid rgba(255, 255, 255, 0.08)',
-                backdropFilter: 'blur(6px)',
-              }}
-            >
-              <WorkoutBars intervals={heroWorkout.intervals} height={88} />
-            </div>
-          )}
-
-          {/* Bottom Action Row: Stat Chips + Signature Angled Aero CTA */}
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 14,
-              flexWrap: 'wrap',
-              paddingTop: 2,
-            }}
-          >
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              {heroWorkout && (
-                <>
-                  <div className="zwift-stat-chip">
-                    {heroWorkout.durationMin}:00 <span>DAUER</span>
-                  </div>
-                  <div className="zwift-stat-chip">
-                    {heroWorkout.tss} <span>TSS</span>
-                  </div>
-                  <div className="zwift-stat-chip">
-                    IF {heroWorkout.intensityFactor} <span>INTENSITÄT</span>
-                  </div>
-                </>
-              )}
-              <div className="zwift-stat-chip">
-                {profile.ftp} W <span>FTP · {wkg} W/kg</span>
+          {/* STATE 1: TODAY'S TRAINING ALREADY COMPLETED -> LIVE STATUS & RECOVERY FOCUS */}
+          {isTodayDone ? (
+            <>
+              <div>
+                <h1 className="zwift-hero-title">
+                  {todaySummary
+                    ? todaySummary.count === 1
+                      ? `${todaySummary.primary.title} · ABGESCHLOSSEN ✓`
+                      : `${todaySummary.count} EINHEITEN HEUTE · ${todaySummary.totalMin} MIN ✓`
+                    : `${scheduledToday?.title ?? 'TAGESZIEL'} · ERLEDIGT ✓`}
+                </h1>
+                <p style={{ marginTop: 6, fontSize: 13.5, color: 'var(--text-secondary)', maxWidth: 720, lineHeight: 1.5 }}>
+                  Starke Arbeit heute — dein Pensum für {todayKey} ist im Kasten. Jetzt zählen Kohlenhydrate, Flüssigkeit und Erholung, damit dein Körper den Reiz in neue Watt umsetzt.
+                  {nextScheduledWorkout && nextScheduledWorkout.id !== 'wo-free-ride-z2' && (
+                    <>
+                      {' '}
+                      <strong style={{ color: 'var(--text-primary)' }}>
+                        Nächstes geplantes Training: {nextScheduledWorkout.scheduledDay ?? 'Kommende Woche'} · {nextScheduledWorkout.title} ({nextScheduledWorkout.durationMin} min).
+                      </strong>
+                    </>
+                  )}
+                </p>
               </div>
-            </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              {heroWorkout && (
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => setShowScienceInfo((v) => !v)}
+              {/* Live Recorded Metrics from Today's Completed Ride(s) */}
+              {todaySummary && (
+                <div
+                  style={{
+                    display: 'flex',
+                    gap: 8,
+                    flexWrap: 'wrap',
+                    padding: '12px 14px',
+                    borderRadius: 12,
+                    background: 'rgba(10, 14, 16, 0.72)',
+                    border: '1px solid rgba(34, 197, 94, 0.28)',
+                  }}
                 >
-                  <Info size={14} color="#fc6719" />
-                  {showScienceInfo ? 'Details ausblenden' : 'Details & Warum'}
-                </button>
-              )}
-              {scheduledToday && (
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => onStartWorkout(buildSpontaneousExtendedWorkout(scheduledToday, 120))}
-                >
-                  Spontan 120 min
-                </button>
-              )}
-              <button
-                id="btn-overview-coach"
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => {
-                  const draft = scheduledToday
-                    ? `Heute (${todayKey}) steht «${scheduledToday.title}» (${scheduledToday.durationMin} min) auf dem Plan. Passt das zu meiner heutigen Form oder sollen wir es anpassen?`
-                    : `Heute (${todayKey}) ist Ruhetag. Wie sieht dein Plan für meine restliche Woche aus?`;
-                  if (onOpenCoachWithPrompt) onOpenCoachWithPrompt(draft);
-                  else onNavigate('coach');
-                }}
-              >
-                <Sparkles size={14} color="#fc6719" />
-                Coach
-              </button>
-              {heroWorkout && (
-                <button
-                  id="btn-overview-start-ride"
-                  type="button"
-                  className="btn btn-aero"
-                  onClick={() => onStartWorkout(heroWorkout)}
-                >
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                    <Play size={16} fill="currentColor" />
-                    {scheduledToday ? 'JETZT FAHREN' : 'SPONTAN FAHREN'}
-                  </span>
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Expandable Sports Science Brief */}
-          {showScienceInfo && heroWorkout && (() => {
-            const sci = getWorkoutScienceBrief(heroWorkout);
-            return (
-              <div
-                style={{
-                  padding: 13,
-                  borderRadius: 10,
-                  background: 'rgba(14, 16, 20, 0.86)',
-                  border: '1px solid rgba(252, 103, 25, 0.35)',
-                  fontSize: 12.5,
-                  lineHeight: 1.55,
-                  display: 'grid',
-                  gap: 6,
-                }}
-              >
-                <div>
-                  <strong style={{ color: '#ff9c63' }}>Trainingslehre:</strong> {sci.principle}
-                </div>
-                <div>
-                  <strong>Was es bringt:</strong> {sci.physiologicalBenefit}
-                </div>
-                <div>
-                  <strong>Warum eingeplant:</strong> {sci.whyScheduled}
-                </div>
-                <div>
-                  <strong>Tipp für die Ausführung:</strong> {sci.executionCue}
-                </div>
-              </div>
-            );
-          })()}
-        </div>
-      </section>
-
-      {/* ==================== VISUAL SWISS ALPINE PASS CARDS ==================== */}
-      <section aria-label="Schweizer Alpenpässe Schnellstart">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 10 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Mountain size={16} color="#fc6719" />
-            <h2 className="card-title" style={{ fontSize: 17 }}>
-              Schweizer Alpenpässe · Direktstart
-            </h2>
-          </div>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => onNavigate('routes')}>
-            Alle Strecken & Planer <ArrowRight size={14} />
-          </button>
-        </div>
-
-        <div className="alpine-route-grid">
-          {featuredPasses.map((route) => {
-            const spark = buildRouteSparklinePath(route);
-            const attempts = routeAttempts.filter((a) => a.routeId === route.id);
-            const bestAttempt = attempts.length > 0
-              ? attempts.reduce((best, cur) => (cur.durationSec < best.durationSec ? cur : best), attempts[0])
-              : null;
-            const shortName = route.name.split('—')[0].trim();
-            return (
-              <button
-                key={route.id}
-                type="button"
-                className="alpine-route-card"
-                onClick={() => {
-                  if (onStartRoute) onStartRoute(route.id);
-                  else onNavigate('cockpit');
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
-                  <div>
-                    <div className="alpine-route-title">{shortName}</div>
-                    <div className="alpine-route-meta">
-                      {route.distanceKm.toFixed(1)} km · {route.elevationGainM} hm · Ø {route.avgGradePct.toFixed(1)} %
+                  <div className="zwift-stat-chip">
+                    {todaySummary.totalMin} min <span>DAUER HEUTE</span>
+                  </div>
+                  {todaySummary.primary.avgPower > 0 && (
+                    <div className="zwift-stat-chip">
+                      {todaySummary.primary.avgPower} W{' '}
+                      <span>
+                        Ø{todaySummary.primary.normalizedPower > 0 ? ` · NP ${todaySummary.primary.normalizedPower} W` : ''}
+                      </span>
                     </div>
+                  )}
+                  {todaySummary.primary.avgHr > 0 && (
+                    <div className="zwift-stat-chip">
+                      {todaySummary.primary.avgHr} bpm <span>Ø PULS</span>
+                    </div>
+                  )}
+                  <div className="zwift-stat-chip">
+                    {todaySummary.totalTss} <span>TSS HEUTE</span>
                   </div>
-                  {bestAttempt ? (
-                    <span
-                      title="Pass absolviert"
-                      style={{
-                        width: 28,
-                        height: 28,
-                        borderRadius: 999,
-                        display: 'grid',
-                        placeItems: 'center',
-                        background: 'rgba(251, 191, 36, 0.18)',
-                        border: '1px solid rgba(251, 191, 36, 0.5)',
-                        color: '#fbbf24',
-                        flexShrink: 0,
-                      }}
+                  {(todaySummary.totalKm > 0 || todaySummary.totalElev > 0) && (
+                    <div className="zwift-stat-chip">
+                      {todaySummary.totalKm} km <span>{todaySummary.totalElev} hm</span>
+                    </div>
+                  )}
+                  {todaySummary.hrGuardDowns > 0 && (
+                    <div
+                      className="zwift-stat-chip"
+                      style={{ borderColor: 'rgba(245, 158, 11, 0.45)', color: '#fcd34d' }}
                     >
-                      <Award size={15} />
-                    </span>
-                  ) : (
-                    <span className="tag" style={{ fontSize: 10.5, padding: '2px 7px' }}>
-                      {route.difficulty}
-                    </span>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: '#fcd34d' }}>
+                        <Shield size={12} /> HF-Guard {todaySummary.hrGuardDowns}× aktiv
+                      </span>
+                    </div>
                   )}
                 </div>
+              )}
 
-                {/* Real Elevation Profile Curve */}
-                <svg
-                  viewBox="0 0 220 54"
-                  preserveAspectRatio="none"
-                  style={{ width: '100%', height: 52, marginTop: 10 }}
-                  aria-hidden="true"
-                >
-                  <defs>
-                    <linearGradient id={`passGrad-${route.id}`} x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#fc6719" stopOpacity="0.42" />
-                      <stop offset="100%" stopColor="#fc6719" stopOpacity="0.02" />
-                    </linearGradient>
-                  </defs>
-                  <path d={spark.area} fill={`url(#passGrad-${route.id})`} />
-                  <path d={spark.line} fill="none" stroke="#fc6719" strokeWidth="2.4" strokeLinecap="round" />
-                </svg>
-
-                <div className="alpine-route-footer">
-                  <span>
-                    {bestAttempt
-                      ? `★ BESTZEIT ${formatDurationClock(bestAttempt.durationSec)}`
-                      : 'OFFENE CHALLENGE'}
-                  </span>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: '#ffffff' }}>
-                    FAHREN <ArrowRight size={12} />
-                  </span>
+              {/* Post-Workout Live Actions (No nagging "JETZT FAHREN"!) */}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <div className="zwift-stat-chip">
+                    Form {formSummary.formScore}/100 <span>{formSummary.statusLabel}</span>
+                  </div>
+                  <div className="zwift-stat-chip">
+                    {profile.ftp} W <span>{wkg} W/kg · {profile.weightKg.toFixed(1)} kg</span>
+                  </div>
                 </div>
-              </button>
-            );
-          })}
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  <button
+                    id="btn-overview-coach"
+                    type="button"
+                    className="btn btn-accent"
+                    onClick={() => {
+                      const rideTitle = todaySummary?.primary.title ?? scheduledToday?.title ?? 'mein heutiges Training';
+                      const draft = `Ich habe heute «${rideTitle}» absolviert (${
+                        todaySummary ? `${todaySummary.totalMin} min, ${todaySummary.totalTss} TSS` : 'erledigt'
+                      }). Wie bewertest du die Einheit und wie soll ich mich für die nächsten Tage erholen?`;
+                      if (onOpenCoachWithPrompt) onOpenCoachWithPrompt(draft);
+                      else onNavigate('coach');
+                    }}
+                  >
+                    <Sparkles size={14} />
+                    Coach-Auswertung
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => onNavigate('analytics')}
+                  >
+                    <BarChart3 size={14} color="#38bdf8" />
+                    Statistiken
+                  </button>
+                  {freeRideWorkout && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      onClick={() => onStartWorkout(freeRideWorkout)}
+                    >
+                      <Play size={13} />
+                      Locker ausrollen
+                    </button>
+                  )}
+                </div>
+              </div>
+            </>
+          ) : (
+            /* STATE 2 & 3: TRAINING STILL OPEN TODAY OR REST DAY */
+            <>
+              <div>
+                <h1 className="zwift-hero-title">
+                  {scheduledToday
+                    ? `${scheduledToday.title} · ${scheduledToday.durationMin} MIN`
+                    : 'RUHETAG — FORM AUFBAUEN'}
+                </h1>
+                <p style={{ marginTop: 6, fontSize: 13.5, color: 'var(--text-secondary)', maxWidth: 680 }}>
+                  {scheduledToday
+                    ? scheduledToday.rationale || formSummary.explanation
+                    : `Erholung wandelt deine letzten Trainingsreize in echte Watt-Steigerung um. Nächste geplante Einheit: ${
+                        nextScheduledWorkout ? `${nextScheduledWorkout.title} (${nextScheduledWorkout.scheduledDay ?? 'Wochenplan'})` : 'Freies Fahren'
+                      }.`}
+                </p>
+              </div>
+
+              {/* Prominent Workout Ramp Bars */}
+              {heroWorkout && (
+                <div
+                  style={{
+                    padding: '12px 14px 10px',
+                    borderRadius: 12,
+                    background: 'rgba(10, 12, 16, 0.66)',
+                    border: '1px solid rgba(255, 255, 255, 0.08)',
+                    backdropFilter: 'blur(6px)',
+                  }}
+                >
+                  <WorkoutBars intervals={heroWorkout.intervals} height={88} />
+                </div>
+              )}
+
+              {/* Bottom Action Row: Stat Chips + Signature Angled Aero CTA */}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 14,
+                  flexWrap: 'wrap',
+                  paddingTop: 2,
+                }}
+              >
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  {heroWorkout && (
+                    <>
+                      <div className="zwift-stat-chip">
+                        {heroWorkout.durationMin}:00 <span>DAUER</span>
+                      </div>
+                      <div className="zwift-stat-chip">
+                        {heroWorkout.tss} <span>TSS</span>
+                      </div>
+                      <div className="zwift-stat-chip">
+                        IF {heroWorkout.intensityFactor} <span>INTENSITÄT</span>
+                      </div>
+                    </>
+                  )}
+                  <div className="zwift-stat-chip">
+                    {profile.ftp} W <span>FTP · {wkg} W/kg</span>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  {heroWorkout && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => setShowScienceInfo((v) => !v)}
+                    >
+                      <Info size={14} color="#fc6719" />
+                      {showScienceInfo ? 'Details ausblenden' : 'Details & Warum'}
+                    </button>
+                  )}
+                  {scheduledToday && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => onStartWorkout(buildSpontaneousExtendedWorkout(scheduledToday, 120))}
+                    >
+                      Spontan 120 min
+                    </button>
+                  )}
+                  <button
+                    id="btn-overview-coach"
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => {
+                      const draft = scheduledToday
+                        ? `Heute (${todayKey}) steht «${scheduledToday.title}» (${scheduledToday.durationMin} min) auf dem Plan. Passt das zu meiner heutigen Form oder sollen wir es anpassen?`
+                        : `Heute (${todayKey}) ist Ruhetag. Wie sieht dein Plan für meine restliche Woche aus?`;
+                      if (onOpenCoachWithPrompt) onOpenCoachWithPrompt(draft);
+                      else onNavigate('coach');
+                    }}
+                  >
+                    <Sparkles size={14} color="#fc6719" />
+                    Coach
+                  </button>
+                  {heroWorkout && (
+                    <button
+                      id="btn-overview-start-ride"
+                      type="button"
+                      className="btn btn-aero"
+                      onClick={() => onStartWorkout(heroWorkout)}
+                    >
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                        <Play size={16} fill="currentColor" />
+                        {scheduledToday ? 'JETZT FAHREN' : 'SPONTAN FAHREN'}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Expandable Sports Science Brief */}
+              {showScienceInfo && heroWorkout && (() => {
+                const sci = getWorkoutScienceBrief(heroWorkout);
+                return (
+                  <div
+                    style={{
+                      padding: 13,
+                      borderRadius: 10,
+                      background: 'rgba(14, 16, 20, 0.86)',
+                      border: '1px solid rgba(252, 103, 25, 0.35)',
+                      fontSize: 12.5,
+                      lineHeight: 1.55,
+                      display: 'grid',
+                      gap: 6,
+                    }}
+                  >
+                    <div>
+                      <strong style={{ color: '#ff9c63' }}>Trainingslehre:</strong> {sci.principle}
+                    </div>
+                    <div>
+                      <strong>Was es bringt:</strong> {sci.physiologicalBenefit}
+                    </div>
+                    <div>
+                      <strong>Warum eingeplant:</strong> {sci.whyScheduled}
+                    </div>
+                    <div>
+                      <strong>Tipp für die Ausführung:</strong> {sci.executionCue}
+                    </div>
+                  </div>
+                );
+              })()}
+            </>
+          )}
         </div>
       </section>
+
+      {/* ==================== FIFA PRO-RIDER CARD (STUDIO EDITION + MONTHLY ARCHIVE) ==================== */}
+      <ProRiderCard
+        profile={profile}
+        formSummary={formSummary}
+        whoopHistory={whoopHistory}
+        activities={activities}
+        gamification={gamification}
+        onSaveMonthlySnapshot={onSaveMonthlySnapshot}
+      />
 
       {rebalanceSuggestion && !rebalanceSuggestion.applied && (
         <div className="notice-banner warn" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -541,9 +636,9 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
         </div>
       )}
 
-      {/* ==================== COACH MORNING BRIEFING + WHOOP READINESS ==================== */}
+      {/* ==================== COACH LIVE BRIEFING + WHOOP READINESS ==================== */}
       <section className="grid-main-aside">
-        {/* Coach Morning Briefing + Weekly Budget */}
+        {/* Coach Briefing + Weekly Budget */}
         <div
           className="surface-card"
           style={{
@@ -552,13 +647,13 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             justifyContent: 'space-between',
             gap: 14,
             borderColor:
-              morningBriefing.verdict === 'push'
+              isTodayDone || morningBriefing.verdict === 'push'
                 ? 'rgba(34, 197, 94, 0.32)'
                 : morningBriefing.verdict === 'recover'
                 ? 'rgba(239, 68, 68, 0.38)'
                 : 'rgba(252, 103, 25, 0.3)',
             background:
-              morningBriefing.verdict === 'push'
+              isTodayDone || morningBriefing.verdict === 'push'
                 ? 'linear-gradient(135deg, rgba(34, 197, 94, 0.09), var(--bg-surface))'
                 : morningBriefing.verdict === 'recover'
                 ? 'linear-gradient(135deg, rgba(239, 68, 68, 0.1), var(--bg-surface))'
@@ -568,11 +663,13 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, flexWrap: 'wrap', marginBottom: 8 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <Sparkles size={16} color="#fc6719" />
-                <span className="card-title">Coach Morning Briefing</span>
+                <Sparkles size={16} color={isTodayDone ? '#4ade80' : '#fc6719'} />
+                <span className="card-title">
+                  {isTodayDone ? 'Coach Live-Stand (Heute erledigt)' : 'Coach Morning Briefing'}
+                </span>
               </div>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                {morningBriefing.recommendedDeltaPct !== null && onAdjustTodayWorkout && !briefingAdjusted && (
+                {!isTodayDone && morningBriefing.recommendedDeltaPct !== null && onAdjustTodayWorkout && !briefingAdjusted && (
                   <button
                     type="button"
                     className="btn btn-accent btn-sm"
@@ -584,7 +681,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                     Heute {morningBriefing.recommendedDeltaPct} % leichter
                   </button>
                 )}
-                {briefingAdjusted && (
+                {!isTodayDone && briefingAdjusted && (
                   <span className="tag tag-green" style={{ fontSize: 11.5 }}>
                     ✓ Heute angepasst
                   </span>
@@ -600,10 +697,20 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             </div>
 
             <div style={{ fontWeight: 700, fontSize: 14.5, marginBottom: 4 }}>
-              {morningBriefing.greeting} · {morningBriefing.headline}
+              {isTodayDone
+                ? `Tagesziel erreicht · Wochenstand ${weeklyBudget.pctMin} %`
+                : `${morningBriefing.greeting} · ${morningBriefing.headline}`}
             </div>
             <p style={{ margin: 0, fontSize: 13, lineHeight: 1.55, color: 'var(--text-secondary)' }}>
-              {morningBriefing.message}
+              {isTodayDone
+                ? `Dein heutiges Training (${
+                    todaySummary ? `${todaySummary.totalMin} min · ${todaySummary.totalTss} TSS` : 'abgeschlossen'
+                  }) ist im Wochen-Budget und in deiner Form (CTL ${formSummary.ctl}, Form-Score ${formSummary.formScore}/100) bereits live eingerechnet.${
+                    nextScheduledWorkout && nextScheduledWorkout.id !== 'wo-free-ride-z2'
+                      ? ` Als Nächstes wartet «${nextScheduledWorkout.title}» (${nextScheduledWorkout.scheduledDay ?? 'nächste Woche'}).`
+                      : ''
+                  }`
+                : morningBriefing.message}
             </p>
           </div>
 

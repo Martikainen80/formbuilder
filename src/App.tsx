@@ -97,6 +97,11 @@ import {
   type RecordedTrackpoint,
   type StravaActivityItem,
 } from './services/strava/activityExport';
+import {
+  buildMonthlyRiderSnapshot,
+  computeRiderCardStats,
+  upsertMonthlyRiderSnapshot,
+} from './services/fitness/riderCardEngine';
 import { SWISS_CLASSIC_ROUTES } from './data/swissClassicRoutes';
 import type { User } from 'firebase/auth';
 import type {
@@ -108,6 +113,7 @@ import type {
   NavTab,
   RebalanceSuggestion,
   RideActivity,
+  RiderCardMonthlySnapshot,
   RiderProfile,
   RouteAttempt,
   RouteSegment,
@@ -1295,6 +1301,56 @@ export default function App() {
     [gamificationSummary]
   );
 
+  const handleSaveMonthlyRiderSnapshot = useCallback((snapshot: RiderCardMonthlySnapshot) => {
+    setProfile((prev) => ({
+      ...prev,
+      riderCardArchive: upsertMonthlyRiderSnapshot(prev.riderCardArchive, snapshot),
+    }));
+  }, []);
+
+  // Automatically archive the monthly FIFA rider card snapshot whenever the current month's values change
+  useEffect(() => {
+    if (isFirebaseConfigured && authUser && !cloudHydrated) return;
+    const liveCard = computeRiderCardStats({
+      profile,
+      formSummary,
+      whoopHistory,
+      activities: mergedActivities,
+      gamification: gamificationSummary,
+    });
+    const nextSnap = buildMonthlyRiderSnapshot(profile, liveCard, todayIso);
+    const existing = profile.riderCardArchive?.find((s) => s.monthKey === nextSnap.monthKey);
+    const unchanged =
+      existing &&
+      existing.ovr === nextSnap.ovr &&
+      existing.ftp === nextSnap.ftp &&
+      existing.weightKg === nextSnap.weightKg &&
+      existing.ftpWkg === nextSnap.ftpWkg &&
+      existing.positionCode === nextSnap.positionCode &&
+      existing.tierKey === nextSnap.tierKey &&
+      existing.stats.FTP === nextSnap.stats.FTP &&
+      existing.stats.BRG === nextSnap.stats.BRG &&
+      existing.stats.EFF === nextSnap.stats.EFF &&
+      existing.stats.ANA === nextSnap.stats.ANA &&
+      existing.stats.SPR === nextSnap.stats.SPR &&
+      existing.stats.REG === nextSnap.stats.REG;
+    if (unchanged) return;
+    const timer = window.setTimeout(() => {
+      handleSaveMonthlyRiderSnapshot(nextSnap);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [
+    authUser,
+    cloudHydrated,
+    profile,
+    formSummary,
+    whoopHistory,
+    mergedActivities,
+    gamificationSummary,
+    todayIso,
+    handleSaveMonthlyRiderSnapshot,
+  ]);
+
   const currentWeekIsoKey = plannedWeeks[0]?.isoWeekKey ?? getIsoWeekKeyForDate(todayDate);
   const currentWeekAvailability = weekOverrides[currentWeekIsoKey] ?? defaultAvailability;
 
@@ -2022,7 +2078,7 @@ export default function App() {
               workouts={allAvailableWorkouts}
               plannedWeeks={plannedWeeks}
               activities={mergedActivities}
-              routeAttempts={routeAttempts}
+              gamification={gamificationSummary}
               rebalanceSuggestion={rebalanceSuggestion}
               onAcceptRebalance={() => {
                 setRebalanceCurrentWeekEasy(true);
@@ -2034,11 +2090,8 @@ export default function App() {
                   { type: 'adjust_workout_intensity', day: todayKey, deltaPct, reason: 'WHOOP Morgen-Briefing' },
                 ]);
               }}
+              onSaveMonthlySnapshot={handleSaveMonthlyRiderSnapshot}
               onStartWorkout={handleStartWorkout}
-              onStartRoute={(routeId) => {
-                setSelectedRouteId(routeId);
-                setActiveTab('cockpit');
-              }}
               onNavigate={setActiveTab}
               onOpenCoachWithPrompt={(draft) => {
                 setCoachDraft(draft);
@@ -2247,6 +2300,7 @@ export default function App() {
                 onGenerateActivityFeedback={handleGenerateActivityFeedback}
                 onDeleteActivity={handleDeleteActivity}
                 onUpdateProfile={handleProfileUpdate}
+                onSaveMonthlySnapshot={handleSaveMonthlyRiderSnapshot}
                 onAdoptTierGoal={(goalStatement, targetFtp) =>
                   setSeasonPlan((prev) => ({
                     ...prev,

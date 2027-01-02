@@ -121,6 +121,28 @@ export interface WeightHistoryEntry {
   source: 'initial' | 'manual' | 'whoop';
 }
 
+export interface RiderCardMonthlySnapshot {
+  monthKey: string; // YYYY-MM e.g. "2027-01"
+  monthLabel: string; // e.g. "Jan 27"
+  savedAtIso: string; // YYYY-MM-DD
+  ovr: number;
+  positionCode: 'CLM' | 'ALL' | 'PUN' | 'SPR' | 'TT';
+  positionLabel: string;
+  tierKey: 'bronze' | 'silver' | 'gold' | 'worldtour' | 'icon';
+  tierLabel: string;
+  ftp: number;
+  weightKg: number;
+  ftpWkg: number;
+  stats: {
+    FTP: number;
+    BRG: number;
+    EFF: number;
+    ANA: number;
+    SPR: number;
+    REG: number;
+  };
+}
+
 export interface RiderProfile {
   name: string;
   ftp: number; // Functional Threshold Power in Watts
@@ -135,6 +157,7 @@ export interface RiderProfile {
   powerBests: PowerBests;
   ftpHistory?: FtpHistoryEntry[];
   weightHistory?: WeightHistoryEntry[];
+  riderCardArchive?: RiderCardMonthlySnapshot[];
   weightManuallySet?: boolean;
   lastWhoopWeightKg?: number;
 }
