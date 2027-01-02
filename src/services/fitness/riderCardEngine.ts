@@ -95,6 +95,89 @@ function mapLinear(value: number, low: number, high: number, outMin = 44, outMax
   return clampRating(outMin + ratio * (outMax - outMin));
 }
 
+export interface RiderArchetypeHype {
+  code: RiderCardSummary['positionCode'];
+  roleLabel: string;
+  hypeTitle: string;
+  playstyleLabel: string;
+  tagline: string;
+  accent: string;
+  glow: string;
+  bgTint: string;
+  signatureStat: RiderCardStatItem['code'];
+  perks: [string, string, string];
+}
+
+export function getArchetypeHype(code: RiderCardSummary['positionCode']): RiderArchetypeHype {
+  switch (code) {
+    case 'SPR':
+      return {
+        code: 'SPR',
+        roleLabel: 'Sprinter',
+        hypeTitle: 'SPRINT ROCKET',
+        playstyleLabel: 'PLAYSTYLE+ · EXPLOSIVE KICK',
+        tagline: 'Brutaler Antritt im Zielsprint — wenn die Watt explodieren, bleibt das Feld stehen.',
+        accent: '#22c55e',
+        glow: 'rgba(34, 197, 94, 0.42)',
+        bgTint: 'linear-gradient(135deg, rgba(34, 197, 94, 0.16), rgba(16, 185, 129, 0.04))',
+        signatureStat: 'SPR',
+        perks: ['Ortsschild-Killer', 'Grünes Trikot DNA', 'Max-Watt Antritt'],
+      };
+    case 'CLM':
+      return {
+        code: 'CLM',
+        roleLabel: 'Bergfahrer',
+        hypeTitle: 'ALPINE KING',
+        playstyleLabel: 'PLAYSTYLE+ · GRAVITY DEFIER',
+        tagline: 'Wenn die Strasse über 10 % kippt, fängt dein Revier erst richtig an.',
+        accent: '#ef4444',
+        glow: 'rgba(239, 68, 68, 0.4)',
+        bgTint: 'linear-gradient(135deg, rgba(239, 68, 68, 0.16), rgba(252, 103, 25, 0.05))',
+        signatureStat: 'BRG',
+        perks: ['Pass-Jäger', 'Bergtrikot DNA', 'W/kg Maschine'],
+      };
+    case 'PUN':
+      return {
+        code: 'PUN',
+        roleLabel: 'Puncheur',
+        hypeTitle: 'CLASSICS HUNTER',
+        playstyleLabel: 'PLAYSTYLE+ · RAMP ATTACK',
+        tagline: 'Giftige Rampen & Attacken im roten Bereich — gebaut für harte Klassiker.',
+        accent: '#f59e0b',
+        glow: 'rgba(245, 158, 11, 0.4)',
+        bgTint: 'linear-gradient(135deg, rgba(245, 158, 11, 0.16), rgba(252, 103, 25, 0.05))',
+        signatureStat: 'ANA',
+        perks: ['Rampen-Attacke', '1-Min-Punch', 'Klassiker-DNA'],
+      };
+    case 'TT':
+      return {
+        code: 'TT',
+        roleLabel: 'Tempofahrer',
+        hypeTitle: 'AERO ENGINE',
+        playstyleLabel: 'PLAYSTYLE+ · WATTS DIESEL',
+        tagline: 'Konstant im Gegenwind, kompromisslos im Aero-Tuck — ein Motor ohne Abriss.',
+        accent: '#38bdf8',
+        glow: 'rgba(56, 189, 248, 0.4)',
+        bgTint: 'linear-gradient(135deg, rgba(56, 189, 248, 0.16), rgba(14, 165, 233, 0.05))',
+        signatureStat: 'FTP',
+        perks: ['Gegenwind-Chef', 'Zeitfahr-Motor', 'Schwellen-Druck'],
+      };
+    default:
+      return {
+        code: 'ALL',
+        roleLabel: 'Allrounder',
+        hypeTitle: 'GRAND TOUR ENGINE',
+        playstyleLabel: 'PLAYSTYLE+ · TOTAL RIDER',
+        tagline: 'Stark am Berg, souverän im Tempo, bereit für jeden Sprint — komplett auf jedem Terrain.',
+        accent: '#fde047',
+        glow: 'rgba(253, 224, 71, 0.4)',
+        bgTint: 'linear-gradient(135deg, rgba(253, 224, 71, 0.15), rgba(252, 103, 25, 0.05))',
+        signatureStat: 'EFF',
+        perks: ['Gelbes Trikot DNA', 'Berg & Flach', 'Konstante Power'],
+      };
+  }
+}
+
 function derivePosition(
   riderType: string
 ): { code: RiderCardSummary['positionCode']; label: string } {

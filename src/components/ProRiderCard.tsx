@@ -1,11 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { Calendar, Check } from 'lucide-react';
+import { Calendar, Check, Crown, Flame, Gauge, Mountain, Zap } from 'lucide-react';
 import {
   buildMonthlyRiderSnapshot,
   computeRiderCardStats,
   formatMonthShortLabel,
+  getArchetypeHype,
   getTierVisuals,
   type RiderCardStatItem,
+  type RiderCardSummary,
 } from '../services/fitness/riderCardEngine';
 import type { GamificationSummary } from '../services/gamification/gamificationEngine';
 import type {
@@ -35,6 +37,25 @@ function getScoreColor(score: number): string {
 function getLocalIsoToday(): string {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function renderArchetypeIcon(
+  code: RiderCardSummary['positionCode'],
+  size: number,
+  color: string
+): React.ReactNode {
+  switch (code) {
+    case 'SPR':
+      return <Zap size={size} color={color} fill={color} />;
+    case 'CLM':
+      return <Mountain size={size} color={color} />;
+    case 'PUN':
+      return <Flame size={size} color={color} fill={color} />;
+    case 'TT':
+      return <Gauge size={size} color={color} />;
+    default:
+      return <Crown size={size} color={color} />;
+  }
 }
 
 export const ProRiderCard: React.FC<ProRiderCardProps> = ({
@@ -92,6 +113,7 @@ export const ProRiderCard: React.FC<ProRiderCardProps> = ({
   const displayedWeightKg = viewingArchive ? viewingArchive.weightKg : profile.weightKg;
   const displayedFtpWkg = viewingArchive ? viewingArchive.ftpWkg : liveCard.ftpWkg;
   const displayedFtp = viewingArchive ? viewingArchive.ftp : profile.ftp;
+  const archetype = getArchetypeHype(displayedPosCode);
 
   const displayedStats: RiderCardStatItem[] = useMemo(() => {
     if (!viewingArchive) return liveCard.stats;
@@ -113,6 +135,9 @@ export const ProRiderCard: React.FC<ProRiderCardProps> = ({
       };
     });
   }, [viewingArchive, liveCard.stats]);
+
+  const signatureStatItem =
+    displayedStats.find((s) => s.code === archetype.signatureStat) ?? displayedStats[0];
 
   const baseUrl = import.meta.env.BASE_URL || '/';
   const studioImg = `${baseUrl}avatars/pro-rider-studio.jpg`;
@@ -185,14 +210,42 @@ export const ProRiderCard: React.FC<ProRiderCardProps> = ({
               }}
             />
 
+            {/* Subtle Kinetic Speed-Lines & Archetype Aura */}
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 288 266"
+              preserveAspectRatio="none"
+              style={{
+                position: 'absolute',
+                inset: 0,
+                width: '100%',
+                height: '100%',
+                pointerEvents: 'none',
+                zIndex: 2,
+                opacity: 0.55,
+              }}
+            >
+              <defs>
+                <linearGradient id={`auraStreak-${displayedPosCode}`} x1="0" y1="1" x2="1" y2="0">
+                  <stop offset="0%" stopColor={archetype.accent} stopOpacity="0" />
+                  <stop offset="55%" stopColor={archetype.accent} stopOpacity="0.65" />
+                  <stop offset="100%" stopColor="#ffffff" stopOpacity="0.85" />
+                </linearGradient>
+              </defs>
+              <line x1="-10" y1="210" x2="130" y2="95" stroke={`url(#auraStreak-${displayedPosCode})`} strokeWidth="2.2" />
+              <line x1="12" y1="242" x2="168" y2="112" stroke={`url(#auraStreak-${displayedPosCode})`} strokeWidth="1.2" opacity="0.7" />
+              <line x1="175" y1="145" x2="298" y2="42" stroke={`url(#auraStreak-${displayedPosCode})`} strokeWidth="2" />
+              <line x1="205" y1="178" x2="305" y2="96" stroke={`url(#auraStreak-${displayedPosCode})`} strokeWidth="1.1" opacity="0.65" />
+            </svg>
+
             {/* Left & Bottom Cinematic Vignette */}
             <div
               aria-hidden="true"
               style={{
                 position: 'absolute',
                 inset: 0,
-                background:
-                  'linear-gradient(90deg, rgba(10, 12, 18, 0.84) 0%, rgba(10, 12, 18, 0.42) 34%, transparent 62%), linear-gradient(180deg, rgba(10, 12, 18, 0.22) 0%, transparent 45%, rgba(11, 13, 18, 0.96) 96%)',
+                zIndex: 2,
+                background: `radial-gradient(circle at 86% 84%, ${archetype.glow} 0%, transparent 38%), linear-gradient(90deg, rgba(10, 12, 18, 0.84) 0%, rgba(10, 12, 18, 0.42) 34%, transparent 62%), linear-gradient(180deg, rgba(10, 12, 18, 0.22) 0%, transparent 45%, rgba(11, 13, 18, 0.96) 96%)`,
               }}
             />
 
@@ -230,7 +283,8 @@ export const ProRiderCard: React.FC<ProRiderCardProps> = ({
                   fontSize: 15,
                   fontWeight: 800,
                   letterSpacing: '0.08em',
-                  color: '#f8fafc',
+                  color: archetype.accent,
+                  textShadow: `0 0 12px ${archetype.glow}`,
                   lineHeight: 1,
                 }}
               >
@@ -306,9 +360,60 @@ export const ProRiderCard: React.FC<ProRiderCardProps> = ({
             >
               {viewingArchive ? `ARCHIV · ${viewingArchive.monthLabel}` : activeVisuals.tierLabel}
             </div>
+
+            {/* EA FC Style PlayStyle+ Diamond Emblem (Bottom-Right of Portrait) */}
+            <div
+              title={`${archetype.playstyleLabel} — ${archetype.hypeTitle}`}
+              style={{
+                position: 'absolute',
+                bottom: 14,
+                right: 16,
+                zIndex: 5,
+                width: 34,
+                height: 34,
+                display: 'grid',
+                placeItems: 'center',
+              }}
+            >
+              <div
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  borderRadius: 8,
+                  transform: 'rotate(45deg)',
+                  background: 'linear-gradient(145deg, rgba(16, 22, 32, 0.96), rgba(9, 12, 18, 0.98))',
+                  border: `1.5px solid ${archetype.accent}`,
+                  boxShadow: `0 0 16px ${archetype.glow}, inset 0 0 10px ${archetype.glow}`,
+                }}
+              />
+              <div style={{ position: 'relative', zIndex: 1, display: 'grid', placeItems: 'center' }}>
+                {renderArchetypeIcon(displayedPosCode, 16, archetype.accent)}
+              </div>
+              <span
+                className="mono"
+                style={{
+                  position: 'absolute',
+                  top: -4,
+                  right: -4,
+                  zIndex: 2,
+                  width: 14,
+                  height: 14,
+                  borderRadius: '50%',
+                  background: archetype.accent,
+                  color: '#090d12',
+                  fontSize: 10,
+                  fontWeight: 900,
+                  display: 'grid',
+                  placeItems: 'center',
+                  boxShadow: `0 0 8px ${archetype.glow}`,
+                }}
+              >
+                +
+              </span>
+            </div>
           </div>
 
-          {/* Card Lower Section: Nameplate + Classic 6 FIFA Stats */}
+          {/* Card Lower Section: Nameplate + Hype Archetype Ribbon + Classic 6 FIFA Stats */}
           <div style={{ padding: '4px 16px 16px', position: 'relative', zIndex: 4 }}>
             <div style={{ textAlign: 'center', marginBottom: 8 }}>
               <div
@@ -328,7 +433,34 @@ export const ProRiderCard: React.FC<ProRiderCardProps> = ({
               >
                 {profile.name || 'ATHLETE'}
               </div>
-              <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-secondary)', marginTop: 2 }}>
+
+              {/* Hype Archetype Badge directly on the FIFA card */}
+              <div style={{ display: 'flex', justifyContent: 'center', marginTop: 5 }}>
+                <span
+                  className="display"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    padding: '2px 10px',
+                    borderRadius: 999,
+                    fontSize: 10.5,
+                    fontWeight: 900,
+                    fontStyle: 'italic',
+                    letterSpacing: '0.09em',
+                    textTransform: 'uppercase',
+                    color: archetype.accent,
+                    background: `${archetype.accent}1f`,
+                    border: `1px solid ${archetype.accent}77`,
+                    boxShadow: `0 0 14px ${archetype.glow}`,
+                  }}
+                >
+                  {renderArchetypeIcon(displayedPosCode, 11, archetype.accent)}
+                  {displayedPosLabel} · {archetype.hypeTitle}
+                </span>
+              </div>
+
+              <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-secondary)', marginTop: 5 }}>
                 {profile.heightCm || 179} cm · {displayedWeightKg.toFixed(1)} kg · {displayedFtpWkg} W/kg ({displayedFtp} W)
               </div>
             </div>
@@ -353,6 +485,7 @@ export const ProRiderCard: React.FC<ProRiderCardProps> = ({
               <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                 {leftStats.map((st) => {
                   const active = selectedStat === st.code;
+                  const isSignature = st.code === archetype.signatureStat;
                   return (
                     <button
                       key={st.code}
@@ -365,8 +498,16 @@ export const ProRiderCard: React.FC<ProRiderCardProps> = ({
                         gap: 7,
                         padding: '3px 6px',
                         borderRadius: 7,
-                        border: active ? `1px solid ${activeVisuals.tierAccent}66` : '1px solid transparent',
-                        background: active ? `${activeVisuals.tierAccent}1a` : 'transparent',
+                        border: active
+                          ? `1px solid ${activeVisuals.tierAccent}88`
+                          : isSignature
+                          ? `1px solid ${archetype.accent}66`
+                          : '1px solid transparent',
+                        background: active
+                          ? `${activeVisuals.tierAccent}1f`
+                          : isSignature
+                          ? `${archetype.accent}14`
+                          : 'transparent',
                         cursor: 'pointer',
                       }}
                     >
@@ -375,7 +516,7 @@ export const ProRiderCard: React.FC<ProRiderCardProps> = ({
                         style={{
                           fontSize: 19,
                           fontWeight: 900,
-                          color: getScoreColor(st.score),
+                          color: isSignature ? archetype.accent : getScoreColor(st.score),
                           lineHeight: 1,
                           fontVariantNumeric: 'tabular-nums',
                         }}
@@ -387,11 +528,12 @@ export const ProRiderCard: React.FC<ProRiderCardProps> = ({
                         style={{
                           fontSize: 11.5,
                           fontWeight: 700,
-                          color: active ? '#ffffff' : 'var(--text-secondary)',
+                          color: active || isSignature ? '#ffffff' : 'var(--text-secondary)',
                           letterSpacing: '0.05em',
                         }}
                       >
                         {st.code}
+                        {isSignature ? '+' : ''}
                       </span>
                     </button>
                   );
@@ -409,6 +551,7 @@ export const ProRiderCard: React.FC<ProRiderCardProps> = ({
               <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                 {rightStats.map((st) => {
                   const active = selectedStat === st.code;
+                  const isSignature = st.code === archetype.signatureStat;
                   return (
                     <button
                       key={st.code}
@@ -421,8 +564,16 @@ export const ProRiderCard: React.FC<ProRiderCardProps> = ({
                         gap: 7,
                         padding: '3px 6px',
                         borderRadius: 7,
-                        border: active ? `1px solid ${activeVisuals.tierAccent}66` : '1px solid transparent',
-                        background: active ? `${activeVisuals.tierAccent}1a` : 'transparent',
+                        border: active
+                          ? `1px solid ${activeVisuals.tierAccent}88`
+                          : isSignature
+                          ? `1px solid ${archetype.accent}66`
+                          : '1px solid transparent',
+                        background: active
+                          ? `${activeVisuals.tierAccent}1f`
+                          : isSignature
+                          ? `${archetype.accent}14`
+                          : 'transparent',
                         cursor: 'pointer',
                       }}
                     >
@@ -431,7 +582,7 @@ export const ProRiderCard: React.FC<ProRiderCardProps> = ({
                         style={{
                           fontSize: 19,
                           fontWeight: 900,
-                          color: getScoreColor(st.score),
+                          color: isSignature ? archetype.accent : getScoreColor(st.score),
                           lineHeight: 1,
                           fontVariantNumeric: 'tabular-nums',
                         }}
@@ -443,11 +594,12 @@ export const ProRiderCard: React.FC<ProRiderCardProps> = ({
                         style={{
                           fontSize: 11.5,
                           fontWeight: 700,
-                          color: active ? '#ffffff' : 'var(--text-secondary)',
+                          color: active || isSignature ? '#ffffff' : 'var(--text-secondary)',
                           letterSpacing: '0.05em',
                         }}
                       >
                         {st.code}
+                        {isSignature ? '+' : ''}
                       </span>
                     </button>
                   );
@@ -458,7 +610,7 @@ export const ProRiderCard: React.FC<ProRiderCardProps> = ({
         </div>
       </div>
 
-      {/* RIGHT: Real-Data Attribute Breakdown + Monthly Archive Timeline */}
+      {/* RIGHT: Real-Data Attribute Breakdown + PlayStyle+ Hype + Monthly Archive Timeline */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 13, minWidth: 0 }}>
         <div>
           <div className="card-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
@@ -478,6 +630,133 @@ export const ProRiderCard: React.FC<ProRiderCardProps> = ({
           <div className="card-meta">
             {liveCard.buildLabel} (BMI {liveCard.bmi}) · Alle 6 FIFA-Werte berechnen sich live aus Watt, Gewicht &amp; WHOOP.
           </div>
+        </div>
+
+        {/* EA FC PlayStyle+ Hype Archetype Showcase */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 12,
+            padding: '11px 13px',
+            borderRadius: 12,
+            background: archetype.bgTint,
+            border: `1px solid ${archetype.accent}55`,
+            boxShadow: `0 6px 22px ${archetype.glow.replace('0.42', '0.16').replace('0.4', '0.14')}`,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flex: '1 1 240px', minWidth: 0 }}>
+            <div
+              style={{
+                position: 'relative',
+                width: 38,
+                height: 38,
+                flexShrink: 0,
+                display: 'grid',
+                placeItems: 'center',
+              }}
+            >
+              <div
+                style={{
+                  position: 'absolute',
+                  inset: 2,
+                  borderRadius: 8,
+                  transform: 'rotate(45deg)',
+                  background: 'rgba(11, 14, 20, 0.92)',
+                  border: `1.5px solid ${archetype.accent}`,
+                  boxShadow: `0 0 14px ${archetype.glow}`,
+                }}
+              />
+              <div style={{ position: 'relative', zIndex: 1, display: 'grid', placeItems: 'center' }}>
+                {renderArchetypeIcon(displayedPosCode, 17, archetype.accent)}
+              </div>
+            </div>
+
+            <div style={{ minWidth: 0 }}>
+              <div
+                className="mono"
+                style={{
+                  fontSize: 10,
+                  fontWeight: 800,
+                  letterSpacing: '0.09em',
+                  color: archetype.accent,
+                  textTransform: 'uppercase',
+                }}
+              >
+                {archetype.playstyleLabel}
+              </div>
+              <div
+                className="display"
+                style={{
+                  fontSize: 16.5,
+                  fontWeight: 900,
+                  fontStyle: 'italic',
+                  letterSpacing: '0.03em',
+                  color: '#ffffff',
+                  lineHeight: 1.15,
+                  marginTop: 1,
+                }}
+              >
+                {displayedPosLabel.toUpperCase()} · {archetype.hypeTitle}
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2, lineHeight: 1.4 }}>
+                {archetype.tagline}
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 7 }}>
+                {archetype.perks.map((perk) => (
+                  <span
+                    key={perk}
+                    className="mono"
+                    style={{
+                      fontSize: 10,
+                      fontWeight: 700,
+                      padding: '2px 7px',
+                      borderRadius: 999,
+                      background: 'rgba(11, 14, 20, 0.65)',
+                      border: `1px solid ${archetype.accent}44`,
+                      color: '#f1f5f9',
+                    }}
+                  >
+                    {perk}
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {signatureStatItem && (
+            <div
+              style={{
+                textAlign: 'right',
+                padding: '6px 11px',
+                borderRadius: 10,
+                background: 'rgba(11, 14, 20, 0.72)',
+                border: `1px solid ${archetype.accent}55`,
+                minWidth: 92,
+              }}
+            >
+              <div className="mono" style={{ fontSize: 9.5, color: 'var(--text-tertiary)', letterSpacing: '0.06em' }}>
+                SIGNATURE {signatureStatItem.code}+
+              </div>
+              <div
+                className="display"
+                style={{
+                  fontSize: 24,
+                  fontWeight: 900,
+                  fontStyle: 'italic',
+                  color: archetype.accent,
+                  lineHeight: 1.05,
+                }}
+              >
+                {signatureStatItem.score}
+              </div>
+              <div className="mono" style={{ fontSize: 10.5, color: '#e2e8f0', fontWeight: 600 }}>
+                {signatureStatItem.realValue}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Monthly Archive Switcher + Live Progress Delta */}
