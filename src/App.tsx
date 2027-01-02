@@ -102,6 +102,7 @@ import {
   computeRiderCardStats,
   upsertMonthlyRiderSnapshot,
 } from './services/fitness/riderCardEngine';
+import { computeAiFtpAndDailyReadiness } from './services/fitness/aiFtpEngine';
 import { SWISS_CLASSIC_ROUTES } from './data/swissClassicRoutes';
 import type { User } from 'firebase/auth';
 import type {
@@ -1301,6 +1302,18 @@ export default function App() {
     [gamificationSummary]
   );
 
+  const aiFtpEstimate = useMemo(
+    () =>
+      computeAiFtpAndDailyReadiness({
+        profile,
+        activities: mergedActivities,
+        whoopHistory,
+        formSummary,
+        todayIso,
+      }),
+    [profile, mergedActivities, whoopHistory, formSummary, todayIso]
+  );
+
   const handleSaveMonthlyRiderSnapshot = useCallback((snapshot: RiderCardMonthlySnapshot) => {
     setProfile((prev) => ({
       ...prev,
@@ -2079,6 +2092,7 @@ export default function App() {
               plannedWeeks={plannedWeeks}
               activities={mergedActivities}
               gamification={gamificationSummary}
+              aiFtp={aiFtpEstimate}
               rebalanceSuggestion={rebalanceSuggestion}
               onAcceptRebalance={() => {
                 setRebalanceCurrentWeekEasy(true);
@@ -2090,6 +2104,7 @@ export default function App() {
                   { type: 'adjust_workout_intensity', day: todayKey, deltaPct, reason: 'WHOOP Morgen-Briefing' },
                 ]);
               }}
+              onAdoptAiFtp={(nextFtp) => handleProfileUpdate({ ...profile, ftp: nextFtp }, 'coach')}
               onSaveMonthlySnapshot={handleSaveMonthlyRiderSnapshot}
               onStartWorkout={handleStartWorkout}
               onNavigate={setActiveTab}
@@ -2295,11 +2310,13 @@ export default function App() {
                 activities={mergedActivities}
                 activityFeedback={activityFeedback}
                 gamification={gamificationSummary}
+                aiFtp={aiFtpEstimate}
                 openGamificationOnMount={openGamificationPanel}
                 onConsumedOpenGamification={() => setOpenGamificationPanel(false)}
                 onGenerateActivityFeedback={handleGenerateActivityFeedback}
                 onDeleteActivity={handleDeleteActivity}
                 onUpdateProfile={handleProfileUpdate}
+                onAdoptAiFtp={(nextFtp) => handleProfileUpdate({ ...profile, ftp: nextFtp }, 'coach')}
                 onSaveMonthlySnapshot={handleSaveMonthlyRiderSnapshot}
                 onAdoptTierGoal={(goalStatement, targetFtp) =>
                   setSeasonPlan((prev) => ({

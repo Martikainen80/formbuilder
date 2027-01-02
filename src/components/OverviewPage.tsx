@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { getRecoveryTier } from '../data/mockData';
 import { PHASE_META, SEASON_FOCUS_META } from '../services/fitness/pmcEngine';
+import type { AiFtpEstimate } from '../services/fitness/aiFtpEngine';
 import type { GamificationSummary } from '../services/gamification/gamificationEngine';
 import type {
   FormSummary,
@@ -52,10 +53,12 @@ interface OverviewPageProps {
   plannedWeeks?: PlannedWeek[];
   activities: RideActivity[];
   gamification?: GamificationSummary;
+  aiFtp?: AiFtpEstimate;
   rebalanceSuggestion?: RebalanceSuggestion | null;
   onAcceptRebalance?: () => void;
   onDismissRebalance?: () => void;
   onAdjustTodayWorkout?: (deltaPct: number) => void;
+  onAdoptAiFtp?: (nextFtp: number) => void;
   onSaveMonthlySnapshot?: (snapshot: RiderCardMonthlySnapshot) => void;
   onStartWorkout: (workout: StructuredWorkout) => void;
   onNavigate: (tab: NavTab) => void;
@@ -118,10 +121,12 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   plannedWeeks = [],
   activities,
   gamification,
+  aiFtp,
   rebalanceSuggestion,
   onAcceptRebalance,
   onDismissRebalance,
   onAdjustTodayWorkout,
+  onAdoptAiFtp,
   onSaveMonthlySnapshot,
   onStartWorkout,
   onNavigate,
@@ -130,6 +135,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   const [showScienceInfo, setShowScienceInfo] = useState(false);
   const [showWeeklyReview, setShowWeeklyReview] = useState(false);
   const [briefingAdjusted, setBriefingAdjusted] = useState(false);
+  const [aiFtpDismissed, setAiFtpDismissed] = useState(false);
   const [todayMeta] = useState(getTodayDateMeta);
   const { todayIso, todayKey, todayOrderIdx } = todayMeta;
   const hasWhoopData = whoopHistory.length > 0;
@@ -452,6 +458,24 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                   <div className="zwift-stat-chip">
                     {profile.ftp} W <span>{wkg} W/kg · {profile.weightKg.toFixed(1)} kg</span>
                   </div>
+                  {aiFtp && (
+                    <div
+                      className="zwift-stat-chip"
+                      title={aiFtp.dailyReason}
+                      style={{
+                        borderColor:
+                          aiFtp.dailyStatus === 'push'
+                            ? 'rgba(34, 197, 94, 0.45)'
+                            : aiFtp.dailyStatus === 'recover'
+                            ? 'rgba(239, 68, 68, 0.45)'
+                            : aiFtp.dailyStatus === 'moderate'
+                            ? 'rgba(245, 158, 11, 0.45)'
+                            : undefined,
+                      }}
+                    >
+                      ~{aiFtp.dailyFtpWatts} W <span>TAGES-FTP · {aiFtp.dailyReadinessPct} %</span>
+                    </div>
+                  )}
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
@@ -553,6 +577,24 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                   <div className="zwift-stat-chip">
                     {profile.ftp} W <span>FTP · {wkg} W/kg</span>
                   </div>
+                  {aiFtp && (
+                    <div
+                      className="zwift-stat-chip"
+                      title={aiFtp.dailyReason}
+                      style={{
+                        borderColor:
+                          aiFtp.dailyStatus === 'push'
+                            ? 'rgba(34, 197, 94, 0.45)'
+                            : aiFtp.dailyStatus === 'recover'
+                            ? 'rgba(239, 68, 68, 0.45)'
+                            : aiFtp.dailyStatus === 'moderate'
+                            ? 'rgba(245, 158, 11, 0.45)'
+                            : undefined,
+                      }}
+                    >
+                      ~{aiFtp.dailyFtpWatts} W <span>TAGES-FTP · {aiFtp.dailyReadinessPct} %</span>
+                    </div>
+                  )}
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
@@ -754,6 +796,51 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
         onSaveMonthlySnapshot={onSaveMonthlySnapshot}
       />
 
+      {/* AI-eFTP Trend Recommendation Banner (only shown when confidence is medium/high & delta >= ±5W) */}
+      {aiFtp && aiFtp.shouldRecommendUpdate && !aiFtpDismissed && onAdoptAiFtp && (
+        <div
+          className="notice-banner"
+          style={{
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 12,
+            borderColor: 'rgba(252, 103, 25, 0.45)',
+            background: 'linear-gradient(135deg, rgba(252, 103, 25, 0.12), rgba(15, 23, 42, 0.85))',
+          }}
+        >
+          <div style={{ flex: '1 1 280px', minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 3 }}>
+              <strong style={{ color: '#fb923c' }}>
+                AI-eFTP Check: ~{aiFtp.estimatedFtp} W ({aiFtp.deltaWatts > 0 ? `+${aiFtp.deltaWatts}` : aiFtp.deltaWatts} W)
+              </strong>
+              <span className="tag mono" style={{ fontSize: 10 }}>
+                {aiFtp.confidenceLabel} · {aiFtp.qualifyingRidesCount} Fahrten
+              </span>
+            </div>
+            <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+              {aiFtp.trendReason}
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-accent btn-sm"
+              onClick={() => onAdoptAiFtp(aiFtp.estimatedFtp)}
+            >
+              Auf {aiFtp.estimatedFtp} W übernehmen
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => setAiFtpDismissed(true)}
+            >
+              Später
+            </button>
+          </div>
+        </div>
+      )}
+
       {rebalanceSuggestion && !rebalanceSuggestion.applied && (
         <div className="notice-banner warn" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
           <div>
@@ -803,18 +890,27 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                 </span>
               </div>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                {!isTodayDone && morningBriefing.recommendedDeltaPct !== null && onAdjustTodayWorkout && !briefingAdjusted && (
-                  <button
-                    type="button"
-                    className="btn btn-accent btn-sm"
-                    onClick={() => {
-                      onAdjustTodayWorkout(morningBriefing.recommendedDeltaPct!);
-                      setBriefingAdjusted(true);
-                    }}
-                  >
-                    Heute {morningBriefing.recommendedDeltaPct} % leichter
-                  </button>
-                )}
+                {!isTodayDone &&
+                  onAdjustTodayWorkout &&
+                  !briefingAdjusted &&
+                  (() => {
+                    const delta =
+                      morningBriefing.recommendedDeltaPct ??
+                      (aiFtp && aiFtp.suggestedTodayDeltaPct !== 0 ? aiFtp.suggestedTodayDeltaPct : null);
+                    if (delta === null || delta === 0) return null;
+                    return (
+                      <button
+                        type="button"
+                        className="btn btn-accent btn-sm"
+                        onClick={() => {
+                          onAdjustTodayWorkout(delta);
+                          setBriefingAdjusted(true);
+                        }}
+                      >
+                        {delta > 0 ? `Heute +${delta} % Push` : `Heute ${delta} % leichter`}
+                      </button>
+                    );
+                  })()}
                 {!isTodayDone && briefingAdjusted && (
                   <span className="tag tag-green" style={{ fontSize: 11.5 }}>
                     ✓ Heute angepasst

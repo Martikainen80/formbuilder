@@ -1,6 +1,7 @@
 import { getGenerativeModel } from 'firebase/ai';
 import { ai, isFirebaseConfigured } from '../firebase/client';
 import { PHASE_META, SEASON_FOCUS_META } from '../fitness/pmcEngine';
+import { computeAiFtpAndDailyReadiness } from '../fitness/aiFtpEngine';
 import { evaluateFitnessProfile } from '../fitness/physiologyEngine';
 import type {
   CoachMemoryNote,
@@ -369,6 +370,13 @@ function buildHumanCoachSystemPrompt(ctx: CoachContext): string {
     now.getDate()
   ).padStart(2, '0')}`;
   const nowTimeDe = now.toLocaleTimeString('de-CH', { hour: '2-digit', minute: '2-digit' });
+  const aiFtp = computeAiFtpAndDailyReadiness({
+    profile: ctx.profile,
+    activities: ctx.recentActivities,
+    whoopHistory: ctx.whoopHistory,
+    formSummary: ctx.formSummary,
+    todayIso,
+  });
 
   return `Du bist der persönliche WorldTour-Radsport-Coach des Athleten in der App "FormBuilder".
 
@@ -391,6 +399,8 @@ ${memoryStr}${ctx.gamificationHint ? `\n\n${ctx.gamificationHint}` : ''}
 AKTUELLE ECHTZEIT-DATEN DEINES ATHLETEN:
 - HEUTIGES DATUM & UHRZEIT: ${weekdayLong} (${weekdayShort}), ${todayDateDe}, ${nowTimeDe} Uhr (Schweizer Zeit). Nutze immer exakt dieses heutige Datum und diesen Wochentag!
 - Profil: FTP ${ctx.profile.ftp} W, Gewicht ${ctx.profile.weightKg} kg (${fitEval.ftpWkg} W/kg), Grösse ${ctx.profile.heightCm} cm, Max-HF ${ctx.profile.maxHr} bpm, Ruhepuls-Baseline ${ctx.profile.restingHrBaseline} bpm.
+- AI-eFTP-Trend (42 Tage): ~${aiFtp.estimatedFtp} W (${aiFtp.deltaWatts >= 0 ? `+${aiFtp.deltaWatts}` : aiFtp.deltaWatts} W vs. Profil, Konfidenz: ${aiFtp.confidenceLabel}, ${aiFtp.qualifyingRidesCount} Watt+Puls-Fahrten${aiFtp.avgEf ? `, Ø EF ${aiFtp.avgEf} W/bpm` : ''}). ${aiFtp.trendReason} ${aiFtp.calibrationNote}
+- Heutige Tages-Abrufbarkeit (nur für heute): ~${aiFtp.dailyFtpWatts} W (${aiFtp.dailyReadinessPct} % — ${aiFtp.dailyLabel}). ${aiFtp.dailyReason}
 - Leistungsstufe (Coggan): ${fitEval.currentTier.name} (Stufe ${fitEval.currentTier.level}/7), Fahrertyp: ${fitEval.riderType}. Nächste Stufe: ${
     fitEval.nextTier ? `${fitEval.nextTier.name} (+${fitEval.wattsNeededForNext} W FTP oder -${fitEval.kgLossNeededForNext} kg)` : 'Top-Stufe'
   }.

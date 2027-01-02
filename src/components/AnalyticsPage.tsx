@@ -22,6 +22,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { evaluateFitnessProfile, getKarvonenHrZones } from '../services/fitness/physiologyEngine';
+import type { AiFtpEstimate } from '../services/fitness/aiFtpEngine';
 import { getRpeLabel } from '../services/coach/coachInsights';
 import type { GamificationSummary } from '../services/gamification/gamificationEngine';
 import type {
@@ -45,11 +46,13 @@ interface AnalyticsPageProps {
   activities: RideActivity[];
   activityFeedback: Record<string, string>;
   gamification?: GamificationSummary;
+  aiFtp?: AiFtpEstimate;
   openGamificationOnMount?: boolean;
   onConsumedOpenGamification?: () => void;
   onGenerateActivityFeedback: (activity: RideActivity) => Promise<void>;
   onDeleteActivity?: (activityId: string) => void;
   onUpdateProfile: (next: RiderProfile) => void;
+  onAdoptAiFtp?: (nextFtp: number) => void;
   onSaveMonthlySnapshot?: (snapshot: RiderCardMonthlySnapshot) => void;
   onAdoptTierGoal: (goalStatement: string, targetFtp: number) => void;
   stravaLiveConnected?: boolean;
@@ -143,11 +146,13 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
   activities,
   activityFeedback,
   gamification,
+  aiFtp,
   openGamificationOnMount,
   onConsumedOpenGamification,
   onGenerateActivityFeedback,
   onDeleteActivity,
   onUpdateProfile,
+  onAdoptAiFtp,
   onSaveMonthlySnapshot,
   onAdoptTierGoal,
   stravaLiveConnected = false,
@@ -915,6 +920,186 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
           </div>
         </div>
       </section>
+
+      {/* 1A-2. AI-eFTP TREND (4-6 WOCHEN) & HEUTIGE TAGES-ABRUFBARKIET */}
+      {aiFtp && (
+        <section
+          className="surface-card"
+          aria-label="AI-eFTP Check und Tages-Abrufbarkeit"
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(min(290px, 100%), 1fr))',
+            gap: 14,
+            borderColor: aiFtp.shouldRecommendUpdate
+              ? 'rgba(252, 103, 25, 0.45)'
+              : 'rgba(56, 189, 248, 0.25)',
+            background: aiFtp.shouldRecommendUpdate
+              ? 'linear-gradient(135deg, rgba(252, 103, 25, 0.08), var(--bg-surface))'
+              : 'linear-gradient(135deg, rgba(56, 189, 248, 0.05), var(--bg-surface))',
+          }}
+        >
+          {/* Left: 4-6 Week AI-eFTP Physiological Trend */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, justifyContent: 'space-between' }}>
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                <span className="card-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 15 }}>
+                  <Sparkles size={15} color="#fc6719" />
+                  AI-eFTP Check (4–6 Wochen)
+                </span>
+                <span
+                  className={`tag mono ${
+                    aiFtp.confidence === 'high'
+                      ? 'tag-green'
+                      : aiFtp.confidence === 'medium'
+                      ? 'tag-blue'
+                      : ''
+                  }`}
+                  style={{ fontSize: 10.5 }}
+                >
+                  {aiFtp.confidenceLabel} · {aiFtp.qualifyingRidesCount} Fahrten
+                </span>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap', marginTop: 8 }}>
+                <span className="mono" style={{ fontSize: 28, fontWeight: 800, color: '#ffffff' }}>
+                  ~{aiFtp.estimatedFtp} W
+                </span>
+                <span
+                  className="mono"
+                  style={{
+                    fontSize: 13,
+                    fontWeight: 700,
+                    color:
+                      aiFtp.deltaWatts >= 5
+                        ? '#4ade80'
+                        : aiFtp.deltaWatts <= -5
+                        ? '#f59e0b'
+                        : '#38bdf8',
+                  }}
+                >
+                  {aiFtp.deltaWatts > 0
+                    ? `+${aiFtp.deltaWatts} W vs. Profil (${aiFtp.profileFtp} W)`
+                    : aiFtp.deltaWatts < 0
+                    ? `${aiFtp.deltaWatts} W vs. Profil (${aiFtp.profileFtp} W)`
+                    : `Exakt auf Profil-FTP (${aiFtp.profileFtp} W) ✓`}
+                </span>
+              </div>
+
+              <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', margin: '6px 0 0', lineHeight: 1.5 }}>
+                {aiFtp.trendReason}
+              </p>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)', lineHeight: 1.4 }}>
+                {aiFtp.calibrationNote}
+              </div>
+
+              {onAdoptAiFtp && aiFtp.confidence !== 'low' && Math.abs(aiFtp.deltaWatts) >= 4 && (
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${aiFtp.shouldRecommendUpdate ? 'btn-accent' : 'btn-secondary'}`}
+                    onClick={() => onAdoptAiFtp(aiFtp.estimatedFtp)}
+                  >
+                    <Check size={13} />
+                    Profil-FTP auf {aiFtp.estimatedFtp} W übernehmen
+                  </button>
+                  <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
+                    Aktualisiert deine Trainingszonen — alte Fahrten bleiben unverändert.
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Right: Daily Callable FTP (Today Only — never mutates Profile FTP) */}
+          <div
+            style={{
+              padding: '12px 14px',
+              borderRadius: 12,
+              background: 'var(--bg-canvas)',
+              border:
+                aiFtp.dailyStatus === 'push'
+                  ? '1px solid rgba(34, 197, 94, 0.42)'
+                  : aiFtp.dailyStatus === 'recover'
+                  ? '1px solid rgba(239, 68, 68, 0.42)'
+                  : aiFtp.dailyStatus === 'moderate'
+                  ? '1px solid rgba(245, 158, 11, 0.42)'
+                  : '1px solid var(--border-subtle)',
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'space-between',
+              gap: 8,
+            }}
+          >
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 700 }}>
+                  <Zap
+                    size={14}
+                    color={
+                      aiFtp.dailyStatus === 'push'
+                        ? '#4ade80'
+                        : aiFtp.dailyStatus === 'recover'
+                        ? '#f87171'
+                        : aiFtp.dailyStatus === 'moderate'
+                        ? '#fbbf24'
+                        : '#38bdf8'
+                    }
+                  />
+                  Heutige Tages-FTP (nur für heute)
+                </span>
+                <span
+                  className={`tag mono ${
+                    aiFtp.dailyStatus === 'push'
+                      ? 'tag-green'
+                      : aiFtp.dailyStatus === 'recover'
+                      ? 'tag-red'
+                      : aiFtp.dailyStatus === 'moderate'
+                      ? 'tag-amber'
+                      : 'tag-blue'
+                  }`}
+                  style={{ fontSize: 10.5 }}
+                >
+                  {aiFtp.dailyLabel}
+                </span>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, marginTop: 8 }}>
+                <span
+                  className="mono"
+                  style={{
+                    fontSize: 28,
+                    fontWeight: 800,
+                    color:
+                      aiFtp.dailyStatus === 'push'
+                        ? '#4ade80'
+                        : aiFtp.dailyStatus === 'recover'
+                        ? '#f87171'
+                        : aiFtp.dailyStatus === 'moderate'
+                        ? '#fbbf24'
+                        : '#38bdf8',
+                  }}
+                >
+                  ~{aiFtp.dailyFtpWatts} W
+                </span>
+                <span className="mono" style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
+                  ({(aiFtp.dailyFtpWatts / Math.max(40, profile.weightKg)).toFixed(2)} W/kg · {aiFtp.dailyReadinessPct} %)
+                </span>
+              </div>
+
+              <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', margin: '6px 0 0', lineHeight: 1.5 }}>
+                {aiFtp.dailyReason}
+              </p>
+            </div>
+
+            <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
+              Richtwert für heute aus WHOOP + Ermüdung (TSB) — deine Profil-FTP ({aiFtp.profileFtp} W) bleibt stabil.
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* 1B. FIFA ULTIMATE TEAM STYLE PRO RIDER CARD (DIGITAL TWIN + 6 LIVE STATS) */}
       <ProRiderCard
