@@ -260,11 +260,13 @@ export const CoachPage: React.FC<CoachPageProps> = ({
   useEffect(() => {
     if (initialDraft && initialDraft.trim().length > 0) {
       const draftText = initialDraft;
-      onClearInitialDraft?.();
       const timer = window.setTimeout(() => {
         setInput(draftText);
-        textareaRef.current?.focus();
-      }, 40);
+        onClearInitialDraft?.();
+        if (typeof window !== 'undefined' && window.innerWidth > 980) {
+          textareaRef.current?.focus();
+        }
+      }, 20);
       return () => window.clearTimeout(timer);
     }
   }, [initialDraft, onClearInitialDraft]);

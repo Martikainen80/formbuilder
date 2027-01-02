@@ -21,26 +21,40 @@ import {
   INITIAL_WORKOUTS,
 } from './data/mockData';
 import type { LiveRideSummary } from './components/CockpitPage';
+import { isChunkLoadError, tryOneTimeChunkReload } from './components/AppErrorBoundary';
 import { LoginScreen } from './components/LoginScreen';
 import { OverviewPage } from './components/OverviewPage';
 import { isFirebaseConfigured } from './services/firebase/client';
 
-const AnalyticsPage = lazy(() =>
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  factory: () => Promise<{ default: T }>
+) {
+  return lazy(() =>
+    factory().catch((err) => {
+      if (isChunkLoadError(err) && tryOneTimeChunkReload()) {
+        return new Promise<{ default: T }>(() => {});
+      }
+      throw err;
+    })
+  );
+}
+
+const AnalyticsPage = lazyWithRetry(() =>
   import('./components/AnalyticsPage').then((m) => ({ default: m.AnalyticsPage }))
 );
-const CoachPage = lazy(() =>
+const CoachPage = lazyWithRetry(() =>
   import('./components/CoachPage').then((m) => ({ default: m.CoachPage }))
 );
-const CockpitPage = lazy(() =>
+const CockpitPage = lazyWithRetry(() =>
   import('./components/CockpitPage').then((m) => ({ default: m.CockpitPage }))
 );
-const PlanPage = lazy(() =>
+const PlanPage = lazyWithRetry(() =>
   import('./components/PlanPage').then((m) => ({ default: m.PlanPage }))
 );
-const RoutesPage = lazy(() =>
+const RoutesPage = lazyWithRetry(() =>
   import('./components/RoutesPage').then((m) => ({ default: m.RoutesPage }))
 );
-const SettingsPage = lazy(() =>
+const SettingsPage = lazyWithRetry(() =>
   import('./components/SettingsPage').then((m) => ({ default: m.SettingsPage }))
 );
 import { calculatePmcAndForm } from './services/fitness/pmcEngine';
@@ -1819,6 +1833,12 @@ export default function App() {
   useEffect(() => {
     completeGoogleRedirectIfPending();
   }, []);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, [activeTab]);
 
   const handleGoogleLogin = async () => {
     setAuthError(null);
