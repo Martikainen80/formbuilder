@@ -1501,3 +1501,14 @@ button {
 .spin {
   animation: fbSpin 1s linear infinite;
 }
+
+.mobile-kino-hud {
+  overscroll-behavior: none;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.mobile-kino-hud button {
+  touch-action: manipulation;
+}

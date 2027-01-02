@@ -245,6 +245,36 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
   const [snappedRoute, setSnappedRoute] = useState<VirtualRoute>(route);
   const [weather, setWeather] = useState<LiveLocationWeather | null>(null);
   const [cameraPaused, setCameraPaused] = useState(false);
+  const [mobileTab, setMobileTab] = useState<'split' | 'data' | 'phases'>('split');
+  const [viewport, setViewport] = useState<{ width: number; height: number }>(() =>
+    typeof window !== 'undefined'
+      ? { width: window.innerWidth, height: window.innerHeight }
+      : { width: 1280, height: 800 }
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncViewport = () => {
+      const vv = window.visualViewport;
+      setViewport({
+        width: Math.round(vv?.width ?? window.innerWidth),
+        height: Math.round(vv?.height ?? window.innerHeight),
+      });
+    };
+    window.addEventListener('resize', syncViewport);
+    window.addEventListener('orientationchange', syncViewport);
+    window.visualViewport?.addEventListener('resize', syncViewport);
+    return () => {
+      window.removeEventListener('resize', syncViewport);
+      window.removeEventListener('orientationchange', syncViewport);
+      window.visualViewport?.removeEventListener('resize', syncViewport);
+    };
+  }, []);
+
+  // Dedicated Smartphone HUD: activates automatically in Phone Landscape (short viewport height) OR Phone Portrait
+  const isPhoneLandscape = kinoHud && viewport.height <= 540 && viewport.width > viewport.height;
+  const isPhonePortrait = kinoHud && viewport.width <= 720 && viewport.height >= viewport.width;
+  const isMobileKinoHud = isPhoneLandscape || isPhonePortrait;
 
   const toggle3DMode = () => {
     setFallback3dNote(null);
@@ -428,7 +458,7 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
 
     const start = activeRoute.points[0] ?? { lat: 46.556, lng: 8.567 };
 
-    if (!mapInstanceRef.current) {
+    if (!mapInstanceRef.current || mapInstanceRef.current.getDiv?.() !== mapContainerRef.current) {
       mapInstanceRef.current = new gmaps.Map(mapContainerRef.current, {
         center: { lat: start.lat, lng: start.lng },
         zoom: fixedZoom,
@@ -502,7 +532,18 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     map.setTilt(45);
     manualPanUntilRef.current = 0;
     setCameraPaused(false);
-  }, [mapsReady, showMap, activeRoute]);
+  }, [mapsReady, showMap, activeRoute, isMobileKinoHud]);
+
+  // Trigger Google Maps tile redraw cleanly after smartphone rotation or mobile HUD tab switch
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    const gmaps = (window as any).google?.maps;
+    if (!map || !gmaps?.event) return;
+    const timer = window.setTimeout(() => {
+      gmaps.event.trigger(map, 'resize');
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [isMobileKinoHud, mobileTab, viewport.width, viewport.height, kinoHud]);
 
   // Apply manual zoom changes only when the user explicitly clicks + / -
   useEffect(() => {
@@ -794,9 +835,9 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
       completedPolyline3dRef.current = null;
       riderMarker3dRef.current = null;
     };
-    // Intentionally re-init only when 3D mode toggles or activeRoute changes
+    // Intentionally re-init only when 3D mode toggles, layout switches, or activeRoute changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mapsReady, use3DActive, activeRoute]);
+  }, [mapsReady, use3DActive, activeRoute, isMobileKinoHud]);
 
   // Smooth, damped Tour-de-France Helicopter camera follow in 3D (constant range, silky heading sweep)
   useEffect(() => {
@@ -926,6 +967,1095 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
     hudWorkout && hudWorkout.intervalDurationSec > 0
       ? Math.min(100, Math.round((hudWorkout.intervalElapsedSec / hudWorkout.intervalDurationSec) * 100))
       : 0;
+
+  // ==================== DEDICATED SMARTPHONE QUERFORMAT (LANDSCAPE) & PORTRAIT HUD ====================
+  if (isMobileKinoHud && hudTelemetry) {
+    const activeTab = !showStructuredHud && mobileTab === 'phases' ? 'split' : mobileTab;
+    const hrGuardLowered = hudTelemetry.ergBiasPct !== undefined && hudTelemetry.ergBiasPct < 100;
+    const hasErgBias = hudTelemetry.ergBiasPct !== undefined && hudTelemetry.ergBiasPct !== 100;
+    const onPowerTarget =
+      showStructuredHud &&
+      hudTelemetry.targetWatts > 0 &&
+      Math.abs(hudTelemetry.powerWatts - hudTelemetry.targetWatts) <=
+        Math.max(10, hudTelemetry.targetWatts * 0.06);
+    const onCadenceTarget =
+      showStructuredHud &&
+      Boolean(hudWorkout?.targetCadenceRpm) &&
+      Math.abs(hudTelemetry.cadenceRpm - (hudWorkout?.targetCadenceRpm ?? 0)) <= 5;
+    const activeZoneColor = activeInterval ? getZoneColor(activeInterval.zone) : '#fc6719';
+    const showRightPane = activeTab !== 'data';
+    const showMapInsideRight = activeTab === 'split' && showMap;
+
+    const renderMobilePhasesList = () => {
+      if (!showStructuredHud || !hudWorkout) return null;
+      return (
+        <div
+          style={{
+            flex: '1 1 0%',
+            minHeight: 0,
+            borderRadius: 12,
+            background: 'rgba(14, 17, 23, 0.94)',
+            border: '1px solid rgba(255,255,255,0.1)',
+            display: 'flex',
+            flexDirection: 'column',
+            overflow: 'hidden',
+          }}
+        >
+          <div
+            style={{
+              padding: '6px 10px',
+              borderBottom: '1px solid rgba(255,255,255,0.08)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              fontSize: 11,
+              fontWeight: 700,
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {hudWorkout.workoutTitle}
+            </span>
+            <span className="mono" style={{ color: '#38bdf8' }}>
+              {hudWorkout.workoutProgressPct}%
+            </span>
+          </div>
+          <div style={{ height: 3, background: 'rgba(255,255,255,0.08)', flexShrink: 0 }}>
+            <div
+              style={{
+                width: `${hudWorkout.workoutProgressPct}%`,
+                height: '100%',
+                background: 'linear-gradient(90deg, #38bdf8 0%, #4ade80 100%)',
+              }}
+            />
+          </div>
+          <div
+            style={{
+              flex: 1,
+              overflowY: 'auto',
+              padding: '5px 7px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 4,
+            }}
+          >
+            {hudWorkout.intervals.map((iv, idx) => {
+              const isDone = idx < hudWorkout.activeIntervalIndex;
+              const isActive = idx === hudWorkout.activeIntervalIndex;
+              const ivWatts = Math.round(hudWorkout.ftp * iv.targetFtpPct);
+              const hasRamp =
+                iv.startFtpPct !== undefined &&
+                iv.endFtpPct !== undefined &&
+                Math.abs(iv.startFtpPct - iv.endFtpPct) >= 0.03;
+              const ivStartWatts = hasRamp ? Math.round(hudWorkout.ftp * iv.startFtpPct!) : ivWatts;
+              const ivEndWatts = hasRamp ? Math.round(hudWorkout.ftp * iv.endFtpPct!) : ivWatts;
+              const zCol = getZoneColor(iv.zone);
+              const starVal = hudWorkout.intervalStars?.[idx];
+              return (
+                <div
+                  key={iv.id}
+                  className="mono"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 6,
+                    padding: '5px 8px',
+                    borderRadius: 8,
+                    fontSize: 11,
+                    background: isActive
+                      ? `${zCol}26`
+                      : isDone
+                      ? starVal && starVal >= 1
+                        ? 'rgba(251, 191, 36, 0.12)'
+                        : 'rgba(34, 197, 94, 0.08)'
+                      : 'rgba(255,255,255,0.03)',
+                    border: isActive
+                      ? `1px solid ${zCol}`
+                      : '1px solid rgba(255,255,255,0.06)',
+                    opacity: isDone ? 0.8 : 1,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                    <span
+                      style={{
+                        width: 5,
+                        height: 16,
+                        borderRadius: 3,
+                        background: isDone ? (starVal && starVal >= 1 ? '#fbbf24' : '#22c55e') : zCol,
+                        flexShrink: 0,
+                      }}
+                    />
+                    <div style={{ minWidth: 0 }}>
+                      <div
+                        style={{
+                          color: isActive ? '#ffffff' : 'var(--text-primary)',
+                          fontWeight: isActive ? 700 : 500,
+                          whiteSpace: 'nowrap',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                        }}
+                      >
+                        {isDone
+                          ? starVal === 1
+                            ? '★ '
+                            : starVal === 0.5
+                            ? '½★ '
+                            : '✓ '
+                          : isActive
+                          ? '▶ '
+                          : ''}
+                        {iv.name}
+                      </div>
+                      <div style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>
+                        {formatClock(iv.durationSec)}
+                        {iv.cadenceTarget ? ` · ${iv.cadenceTarget} rpm` : ''}
+                      </div>
+                    </div>
+                  </div>
+                  <strong
+                    style={{
+                      color:
+                        isDone && starVal && starVal >= 0.5
+                          ? '#fbbf24'
+                          : isActive
+                          ? zCol
+                          : 'var(--text-secondary)',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {hasRamp ? `${ivStartWatts}→${ivEndWatts} W` : `${ivWatts} W`}
+                  </strong>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      );
+    };
+
+    const renderCompactElevationSvg = () => (
+      <div
+        style={{
+          padding: '6px 8px 4px',
+          borderRadius: 10,
+          background: 'rgba(14, 17, 23, 0.92)',
+          border: '1px solid rgba(255,255,255,0.08)',
+        }}
+      >
+        <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: 48, display: 'block' }}>
+          {coloredSegments.map((seg, idx) => (
+            <g key={idx}>
+              <path d={seg.poly} fill={seg.color} fillOpacity="0.28" />
+              <path d={seg.line} fill="none" stroke={seg.color} strokeWidth="2.4" />
+            </g>
+          ))}
+          <line
+            x1={riderSvg.x}
+            y1={0}
+            x2={riderSvg.x}
+            y2={H}
+            stroke="rgba(255,255,255,0.45)"
+            strokeDasharray="3 3"
+          />
+          <circle cx={riderSvg.x} cy={riderSvg.y} r="5.5" fill="#38bdf8" stroke="#ffffff" strokeWidth="2" />
+        </svg>
+        <div
+          className="mono"
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            fontSize: 10,
+            color: 'var(--text-tertiary)',
+            marginTop: 2,
+          }}
+        >
+          <span>{endlessPos.routeDistKm.toFixed(1)} / {activeRoute.distanceKm} km</span>
+          <span>{currentPoint.eleM} m ü. M.</span>
+        </div>
+      </div>
+    );
+
+    return (
+      <div
+        className="mobile-kino-hud"
+        style={{
+          position: 'fixed',
+          inset: 0,
+          height: '100dvh',
+          zIndex: 1000,
+          background: '#090b0f',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
+          paddingTop: 'env(safe-area-inset-top)',
+          paddingBottom: 'env(safe-area-inset-bottom)',
+          paddingLeft: 'env(safe-area-inset-left)',
+          paddingRight: 'env(safe-area-inset-right)',
+        }}
+      >
+        {/* 1. ULTRA-SLIM SINGLE-ROW TOP BAR */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            padding: '5px 10px',
+            background: 'rgba(13, 16, 22, 0.96)',
+            borderBottom: '1px solid rgba(255,255,255,0.09)',
+            flexShrink: 0,
+            minHeight: 38,
+          }}
+        >
+          {/* Left: Route + Grade */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: '1 1 0%' }}>
+            <strong
+              style={{
+                fontSize: 12.5,
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                color: '#f8fafc',
+              }}
+            >
+              {activeRoute.name}
+            </strong>
+            <span
+              className="mono"
+              style={{
+                fontSize: 10.5,
+                fontWeight: 700,
+                padding: '1px 6px',
+                borderRadius: 999,
+                background: `${gradeBadgeColor}22`,
+                color: gradeBadgeColor,
+                border: `1px solid ${gradeBadgeColor}55`,
+                flexShrink: 0,
+              }}
+            >
+              {currentGradePct >= 0 ? `+${currentGradePct.toFixed(1)}%` : `${currentGradePct.toFixed(1)}%`}
+            </span>
+          </div>
+
+          {/* Center: Instant View Tabs (Split / Daten / Phasen) */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+            <button
+              type="button"
+              className={`btn btn-sm ${activeTab === 'split' ? 'btn-accent' : 'btn-ghost'}`}
+              style={{ padding: '3px 8px', fontSize: 11 }}
+              onClick={() => setMobileTab('split')}
+            >
+              Split
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${activeTab === 'data' ? 'btn-accent' : 'btn-ghost'}`}
+              style={{ padding: '3px 8px', fontSize: 11 }}
+              onClick={() => setMobileTab('data')}
+            >
+              Daten
+            </button>
+            {showStructuredHud && (
+              <button
+                type="button"
+                className={`btn btn-sm ${activeTab === 'phases' ? 'btn-accent' : 'btn-ghost'}`}
+                style={{ padding: '3px 8px', fontSize: 11 }}
+                onClick={() => setMobileTab('phases')}
+              >
+                Phasen
+              </button>
+            )}
+          </div>
+
+          {/* Right: 2D/3D + Map Toggle + Exit */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+            {activeTab === 'split' && showMap && (
+              <button
+                type="button"
+                className={`btn btn-sm ${use3DActive ? 'btn-accent' : 'btn-secondary'}`}
+                style={{ padding: '3px 7px', fontSize: 10.5 }}
+                onClick={toggle3DMode}
+                title="Zwischen 2D-Satellitenkarte und 3D-Helikopter umschalten"
+              >
+                {use3DActive ? '3D' : '2D'}
+              </button>
+            )}
+            {activeTab === 'split' && (
+              <button
+                type="button"
+                className={`btn btn-sm ${effectiveView === 'satellite' ? 'btn-secondary' : 'btn-ghost'}`}
+                style={{ padding: '3px 7px', fontSize: 10.5 }}
+                onClick={() => onChangeViewMode(effectiveView === 'satellite' ? 'off' : 'satellite')}
+                title={effectiveView === 'satellite' ? 'Karte ausblenden' : 'Karte einblenden'}
+              >
+                {effectiveView === 'satellite' ? <Globe2 size={12} /> : <EyeOff size={12} />}
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              style={{ padding: '3px 8px', fontSize: 11 }}
+              onClick={() => onChangeKinoHud(false)}
+              title="HUD-Vollbild verlassen"
+            >
+              <Minimize2 size={12} />
+            </button>
+          </div>
+        </div>
+
+        {/* 2. NON-OVERLAPPING LIVE COACH / HF-GUARD BANNER (when speaking or warning) */}
+        {coachBannerText && (
+          <div
+            style={{
+              padding: '4px 12px',
+              background: coachBannerText.includes('HF-Guard')
+                ? 'linear-gradient(90deg, rgba(245, 158, 11, 0.28), rgba(14, 17, 23, 0.96))'
+                : 'linear-gradient(90deg, rgba(252, 103, 25, 0.24), rgba(14, 17, 23, 0.96))',
+              borderBottom: coachBannerText.includes('HF-Guard')
+                ? '1px solid rgba(245, 158, 11, 0.45)'
+                : '1px solid rgba(252, 103, 25, 0.4)',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              fontSize: 11.5,
+              fontWeight: 600,
+              color: '#f8fafc',
+              flexShrink: 0,
+            }}
+          >
+            <span
+              className="mono"
+              style={{
+                fontSize: 9.5,
+                fontWeight: 800,
+                padding: '1px 6px',
+                borderRadius: 999,
+                background: coachBannerText.includes('HF-Guard') ? '#f59e0b' : '#fc6719',
+                color: '#0b0d10',
+                flexShrink: 0,
+              }}
+            >
+              COACH
+            </span>
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {coachBannerText}
+            </span>
+          </div>
+        )}
+
+        {/* 3. MAIN WORKSPACE: 2-COLUMN LANDSCAPE (OR STACKED PORTRAIT) — ZERO OVERLAPS */}
+        <div
+          style={{
+            flex: '1 1 0%',
+            minHeight: 0,
+            display: 'flex',
+            flexDirection: isPhoneLandscape ? 'row' : 'column',
+            gap: 8,
+            padding: '6px 10px',
+            overflow: 'hidden',
+          }}
+        >
+          {/* LEFT PANE: BIKE-COMPUTER LIVE METRICS CORE */}
+          <div
+            style={{
+              flex:
+                activeTab === 'data'
+                  ? '1 1 100%'
+                  : isPhoneLandscape
+                  ? '0 0 46%'
+                  : '0 0 auto',
+              minWidth: isPhoneLandscape && activeTab !== 'data' ? 268 : 0,
+              maxWidth: isPhoneLandscape && activeTab !== 'data' ? 430 : undefined,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+              justifyContent: 'space-between',
+              minHeight: 0,
+              overflowY: activeTab === 'data' ? 'auto' : 'hidden',
+            }}
+          >
+            {/* Hero Power Card */}
+            <div
+              style={{
+                padding: isPhoneLandscape ? '7px 12px' : '10px 14px',
+                borderRadius: 12,
+                background: 'linear-gradient(145deg, rgba(252, 103, 25, 0.2), rgba(14, 17, 23, 0.96))',
+                border: '1.5px solid rgba(252, 103, 25, 0.72)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+              }}
+            >
+              <div>
+                <div className="mono" style={{ fontSize: 9.5, color: '#ff9c63', fontWeight: 700, letterSpacing: '0.07em' }}>
+                  LEISTUNG
+                </div>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: 5 }}>
+                  <span
+                    className="display"
+                    style={{
+                      fontSize: isPhoneLandscape ? 'clamp(36px, 11vh, 52px)' : 54,
+                      fontWeight: 900,
+                      fontStyle: 'italic',
+                      lineHeight: 0.92,
+                      color: '#ffffff',
+                      fontVariantNumeric: 'tabular-nums',
+                    }}
+                  >
+                    {hudTelemetry.powerWatts}
+                  </span>
+                  <span className="mono" style={{ fontSize: 13, fontWeight: 800, color: '#fc6719' }}>
+                    W
+                  </span>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
+                {showStructuredHud && hudTelemetry.targetWatts > 0 ? (
+                  <span
+                    className="mono"
+                    style={{
+                      fontSize: 12,
+                      fontWeight: 800,
+                      padding: '3px 8px',
+                      borderRadius: 8,
+                      background: onPowerTarget ? 'rgba(34, 197, 94, 0.18)' : 'rgba(255,255,255,0.06)',
+                      border: `1px solid ${onPowerTarget ? 'rgba(34, 197, 94, 0.5)' : 'rgba(255,255,255,0.14)'}`,
+                      color: onPowerTarget ? '#4ade80' : '#fbbf24',
+                    }}
+                  >
+                    Ziel {hudTelemetry.targetWatts} W
+                  </span>
+                ) : (
+                  <span className="mono" style={{ fontSize: 11.5, color: '#38bdf8', fontWeight: 700 }}>
+                    {hudTelemetry.speedKmh.toFixed(1)} km/h
+                  </span>
+                )}
+
+                {showStructuredHud && hasErgBias && (
+                  <span
+                    className="mono"
+                    style={{
+                      fontSize: 10,
+                      fontWeight: 800,
+                      padding: '2px 7px',
+                      borderRadius: 999,
+                      background: hrGuardLowered ? 'rgba(245, 158, 11, 0.24)' : 'rgba(34, 197, 94, 0.2)',
+                      border: `1px solid ${hrGuardLowered ? '#f59e0b' : '#22c55e'}`,
+                      color: hrGuardLowered ? '#fde68a' : '#86efac',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                    }}
+                  >
+                    <ShieldCheck size={11} />
+                    {hudTelemetry.ergBiasPct}%
+                    {hudTelemetry.plannedTargetWatts &&
+                    hudTelemetry.plannedTargetWatts !== hudTelemetry.targetWatts
+                      ? ` (statt ${hudTelemetry.plannedTargetWatts})`
+                      : ''}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* 3-Tile Live Metrics Row: PULS · RPM · ZEIT */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 }}>
+              {/* HR Tile */}
+              <div
+                style={{
+                  padding: '6px 8px',
+                  borderRadius: 10,
+                  background: hrGuardLowered ? 'rgba(245, 158, 11, 0.16)' : 'rgba(14, 17, 23, 0.94)',
+                  border: hrGuardLowered
+                    ? '1.5px solid rgba(245, 158, 11, 0.75)'
+                    : '1px solid rgba(255,255,255,0.1)',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
+                  <span className="mono" style={{ fontSize: 9, color: hrGuardLowered ? '#fcd34d' : 'var(--text-tertiary)', fontWeight: 700 }}>
+                    PULS
+                  </span>
+                  {showStructuredHud && hudTelemetry.hrGuardAuto && hudTelemetry.z2HrCeiling && (
+                    <span className="mono" style={{ fontSize: 8.5, fontWeight: 700, color: hrGuardLowered ? '#fcd34d' : '#4ade80' }}>
+                      {hrGuardLowered ? `GUARD` : `≤${hudTelemetry.z2HrCeiling}`}
+                    </span>
+                  )}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: 3, marginTop: 1 }}>
+                  <span
+                    className="display"
+                    style={{
+                      fontSize: isPhoneLandscape ? 'clamp(22px, 6.5vh, 30px)' : 30,
+                      fontWeight: 800,
+                      fontStyle: 'italic',
+                      lineHeight: 1,
+                      color: hrGuardLowered ? '#fcd34d' : '#f87171',
+                      fontVariantNumeric: 'tabular-nums',
+                    }}
+                  >
+                    {hudTelemetry.heartRateBpm || '–'}
+                  </span>
+                  <span className="mono" style={{ fontSize: 9.5, color: 'var(--text-tertiary)' }}>bpm</span>
+                </div>
+              </div>
+
+              {/* Cadence Tile */}
+              <div
+                style={{
+                  padding: '6px 8px',
+                  borderRadius: 10,
+                  background: 'rgba(14, 17, 23, 0.94)',
+                  border: '1px solid rgba(255,255,255,0.1)',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
+                  <span className="mono" style={{ fontSize: 9, color: 'var(--text-tertiary)', fontWeight: 700 }}>
+                    RPM
+                  </span>
+                  {showStructuredHud && hudWorkout && hudWorkout.targetCadenceRpm > 0 && (
+                    <span className="mono" style={{ fontSize: 8.5, fontWeight: 700, color: onCadenceTarget ? '#4ade80' : '#fbbf24' }}>
+                      Ziel {hudWorkout.targetCadenceRpm}
+                    </span>
+                  )}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: 3, marginTop: 1 }}>
+                  <span
+                    className="display"
+                    style={{
+                      fontSize: isPhoneLandscape ? 'clamp(22px, 6.5vh, 30px)' : 30,
+                      fontWeight: 800,
+                      fontStyle: 'italic',
+                      lineHeight: 1,
+                      color: '#f8fafc',
+                      fontVariantNumeric: 'tabular-nums',
+                    }}
+                  >
+                    {hudTelemetry.cadenceRpm}
+                  </span>
+                  <span className="mono" style={{ fontSize: 9.5, color: 'var(--text-tertiary)' }}>rpm</span>
+                </div>
+              </div>
+
+              {/* Clock Tile */}
+              <div
+                style={{
+                  padding: '6px 8px',
+                  borderRadius: 10,
+                  background: 'rgba(14, 17, 23, 0.94)',
+                  border: '1px solid rgba(255,255,255,0.1)',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
+                  <span className="mono" style={{ fontSize: 9, color: 'var(--text-tertiary)', fontWeight: 700 }}>
+                    ZEIT
+                  </span>
+                  {showStructuredHud && hudWorkout && (
+                    <span className="mono" style={{ fontSize: 8.5, color: '#38bdf8', fontWeight: 700 }}>
+                      -{formatClock(hudWorkout.remainingWorkoutSec)}
+                    </span>
+                  )}
+                </div>
+                <div
+                  className="display"
+                  style={{
+                    fontSize: isPhoneLandscape ? 'clamp(20px, 6vh, 27px)' : 27,
+                    fontWeight: 800,
+                    fontStyle: 'italic',
+                    lineHeight: 1.05,
+                    color: '#f8fafc',
+                    fontVariantNumeric: 'tabular-nums',
+                    marginTop: 1,
+                  }}
+                >
+                  {formatClock(hudTelemetry.elapsedSec)}
+                </div>
+              </div>
+            </div>
+
+            {/* Active Interval Phase & Countdown Card (Structured) OR Free Ride Speed/Distance Card */}
+            {showStructuredHud && hudWorkout && activeInterval ? (
+              <div
+                style={{
+                  padding: '7px 10px',
+                  borderRadius: 11,
+                  background: 'rgba(14, 17, 23, 0.94)',
+                  border: `1.5px solid ${activeZoneColor}`,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 5,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <div style={{ minWidth: 0 }}>
+                    <div
+                      className="mono"
+                      style={{
+                        fontSize: 9.5,
+                        fontWeight: 800,
+                        color: activeZoneColor,
+                        letterSpacing: '0.06em',
+                      }}
+                    >
+                      PHASE {hudWorkout.activeIntervalIndex + 1}/{hudWorkout.intervals.length} · ZONE {activeInterval.zone}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 13.5,
+                        fontWeight: 800,
+                        color: '#ffffff',
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                      }}
+                    >
+                      {activeInterval.name}
+                    </div>
+                  </div>
+                  <div
+                    className="display"
+                    style={{
+                      fontSize: isPhoneLandscape ? 'clamp(26px, 7.5vh, 34px)' : 34,
+                      fontWeight: 900,
+                      fontStyle: 'italic',
+                      lineHeight: 0.95,
+                      color: '#ffffff',
+                      fontVariantNumeric: 'tabular-nums',
+                      flexShrink: 0,
+                    }}
+                  >
+                    {formatClock(hudWorkout.intervalRemainingSec)}
+                  </div>
+                </div>
+
+                {/* Live Interval Progress Bar */}
+                <div style={{ height: 5, borderRadius: 999, background: 'rgba(255,255,255,0.1)', overflow: 'hidden' }}>
+                  <div
+                    style={{
+                      width: `${activeIntervalPct}%`,
+                      height: '100%',
+                      borderRadius: 999,
+                      background: activeZoneColor,
+                      transition: 'width 0.4s linear',
+                    }}
+                  />
+                </div>
+
+                <div
+                  className="mono"
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    fontSize: 10.5,
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  <span>
+                    {(hudTelemetry.distanceKm ?? currentDistanceKm).toFixed(1)} km · {hudTelemetry.speedKmh.toFixed(1)} km/h
+                  </span>
+                  {hudWorkout.activeIntervalAccuracyPct !== undefined && (
+                    <span style={{ color: hudWorkout.activeIntervalAccuracyPct >= 80 ? '#fbbf24' : 'var(--text-tertiary)', fontWeight: 700 }}>
+                      ★ {hudWorkout.activeIntervalAccuracyPct} %
+                    </span>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div
+                className="mono"
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                  gap: 6,
+                }}
+              >
+                <div style={{ padding: '6px 8px', borderRadius: 10, background: 'rgba(14, 17, 23, 0.94)', border: '1px solid rgba(255,255,255,0.09)' }}>
+                  <div style={{ fontSize: 9, color: 'var(--text-tertiary)' }}>SPEED</div>
+                  <div style={{ fontSize: 15, fontWeight: 800, color: '#38bdf8' }}>{hudTelemetry.speedKmh.toFixed(1)} km/h</div>
+                </div>
+                <div style={{ padding: '6px 8px', borderRadius: 10, background: 'rgba(14, 17, 23, 0.94)', border: '1px solid rgba(255,255,255,0.09)' }}>
+                  <div style={{ fontSize: 9, color: 'var(--text-tertiary)' }}>DISTANZ</div>
+                  <div style={{ fontSize: 15, fontWeight: 800, color: '#f8fafc' }}>{(hudTelemetry.distanceKm ?? currentDistanceKm).toFixed(1)} km</div>
+                </div>
+                <div style={{ padding: '6px 8px', borderRadius: 10, background: 'rgba(14, 17, 23, 0.94)', border: '1px solid rgba(255,255,255,0.09)' }}>
+                  <div style={{ fontSize: 9, color: 'var(--text-tertiary)' }}>HÖHE</div>
+                  <div style={{ fontSize: 15, fontWeight: 800, color: '#4ade80' }}>{Math.round(hudTelemetry.elevationGainM ?? 0)} hm</div>
+                </div>
+              </div>
+            )}
+
+            {/* In full-width Daten mode: show live workout bars or elevation profile directly */}
+            {activeTab === 'data' && (
+              <div style={{ flexShrink: 0 }}>
+                {hudWorkoutSlot ? (
+                  <div
+                    style={{
+                      padding: '6px 8px',
+                      borderRadius: 10,
+                      background: 'rgba(14, 17, 23, 0.92)',
+                      border: '1px solid rgba(255,255,255,0.08)',
+                    }}
+                  >
+                    {hudWorkoutSlot}
+                  </div>
+                ) : (
+                  renderCompactElevationSvg()
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* RIGHT PANE (LIVE MAP + WORKOUT BARS OR PHASES LIST — KEPT MOUNTED FOR GOOGLE MAPS STABILITY) */}
+          <div
+            style={{
+              flex: '1 1 0%',
+              minWidth: 0,
+              minHeight: 0,
+              display: showRightPane ? 'flex' : 'none',
+              flexDirection: 'column',
+              gap: 6,
+            }}
+          >
+            {/* Unobstructed Live Google Map / 3D Helicopter Stage */}
+            <div
+              style={{
+                position: 'relative',
+                flex: '1 1 0%',
+                minHeight: isPhonePortrait ? 180 : 0,
+                borderRadius: 12,
+                overflow: 'hidden',
+                background: '#0e1014',
+                border: '1px solid rgba(255,255,255,0.1)',
+                display: showMapInsideRight ? 'block' : 'none',
+              }}
+            >
+              {!apiKey ? (
+                <div style={{ padding: 16, textAlign: 'center', fontSize: 12, color: 'var(--text-secondary)' }}>
+                  Google Maps API-Key in den Einstellungen hinterlegen.
+                </div>
+              ) : mapsError ? (
+                <div style={{ padding: 16, textAlign: 'center', fontSize: 12, color: '#fca5a5' }}>{mapsError}</div>
+              ) : (
+                <>
+                  <div
+                    ref={mapContainerRef}
+                    style={{
+                      position: 'absolute',
+                      inset: 0,
+                      width: '100%',
+                      height: '100%',
+                      visibility: use3DActive ? 'hidden' : 'visible',
+                    }}
+                  />
+                  <div
+                    ref={map3dContainerRef}
+                    style={{
+                      position: 'absolute',
+                      inset: 0,
+                      width: '100%',
+                      height: '100%',
+                      display: use3DActive ? 'block' : 'none',
+                    }}
+                  />
+                  {!use3DActive && cameraPaused && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      style={{ position: 'absolute', bottom: 8, right: 8, zIndex: 18, padding: '4px 9px', fontSize: 11 }}
+                      onClick={() => {
+                        manualPanUntilRef.current = 0;
+                        setCameraPaused(false);
+                        if (mapInstanceRef.current) {
+                          const aheadPos = getEndlessRoutePosition(
+                            activeRoute.points,
+                            currentDistanceKm + 0.1
+                          ).point;
+                          mapInstanceRef.current.panTo({ lat: aheadPos.lat, lng: aheadPos.lng });
+                        }
+                      }}
+                    >
+                      Zentrieren
+                    </button>
+                  )}
+                </>
+              )}
+
+              {/* Compact Gold Star Award Banner inside Map Top */}
+              {hudWorkout?.starBanner && (
+                <div
+                  className="mono"
+                  style={{
+                    position: 'absolute',
+                    top: 8,
+                    left: '50%',
+                    transform: 'translateX(-50%)',
+                    zIndex: 24,
+                    padding: '4px 10px',
+                    borderRadius: 999,
+                    background: 'rgba(11, 13, 16, 0.9)',
+                    border: '1px solid rgba(251, 191, 36, 0.65)',
+                    color: '#fef08a',
+                    fontSize: 10.5,
+                    fontWeight: 800,
+                    whiteSpace: 'nowrap',
+                    pointerEvents: 'none',
+                  }}
+                >
+                  {hudWorkout.starBanner.stars >= 1 ? '★' : '½★'} {hudWorkout.starBanner.title} ({hudWorkout.starBanner.accuracyPct}%)
+                </div>
+              )}
+            </div>
+
+            {/* Phases List when Phasen tab is active OR when map is turned off during structured ride */}
+            {(activeTab === 'phases' || (activeTab === 'split' && !showMap && showStructuredHud)) &&
+              renderMobilePhasesList()}
+
+            {/* Free Ride Elevation fallback when map is turned off in Split */}
+            {activeTab === 'split' && !showMap && !showStructuredHud && renderCompactElevationSvg()}
+
+            {/* Compact Live Workout Bars docked right below Map in Split mode */}
+            {activeTab === 'split' && hudWorkoutSlot && (
+              <div
+                style={{
+                  padding: '5px 8px 3px',
+                  borderRadius: 10,
+                  background: 'rgba(14, 17, 23, 0.94)',
+                  border: '1px solid rgba(255,255,255,0.08)',
+                  flexShrink: 0,
+                }}
+              >
+                {hudWorkoutSlot}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* 4. THUMB-FRIENDLY BOTTOM CONTROL DOCK */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            padding: '5px 10px 6px',
+            background: 'rgba(13, 16, 22, 0.97)',
+            borderTop: '1px solid rgba(255,255,255,0.09)',
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button
+              type="button"
+              className={`btn btn-sm ${hudTelemetry.isRunning ? 'btn-secondary' : 'btn-accent'}`}
+              style={{ padding: '6px 12px', fontSize: 12, fontWeight: 700 }}
+              onClick={hudTelemetry.onTogglePlay}
+            >
+              {hudTelemetry.isRunning ? <Pause size={14} /> : <Play size={14} />}
+              {hudTelemetry.isRunning ? 'Pause' : 'Start'}
+            </button>
+
+            {hudTelemetry.onAskCoachVoice && hudTelemetry.speechSupported && (
+              <button
+                type="button"
+                className={`btn btn-sm ${
+                  hudTelemetry.coachListening ? 'btn-danger' : hudTelemetry.coachThinking ? 'btn-accent' : 'btn-secondary'
+                }`}
+                style={{ padding: '6px 10px', fontSize: 12 }}
+                onClick={hudTelemetry.onAskCoachVoice}
+                disabled={hudTelemetry.coachThinking}
+              >
+                {hudTelemetry.coachListening ? <MicOff size={14} /> : <Mic size={14} color="#fc6719" />}
+                {hudTelemetry.coachListening ? 'Hört…' : hudTelemetry.coachThinking ? 'Denkt…' : 'Coach'}
+              </button>
+            )}
+
+            <button
+              type="button"
+              className={`btn btn-sm ${hudTelemetry.audioEnabled ? 'btn-secondary' : 'btn-ghost'}`}
+              style={{ padding: '6px 9px', fontSize: 12 }}
+              onClick={hudTelemetry.onToggleAudio}
+              title={hudTelemetry.audioEnabled ? 'Audio-Coach stumm schalten' : 'Audio-Coach aktivieren'}
+            >
+              {hudTelemetry.audioEnabled ? <Volume2 size={14} color="#fc6719" /> : <VolumeX size={14} />}
+            </button>
+          </div>
+
+          {/* Center: Quick Map Zoom in Split Mode */}
+          {showMapInsideRight && (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                style={{ padding: '4px 7px' }}
+                onClick={() => setFixedZoom((z) => Math.max(13, z - 1))}
+                aria-label="Herauszoomen"
+              >
+                <Minus size={13} />
+              </button>
+              <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-tertiary)', minWidth: 26, textAlign: 'center' }}>
+                Z{fixedZoom}
+              </span>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                style={{ padding: '4px 7px' }}
+                onClick={() => setFixedZoom((z) => Math.min(18, z + 1))}
+                aria-label="Heranzoomen"
+              >
+                <Plus size={13} />
+              </button>
+            </div>
+          )}
+
+          {hudTelemetry.onRequestFinish && (
+            <button
+              type="button"
+              className="btn btn-danger btn-sm"
+              style={{ padding: '6px 12px', fontSize: 12, fontWeight: 700 }}
+              onClick={hudTelemetry.onRequestFinish}
+            >
+              <Square size={12} />
+              Beenden
+            </button>
+          )}
+        </div>
+
+        {/* Wait-for-Pedaling Overlay (Mobile-optimized) */}
+        {hudTelemetry.waitingForPedal && !hudTelemetry.isRunning && (
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              zIndex: 35,
+              background: 'rgba(7, 10, 15, 0.72)',
+              backdropFilter: 'blur(6px)',
+              display: 'grid',
+              placeItems: 'center',
+              padding: 16,
+            }}
+          >
+            <div
+              style={{
+                padding: '14px 18px',
+                borderRadius: 14,
+                background: 'rgba(13, 17, 24, 0.96)',
+                border: '1.5px solid rgba(56, 189, 248, 0.55)',
+                maxWidth: 400,
+                textAlign: 'center',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                gap: 6,
+              }}
+            >
+              <div className="mono" style={{ fontSize: 10.5, fontWeight: 700, color: '#38bdf8', textTransform: 'uppercase' }}>
+                Bereit zum Start
+              </div>
+              <strong style={{ fontSize: 15, color: '#f8fafc' }}>
+                Tritt in die Pedale — Zeit &amp; Coach starten automatisch
+              </strong>
+              <button
+                type="button"
+                className="btn btn-accent btn-sm"
+                style={{ marginTop: 4 }}
+                onClick={hudTelemetry.onTogglePlay}
+              >
+                <Play size={13} /> Sofort starten
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Workout Complete Overlay (Scrollable for 360px landscape phones!) */}
+        {workoutCompleteOverlay && (
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              zIndex: 45,
+              background: 'rgba(7, 10, 15, 0.8)',
+              backdropFilter: 'blur(6px)',
+              display: 'grid',
+              placeItems: 'center',
+              padding: 10,
+            }}
+          >
+            <div
+              className="surface-card"
+              style={{
+                width: '100%',
+                maxWidth: 520,
+                maxHeight: 'calc(100dvh - 20px)',
+                overflowY: 'auto',
+                padding: 16,
+                borderColor: 'rgba(74, 222, 128, 0.55)',
+                background: 'rgba(13, 18, 28, 0.98)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                <div>
+                  <div style={{ fontSize: 10.5, fontWeight: 700, color: '#4ade80', textTransform: 'uppercase' }}>
+                    Training abgeschlossen ✓
+                  </div>
+                  <h3 style={{ fontSize: 16, fontWeight: 800, margin: 0 }}>{workoutCompleteOverlay.workoutTitle}</h3>
+                </div>
+                {workoutCompleteOverlay.maxStars !== undefined && workoutCompleteOverlay.maxStars > 0 && (
+                  <span className="tag tag-amber mono">
+                    ★ {workoutCompleteOverlay.starsEarned ?? 0}/{workoutCompleteOverlay.maxStars}
+                  </span>
+                )}
+              </div>
+
+              <div className="mono" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 }}>
+                {[
+                  { label: 'Dauer', value: `${workoutCompleteOverlay.durationMin} min` },
+                  { label: 'Ø Watt / NP', value: `${workoutCompleteOverlay.avgPower}/${workoutCompleteOverlay.normalizedPower} W` },
+                  { label: 'Ø Puls / TSS', value: `${workoutCompleteOverlay.avgHr || '–'} · ${workoutCompleteOverlay.tss}` },
+                ].map((st) => (
+                  <div key={st.label} style={{ padding: '6px 8px', borderRadius: 8, background: 'rgba(255,255,255,0.04)' }}>
+                    <div style={{ fontSize: 9.5, color: 'var(--text-tertiary)' }}>{st.label}</div>
+                    <div style={{ fontSize: 12.5, fontWeight: 700 }}>{st.value}</div>
+                  </div>
+                ))}
+              </div>
+
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                <strong style={{ color: '#38bdf8' }}>Coach:</strong>{' '}
+                {workoutCompleteOverlay.coachLoading
+                  ? 'Analysiere deine Fahrt...'
+                  : workoutCompleteOverlay.coachSummary || 'Sauber durchgezogen!'}
+              </div>
+
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  style={{ flex: '1 1 140px' }}
+                  onClick={workoutCompleteOverlay.onContinueRiding}
+                >
+                  <Play size={13} /> Weiterfahren
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  style={{ flex: '1 1 160px' }}
+                  onClick={workoutCompleteOverlay.onFinishAndSave}
+                >
+                  <Check size={13} /> Beenden &amp; speichern
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div
