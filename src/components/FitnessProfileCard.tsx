@@ -16,8 +16,18 @@ export const FitnessProfileCard: React.FC<FitnessProfileCardProps> = ({
   onAdoptTierGoal,
 }) => {
   const [goalSaved, setGoalSaved] = useState(false);
+  const [savedNotice, setSavedNotice] = useState(false);
+  const [draft, setDraft] = useState<{
+    heightCm?: number;
+    weightKg?: number;
+    sex?: 'male' | 'female';
+    ftp?: number;
+    s5?: number;
+    m1?: number;
+    m5?: number;
+  } | null>(null);
 
-  const bests = useMemo(
+  const baseBests = useMemo(
     () =>
       profile.powerBests ?? {
         s5: 945,
@@ -28,36 +38,62 @@ export const FitnessProfileCard: React.FC<FitnessProfileCardProps> = ({
     [profile.powerBests, profile.ftp]
   );
 
-  const evalResult = useMemo(
-    () =>
-      evaluateFitnessProfile(
-        profile.weightKg,
-        profile.heightCm || 179,
-        profile.sex || 'male',
-        { ...bests, ftp: profile.ftp }
-      ),
-    [profile.weightKg, profile.heightCm, profile.sex, profile.ftp, bests]
+  const effHeight = draft?.heightCm ?? (profile.heightCm || 179);
+  const effWeight = draft?.weightKg ?? profile.weightKg;
+  const effSex = draft?.sex ?? (profile.sex || 'male');
+  const effFtp = draft?.ftp ?? profile.ftp;
+  const effBests = useMemo(
+    () => ({
+      ...baseBests,
+      s5: draft?.s5 ?? baseBests.s5,
+      m1: draft?.m1 ?? baseBests.m1,
+      m5: draft?.m5 ?? baseBests.m5,
+      ftp: effFtp,
+    }),
+    [baseBests, draft, effFtp]
   );
 
-  const updateBest = (key: 's5' | 'm1' | 'm5' | 'ftp', val: number) => {
-    const safe = Math.max(50, val || 50);
-    if (key === 'ftp') {
-      onUpdateProfile({
-        ...profile,
-        ftp: safe,
-        powerBests: { ...bests, ftp: safe },
-      });
-    } else {
-      onUpdateProfile({
-        ...profile,
-        powerBests: {
-          ...bests,
-          [key]: safe,
-          [`${key}WeightKg`]: profile.weightKg,
-          ftp: profile.ftp,
-        },
-      });
-    }
+  const hasUnsavedChanges =
+    effHeight !== (profile.heightCm || 179) ||
+    Math.abs(effWeight - profile.weightKg) >= 0.05 ||
+    effSex !== (profile.sex || 'male') ||
+    effFtp !== profile.ftp ||
+    effBests.s5 !== baseBests.s5 ||
+    effBests.m1 !== baseBests.m1 ||
+    effBests.m5 !== baseBests.m5;
+
+  const evalResult = useMemo(
+    () => evaluateFitnessProfile(effWeight, effHeight, effSex, effBests),
+    [effWeight, effHeight, effSex, effBests]
+  );
+
+  const updateDraftField = (patch: NonNullable<typeof draft>) => {
+    setSavedNotice(false);
+    setDraft((prev) => ({ ...(prev ?? {}), ...patch }));
+  };
+
+  const handleSaveCard = () => {
+    if (!hasUnsavedChanges) return;
+    onUpdateProfile({
+      ...profile,
+      heightCm: effHeight,
+      weightKg: effWeight,
+      sex: effSex,
+      ftp: effFtp,
+      powerBests: {
+        ...baseBests,
+        s5: effBests.s5,
+        s5WeightKg: effBests.s5 !== baseBests.s5 ? effWeight : baseBests.s5WeightKg,
+        m1: effBests.m1,
+        m1WeightKg: effBests.m1 !== baseBests.m1 ? effWeight : baseBests.m1WeightKg,
+        m5: effBests.m5,
+        m5WeightKg: effBests.m5 !== baseBests.m5 ? effWeight : baseBests.m5WeightKg,
+        ftp: effFtp,
+      },
+    });
+    setDraft(null);
+    setSavedNotice(true);
+    window.setTimeout(() => setSavedNotice(false), 3500);
   };
 
   const handleSetNextTierGoal = () => {
@@ -76,7 +112,7 @@ export const FitnessProfileCard: React.FC<FitnessProfileCardProps> = ({
           <div>
             <div className="card-title">Fitnessvergleich & Fahrertyp-Check (Coggan W/kg)</div>
             <div className="card-meta">
-              Gib Grösse, Gewicht und deine aktuellen Bestwerte ein — sieh sofort deine Rennvelo-Stufe.
+              Teste Was-wäre-wenn-Werte live in der Vorschau — erst mit «Speichern» werden sie ins Profil übernommen.
             </div>
           </div>
         </div>
@@ -92,27 +128,29 @@ export const FitnessProfileCard: React.FC<FitnessProfileCardProps> = ({
         </span>
       </div>
 
-      {/* Interactive Inputs */}
+      {/* Interactive Inputs (Live What-If Preview until Saved!) */}
       <div
         style={{
           display: 'grid',
           gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))',
           gap: 10,
-          marginBottom: 18,
+          marginBottom: hasUnsavedChanges || savedNotice ? 10 : 18,
           padding: 14,
           borderRadius: 12,
           background: 'var(--bg-canvas)',
-          border: '1px solid var(--border-subtle)',
+          border: hasUnsavedChanges
+            ? '1px solid rgba(251, 191, 36, 0.45)'
+            : '1px solid var(--border-subtle)',
         }}
       >
         <div className="field">
           <label htmlFor="fp-height">Grösse (cm)</label>
           <NumberField
             id="fp-height"
-            value={profile.heightCm || 179}
+            value={effHeight}
             min={140}
             max={220}
-            onCommit={(heightCm) => onUpdateProfile({ ...profile, heightCm })}
+            onCommit={(heightCm) => updateDraftField({ heightCm })}
           />
         </div>
 
@@ -120,11 +158,11 @@ export const FitnessProfileCard: React.FC<FitnessProfileCardProps> = ({
           <label htmlFor="fp-weight">Gewicht (kg)</label>
           <NumberField
             id="fp-weight"
-            value={profile.weightKg}
+            value={effWeight}
             min={40}
             max={160}
             allowDecimal
-            onCommit={(weightKg) => onUpdateProfile({ ...profile, weightKg })}
+            onCommit={(weightKg) => updateDraftField({ weightKg })}
           />
         </div>
 
@@ -133,9 +171,9 @@ export const FitnessProfileCard: React.FC<FitnessProfileCardProps> = ({
           <select
             id="fp-sex"
             className="text-input"
-            value={profile.sex || 'male'}
+            value={effSex}
             onChange={(e) =>
-              onUpdateProfile({ ...profile, sex: e.target.value as 'male' | 'female' })
+              updateDraftField({ sex: e.target.value as 'male' | 'female' })
             }
           >
             <option value="male">Männer</option>
@@ -147,10 +185,10 @@ export const FitnessProfileCard: React.FC<FitnessProfileCardProps> = ({
           <label htmlFor="fp-ftp">FTP (W)</label>
           <NumberField
             id="fp-ftp"
-            value={profile.ftp}
+            value={effFtp}
             min={80}
             max={600}
-            onCommit={(v) => updateBest('ftp', v)}
+            onCommit={(ftp) => updateDraftField({ ftp })}
           />
         </div>
 
@@ -158,10 +196,10 @@ export const FitnessProfileCard: React.FC<FitnessProfileCardProps> = ({
           <label htmlFor="fp-5m">5 Min (W)</label>
           <NumberField
             id="fp-5m"
-            value={bests.m5}
+            value={effBests.m5}
             min={100}
             max={750}
-            onCommit={(v) => updateBest('m5', v)}
+            onCommit={(m5) => updateDraftField({ m5 })}
           />
         </div>
 
@@ -169,10 +207,10 @@ export const FitnessProfileCard: React.FC<FitnessProfileCardProps> = ({
           <label htmlFor="fp-1m">1 Min (W)</label>
           <NumberField
             id="fp-1m"
-            value={bests.m1}
+            value={effBests.m1}
             min={120}
             max={1200}
-            onCommit={(v) => updateBest('m1', v)}
+            onCommit={(m1) => updateDraftField({ m1 })}
           />
         </div>
 
@@ -180,13 +218,57 @@ export const FitnessProfileCard: React.FC<FitnessProfileCardProps> = ({
           <label htmlFor="fp-5s">5 Sek (W)</label>
           <NumberField
             id="fp-5s"
-            value={bests.s5}
+            value={effBests.s5}
             min={200}
             max={2200}
-            onCommit={(v) => updateBest('s5', v)}
+            onCommit={(s5) => updateDraftField({ s5 })}
           />
         </div>
       </div>
+
+      {(hasUnsavedChanges || savedNotice) && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 10,
+            marginBottom: 16,
+            padding: '9px 12px',
+            borderRadius: 10,
+            background: hasUnsavedChanges ? 'rgba(245, 158, 11, 0.1)' : 'rgba(34, 197, 94, 0.1)',
+            border: hasUnsavedChanges
+              ? '1px solid rgba(245, 158, 11, 0.35)'
+              : '1px solid rgba(34, 197, 94, 0.35)',
+            fontSize: 12,
+          }}
+        >
+          <span style={{ color: hasUnsavedChanges ? '#fcd34d' : '#86efac', fontWeight: 600 }}>
+            {hasUnsavedChanges
+              ? 'Vorschau aktiv — dein echtes Profil wurde noch nicht verändert.'
+              : 'Werte ins Profil übernommen & gespeichert ✓'}
+          </span>
+          {hasUnsavedChanges && (
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setDraft(null)}
+              >
+                Zurücksetzen
+              </button>
+              <button
+                type="button"
+                className="btn btn-accent btn-sm"
+                onClick={handleSaveCard}
+              >
+                Ins Profil speichern
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Main Classification Result */}
       <div className="grid-2" style={{ marginBottom: 16 }}>

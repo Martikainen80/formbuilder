@@ -847,11 +847,13 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
                     }}
                   >
                     <Check size={13} />
+                    Speichern
                   </button>
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm"
                     onClick={() => setEditingWeight(false)}
+                    title="Abbrechen"
                   >
                     ×
                   </button>

@@ -58,6 +58,41 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [bluefyPw, setBluefyPw] = useState('');
   const [linkingPw, setLinkingPw] = useState(false);
   const [pwMessage, setPwMessage] = useState<string | null>(null);
+  const [draftEdits, setDraftEdits] = useState<Partial<RiderProfile> | null>(null);
+  const [profileSavedNotice, setProfileSavedNotice] = useState(false);
+
+  const effectiveProfile: RiderProfile = draftEdits ? { ...profile, ...draftEdits } : profile;
+  const hasUnsavedChanges =
+    effectiveProfile.ftp !== profile.ftp ||
+    Math.abs(effectiveProfile.weightKg - profile.weightKg) >= 0.05 ||
+    (effectiveProfile.heightCm || 179) !== (profile.heightCm || 179) ||
+    effectiveProfile.maxHr !== profile.maxHr ||
+    effectiveProfile.restingHrBaseline !== profile.restingHrBaseline ||
+    effectiveProfile.preferredTrainer !== profile.preferredTrainer ||
+    effectiveProfile.trainingMethod !== profile.trainingMethod;
+
+  const updateDraft = (patch: Partial<RiderProfile>) => {
+    setProfileSavedNotice(false);
+    setDraftEdits((prev) => ({ ...(prev ?? {}), ...patch }));
+  };
+
+  const handleSaveProfile = () => {
+    if (!hasUnsavedChanges) return;
+    onUpdateProfile({
+      ...profile,
+      ...effectiveProfile,
+      powerBests: { ...profile.powerBests, ftp: effectiveProfile.ftp },
+    });
+    setDraftEdits(null);
+    setProfileSavedNotice(true);
+    window.setTimeout(() => setProfileSavedNotice(false), 3500);
+  };
+
+  const handleDiscardProfile = () => {
+    setDraftEdits(null);
+    setProfileSavedNotice(false);
+  };
+
   const isFirebaseHost =
     typeof window !== 'undefined' &&
     (window.location.hostname.endsWith('.web.app') ||
@@ -99,7 +134,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <div>
               <span className="card-title">Athletenprofil & Trainingszonen</span>
               <div className="card-meta">
-                Einfach antippen & direkt Zahl eintippen — grüne Werte kommen automatisch von WHOOP
+                Werte anpassen und unten mit «Profil speichern» übernehmen — grüne Werte kommen automatisch von WHOOP
               </div>
             </div>
           </div>
@@ -111,12 +146,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </label>
               <NumberField
                 id="field-ftp"
-                value={profile.ftp}
+                value={effectiveProfile.ftp}
                 min={80}
                 max={600}
-                onCommit={(ftp) =>
-                  onUpdateProfile({ ...profile, ftp, powerBests: { ...profile.powerBests, ftp } })
-                }
+                onCommit={(ftp) => updateDraft({ ftp })}
               />
             </div>
 
@@ -126,11 +159,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </label>
               <NumberField
                 id="field-weight"
-                value={profile.weightKg}
+                value={effectiveProfile.weightKg}
                 min={40}
                 max={160}
                 allowDecimal
-                onCommit={(weightKg) => onUpdateProfile({ ...profile, weightKg })}
+                onCommit={(weightKg) => updateDraft({ weightKg })}
               />
             </div>
 
@@ -140,10 +173,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </label>
               <NumberField
                 id="field-height"
-                value={profile.heightCm || 179}
+                value={effectiveProfile.heightCm || 179}
                 min={140}
                 max={220}
-                onCommit={(heightCm) => onUpdateProfile({ ...profile, heightCm })}
+                onCommit={(heightCm) => updateDraft({ heightCm })}
               />
             </div>
 
@@ -153,10 +186,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </label>
               <NumberField
                 id="field-maxhr"
-                value={profile.maxHr}
+                value={effectiveProfile.maxHr}
                 min={120}
                 max={230}
-                onCommit={(maxHr) => onUpdateProfile({ ...profile, maxHr })}
+                onCommit={(maxHr) => updateDraft({ maxHr })}
               />
             </div>
 
@@ -166,10 +199,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </label>
               <NumberField
                 id="field-rhr"
-                value={profile.restingHrBaseline}
+                value={effectiveProfile.restingHrBaseline}
                 min={30}
                 max={100}
-                onCommit={(restingHrBaseline) => onUpdateProfile({ ...profile, restingHrBaseline })}
+                onCommit={(restingHrBaseline) => updateDraft({ restingHrBaseline })}
               />
             </div>
 
@@ -180,9 +213,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <select
                 id="field-trainer"
                 className="text-input"
-                value={profile.preferredTrainer}
+                value={effectiveProfile.preferredTrainer}
                 onChange={(e) =>
-                  onUpdateProfile({ ...profile, preferredTrainer: e.target.value as TrainerModel })
+                  updateDraft({ preferredTrainer: e.target.value as TrainerModel })
                 }
               >
                 <option value="Wahoo KICKR CORE">Wahoo KICKR CORE</option>
@@ -195,10 +228,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <select
                 id="field-method"
                 className="text-input"
-                value={profile.trainingMethod}
+                value={effectiveProfile.trainingMethod}
                 onChange={(e) =>
-                  onUpdateProfile({
-                    ...profile,
+                  updateDraft({
                     trainingMethod: e.target.value as RiderProfile['trainingMethod'],
                   })
                 }
@@ -207,6 +239,57 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <option value="Pyramidal">Pyramidal</option>
                 <option value="Sweet Spot">Sweet Spot</option>
               </select>
+            </div>
+          </div>
+
+          {/* Explicit Save / Discard Action Bar */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 10,
+              marginTop: 14,
+              paddingTop: 12,
+              borderTop: '1px solid var(--border-subtle)',
+            }}
+          >
+            <div style={{ fontSize: 12 }}>
+              {hasUnsavedChanges ? (
+                <span style={{ color: '#fbbf24', fontWeight: 600 }}>
+                  Ungespeicherte Änderungen — erst mit «Profil speichern» aktiv.
+                </span>
+              ) : profileSavedNotice ? (
+                <span style={{ color: '#4ade80', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <CheckCircle2 size={14} />
+                  Profil gespeichert &amp; Verlauf aktualisiert.
+                </span>
+              ) : (
+                <span style={{ color: 'var(--text-tertiary)' }}>
+                  Alle Profilwerte sind aktuell gespeichert.
+                </span>
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              {hasUnsavedChanges && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={handleDiscardProfile}
+                >
+                  Verwerfen
+                </button>
+              )}
+              <button
+                id="btn-save-profile"
+                type="button"
+                className={`btn btn-sm ${hasUnsavedChanges ? 'btn-accent' : 'btn-secondary'}`}
+                disabled={!hasUnsavedChanges}
+                onClick={handleSaveProfile}
+              >
+                Profil speichern
+              </button>
             </div>
           </div>
         </div>
