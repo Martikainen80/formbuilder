@@ -28,6 +28,7 @@ import type { FormSummary, PmcPoint, RideActivity, RiderProfile, WhoopDayMetric 
 import { FitnessProfileCard } from './FitnessProfileCard';
 import { NumberField } from './NumberField';
 import { PmcChart } from './PmcChart';
+import { ProRiderCard } from './ProRiderCard';
 
 interface AnalyticsPageProps {
   profile: RiderProfile;
@@ -905,6 +906,15 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
           </div>
         </div>
       </section>
+
+      {/* 1B. FIFA ULTIMATE TEAM STYLE PRO RIDER CARD (DIGITAL TWIN + 6 LIVE STATS) */}
+      <ProRiderCard
+        profile={profile}
+        formSummary={formSummary}
+        whoopHistory={whoopHistory}
+        activities={activities}
+        gamification={gamification}
+      />
 
       {/* 2. ONE CLEAN SWITCHABLE TREND CHART */}
       <section className="surface-card">

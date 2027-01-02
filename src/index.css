@@ -1475,3 +1475,29 @@ button {
     opacity: 0.36;
   }
 }
+
+.pro-rider-card-layout {
+  display: grid;
+  grid-template-columns: minmax(250px, 290px) minmax(0, 1fr);
+  gap: 20px;
+  align-items: center;
+}
+
+@media (max-width: 780px) {
+  .pro-rider-card-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+@keyframes fbSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin {
+  animation: fbSpin 1s linear infinite;
+}
