@@ -274,6 +274,18 @@ export interface WhoopDayMetric {
   strain: number; // 0-21
 }
 
+export interface HrGuardAdjustmentEvent {
+  elapsedSec: number;
+  direction: 'down' | 'up';
+  fromBiasPct: number;
+  toBiasPct: number;
+  fromWatts: number;
+  toWatts: number;
+  hrBpm: number;
+  hrCeilingBpm: number;
+  intervalName?: string;
+}
+
 export interface RideActivity {
   id: string;
   date: string; // DD.MM.YYYY
@@ -296,6 +308,9 @@ export interface RideActivity {
   workoutId?: string;
   intervalStars?: number;
   intervalMaxStars?: number;
+  hrGuardEvents?: HrGuardAdjustmentEvent[];
+  ergBiasMinPct?: number;
+  ergBiasFinalPct?: number;
   rpe?: 1 | 2 | 3 | 4; // 1=Leicht, 2=Genau richtig, 3=Hart, 4=Beine leer
   rpeNote?: string;
   stravaSynced: boolean;

@@ -1219,6 +1219,23 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
                           ★ {act.intervalStars}/{act.intervalMaxStars}
                         </span>
                       )}
+                      {((act.hrGuardEvents && act.hrGuardEvents.length > 0) ||
+                        (act.ergBiasMinPct !== undefined && act.ergBiasMinPct < 100)) && (() => {
+                        const downCount = (act.hrGuardEvents ?? []).filter((e) => e.direction === 'down').length;
+                        const minPct =
+                          act.ergBiasMinPct ??
+                          Math.min(...(act.hrGuardEvents ?? []).map((e) => e.toBiasPct), 100);
+                        return (
+                          <span
+                            className="tag tag-amber mono"
+                            style={{ fontSize: 10.5, display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                            title="Smart Z2 HF-Guard hat während dieser Fahrt die Ziel-Watt automatisch zum Pulsschutz angepasst"
+                          >
+                            <Shield size={11} />
+                            HF-Guard: {downCount > 0 ? `${downCount}× gesenkt · ` : ''}min. {minPct} %
+                          </span>
+                        );
+                      })()}
                       {act.rpe && (
                         <span className="tag tag-blue" style={{ fontSize: 10.5 }}>
                           Gefühl: {getRpeLabel(act.rpe)}
@@ -1385,6 +1402,52 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
                       )
                     )}
                   </div>
+
+                  {act.hrGuardEvents && act.hrGuardEvents.length > 0 && (() => {
+                    const events = act.hrGuardEvents;
+                    const downCount = events.filter((e) => e.direction === 'down').length;
+                    const upCount = events.filter((e) => e.direction === 'up').length;
+                    const minPct =
+                      act.ergBiasMinPct ?? Math.min(...events.map((e) => e.toBiasPct), 100);
+                    return (
+                      <div
+                        style={{
+                          flexBasis: '100%',
+                          marginTop: 4,
+                          padding: '9px 12px',
+                          borderRadius: 10,
+                          background: 'rgba(245, 158, 11, 0.08)',
+                          border: '1px solid rgba(245, 158, 11, 0.28)',
+                          display: 'flex',
+                          alignItems: 'flex-start',
+                          gap: 8,
+                          fontSize: 12,
+                          lineHeight: 1.45,
+                          color: 'var(--text-secondary)',
+                        }}
+                      >
+                        <Shield size={14} color="#fbbf24" style={{ flexShrink: 0, marginTop: 2 }} />
+                        <div style={{ flex: 1 }}>
+                          <div style={{ color: '#fcd34d', fontWeight: 600, marginBottom: 3 }}>
+                            Smart HF-Guard Anpassungen: {downCount}× Watt gesenkt
+                            {upCount > 0 ? ` · ${upCount}× wieder erhöht` : ''} (tiefster Stand: {minPct} %)
+                          </div>
+                          <div className="mono" style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 11.5 }}>
+                            {events.map((ev, idx) => (
+                              <div key={`${ev.elapsedSec}-${idx}`}>
+                                Min {Math.max(1, Math.round(ev.elapsedSec / 60))}
+                                {ev.intervalName ? ` · ${ev.intervalName}` : ''}:{' '}
+                                <strong style={{ color: ev.direction === 'down' ? '#fcd34d' : '#86efac' }}>
+                                  {ev.fromWatts} W → {ev.toWatts} W ({ev.toBiasPct} %)
+                                </strong>{' '}
+                                bei {ev.hrBpm} bpm (Z2-Limit {ev.hrCeilingBpm})
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {activityFeedback[act.id] && (
                     <div

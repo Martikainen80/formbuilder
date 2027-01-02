@@ -47,6 +47,7 @@ import {
 } from '../services/voice/voiceService';
 import type { RecordedTrackpoint } from '../services/strava/activityExport';
 import type {
+  HrGuardAdjustmentEvent,
   LiveTelemetry,
   RideActivity,
   RiderProfile,
@@ -319,6 +320,9 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
   const lowHrSecondsRef = useRef(0);
   const recentHr30Ref = useRef<number[]>([]);
   const lastHardIntervalEndSecRef = useRef<number>(-999);
+  const hrGuardEventsRef = useRef<HrGuardAdjustmentEvent[]>([]);
+  const ergBiasMinPctRef = useRef<number>(100);
+  const [hrGuardDownCount, setHrGuardDownCount] = useState(0);
   const [hr30sAvg, setHr30sAvg] = useState<number>(profile.restingHrBaseline + 38);
 
   const [telemetry, setTelemetry] = useState<LiveTelemetry>({
@@ -396,8 +400,8 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     };
   }, [workoutIntervals, elapsedSec]);
 
-  const targetWatts = useMemo(() => {
-    if (!currentInterval) return Math.round(profile.ftp * 0.6 * (ergBiasPct / 100));
+  const plannedTargetWatts = useMemo(() => {
+    if (!currentInterval) return Math.round(profile.ftp * 0.6);
     const hasRamp =
       currentInterval.startFtpPct !== undefined &&
       currentInterval.endFtpPct !== undefined;
@@ -415,8 +419,13 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
         currentInterval.startFtpPct! +
         (currentInterval.endFtpPct! - currentInterval.startFtpPct!) * progress;
     }
-    return Math.round(profile.ftp * liveFtpPct * (ergBiasPct / 100));
-  }, [currentInterval, intervalRemainingSec, profile.ftp, ergBiasPct]);
+    return Math.round(profile.ftp * liveFtpPct);
+  }, [currentInterval, intervalRemainingSec, profile.ftp]);
+
+  const targetWatts = useMemo(
+    () => Math.round(plannedTargetWatts * (ergBiasPct / 100)),
+    [plannedTargetWatts, ergBiasPct]
+  );
 
   const effectiveGradePct = useMemo(
     () =>
@@ -1227,12 +1236,31 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       lowHrSecondsRef.current = 0;
       if (hrGuardAuto && highHrSecondsRef.current >= 60 && ergBiasPct > 79) {
         highHrSecondsRef.current = 0;
+        const prevBias = ergBiasPct;
         const nextBias = Math.max(79, ergBiasPct - 3);
+        const fromW = Math.round(plannedTargetWatts * (prevBias / 100));
+        const toW = Math.round(plannedTargetWatts * (nextBias / 100));
+        const hrNow = Math.round(hr30sAvg);
+        const ev: HrGuardAdjustmentEvent = {
+          elapsedSec: telemetry.elapsedSec,
+          direction: 'down',
+          fromBiasPct: prevBias,
+          toBiasPct: nextBias,
+          fromWatts: fromW,
+          toWatts: toW,
+          hrBpm: hrNow,
+          hrCeilingBpm: z2HrCeiling,
+          intervalName: currentInterval?.name,
+        };
+        hrGuardEventsRef.current = [...hrGuardEventsRef.current, ev];
+        ergBiasMinPctRef.current = Math.min(ergBiasMinPctRef.current, nextBias);
+        const msg = `Smart HF-Guard: Puls ${hrNow} bpm über Z2-Limit (${z2HrCeiling}) — Ziel-Watt auf ${toW} W (${nextBias} %, −3 %) gesenkt.`;
         const t = window.setTimeout(() => {
           setErgBiasPct(nextBias);
-          setStatusMessage(
-            `Smart HF-Guard: 30s-Ø-Puls 60s über Z2-Limit (${z2HrCeiling} bpm) — ERG sanft auf ${nextBias} % (−3 %) gesenkt.`
-          );
+          setHrGuardDownCount((c) => c + 1);
+          setStatusMessage(msg);
+          if (audioCoachEnabled) playCountdownBeep(false);
+          triggerCoachMilestone(msg);
         }, 0);
         return () => window.clearTimeout(t);
       }
@@ -1242,12 +1270,29 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       highHrSecondsRef.current = 0;
       if (hrGuardAuto && lowHrSecondsRef.current >= 90) {
         lowHrSecondsRef.current = 0;
+        const prevBias = ergBiasPct;
         const nextBias = Math.min(100, ergBiasPct + 3);
+        const fromW = Math.round(plannedTargetWatts * (prevBias / 100));
+        const toW = Math.round(plannedTargetWatts * (nextBias / 100));
+        const hrNow = Math.round(hr30sAvg);
+        const ev: HrGuardAdjustmentEvent = {
+          elapsedSec: telemetry.elapsedSec,
+          direction: 'up',
+          fromBiasPct: prevBias,
+          toBiasPct: nextBias,
+          fromWatts: fromW,
+          toWatts: toW,
+          hrBpm: hrNow,
+          hrCeilingBpm: z2HrCeiling,
+          intervalName: currentInterval?.name,
+        };
+        hrGuardEventsRef.current = [...hrGuardEventsRef.current, ev];
+        const msg = `Smart HF-Guard: Puls stabil (${hrNow} bpm) — Ziel-Watt wieder auf ${toW} W (${nextBias} %, +3 %) erhöht.`;
         const t = window.setTimeout(() => {
           setErgBiasPct(nextBias);
-          setStatusMessage(
-            `Smart HF-Guard: Puls stabil unter Z2-Limit — ERG sanft wieder auf ${nextBias} % (+3 %) erhöht.`
-          );
+          setStatusMessage(msg);
+          if (audioCoachEnabled) playCountdownBeep(false);
+          triggerCoachMilestone(msg);
         }, 0);
         return () => window.clearTimeout(t);
       }
@@ -1260,10 +1305,14 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     mode,
     isRunning,
     currentZoneNum,
+    currentInterval?.name,
+    plannedTargetWatts,
     hr30sAvg,
     hrGuardAuto,
     ergBiasPct,
     z2HrCeiling,
+    audioCoachEnabled,
+    triggerCoachMilestone,
   ]);
 
   const handleFinishRide = () => {
@@ -1327,6 +1376,10 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     const title = wasStructuredWorkout
       ? completedSnap?.title ?? activeWorkout.title
       : selectedRoute.name;
+    const recordedHrGuardEvents = [...hrGuardEventsRef.current];
+    const minErgBias = Math.min(ergBiasMinPctRef.current, ergBiasPct);
+    const hasHrGuardActivity = recordedHrGuardEvents.length > 0 || minErgBias < 100;
+
     const activity: RideActivity = {
       id: `act-${Date.now()}`,
       date: nowDate.toLocaleDateString('de-CH'),
@@ -1347,6 +1400,13 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       intervalMaxStars: wasStructuredWorkout
         ? completedSnap?.intervalsLength ?? activeWorkout.intervals.length
         : undefined,
+      ...(hasHrGuardActivity
+        ? {
+            hrGuardEvents: recordedHrGuardEvents,
+            ergBiasMinPct: minErgBias,
+            ergBiasFinalPct: ergBiasPct,
+          }
+        : {}),
       stravaSynced: false,
     };
 
@@ -1412,7 +1472,14 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     setStarBanner(null);
     intervalAccuracyRef.current = { idx: -1, hitSec: 0, totalSec: 0 };
 
-    // Reset live telemetry & accumulators cleanly so "Fahrt pausiert" NEVER lingers after finishing!
+    // Reset live telemetry, HF-Guard log & ERG bias cleanly so nothing carries over into the next ride
+    hrGuardEventsRef.current = [];
+    ergBiasMinPctRef.current = 100;
+    setHrGuardDownCount(0);
+    setErgBiasPct(100);
+    highHrSecondsRef.current = 0;
+    lowHrSecondsRef.current = 0;
+    lastHardIntervalEndSecRef.current = -999;
     trackpointsRef.current = [];
     routeSplitsRef.current = [{ distKm: 0, sec: 0 }];
     setKmStats({});
@@ -1437,10 +1504,13 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       elevationGainM: 0,
     }));
 
+    const hrGuardDowns = recordedHrGuardEvents.filter((e) => e.direction === 'down').length;
+    const hrGuardSuffix =
+      hrGuardDowns > 0 ? ` · 🛡 HF-Guard: ${hrGuardDowns}× gesenkt (bis ${minErgBias} %)` : '';
     const prSuffix =
       newPowerPrLabels.length > 0 ? ` · 🏆 Neue Bestwerte: ${newPowerPrLabels.join(', ')}!` : '';
     setStatusMessage(
-      `Fahrt "${title}" gespeichert (${durationMin} min · Ø ${avgPower} W · NP ${normalizedPower} W · EF ${phys.efficiencyFactor} · Drift ${phys.aerobicDecouplingPct} %)${prSuffix}`
+      `Fahrt "${title}" gespeichert (${durationMin} min · Ø ${avgPower} W · NP ${normalizedPower} W · EF ${phys.efficiencyFactor} · Drift ${phys.aerobicDecouplingPct} %)${hrGuardSuffix}${prSuffix}`
     );
   };
 
@@ -1471,6 +1541,13 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     setActiveIntervalAccuracyPct(100);
     setStarBanner(null);
     intervalAccuracyRef.current = { idx: -1, hitSec: 0, totalSec: 0 };
+    hrGuardEventsRef.current = [];
+    ergBiasMinPctRef.current = 100;
+    setHrGuardDownCount(0);
+    setErgBiasPct(100);
+    highHrSecondsRef.current = 0;
+    lowHrSecondsRef.current = 0;
+    lastHardIntervalEndSecRef.current = -999;
     zeroPowerSecRef.current = 0;
     localStorage.removeItem(RIDE_AUTOSAVE_KEY);
     setRecoverableRide(null);
@@ -1782,6 +1859,8 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
       tss,
       starsEarned,
       maxStars,
+      hrGuardEvents: hrGuardEventsRef.current.length > 0 ? [...hrGuardEventsRef.current] : undefined,
+      ergBiasMinPct: ergBiasMinPctRef.current < 100 ? ergBiasMinPctRef.current : undefined,
       coachSummary: null,
       coachLoading: true,
       onContinueRiding: () => {
@@ -2457,6 +2536,11 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
           hudTelemetry={{
             powerWatts: telemetry.powerWatts,
             targetWatts: hasStructuredWorkout ? targetWatts : 0,
+            plannedTargetWatts: hasStructuredWorkout ? plannedTargetWatts : 0,
+            ergBiasPct,
+            hrGuardAuto,
+            z2HrCeiling,
+            hrGuardDownCount,
             heartRateBpm: telemetry.heartRateBpm,
             cadenceRpm: telemetry.cadenceRpm,
             speedKmh: telemetry.speedKmh,
@@ -2559,6 +2643,57 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
               )}
             </div>
           </div>
+
+          {/* Smart HF-Guard Adjustment Log (if HF-Guard stepped in during the ride) */}
+          {lastSavedRide.activity.hrGuardEvents &&
+            lastSavedRide.activity.hrGuardEvents.length > 0 &&
+            (() => {
+              const events = lastSavedRide.activity.hrGuardEvents;
+              const downCount = events.filter((e) => e.direction === 'down').length;
+              const upCount = events.filter((e) => e.direction === 'up').length;
+              const minPct =
+                lastSavedRide.activity.ergBiasMinPct ?? Math.min(...events.map((e) => e.toBiasPct));
+              return (
+                <div
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 10,
+                    background: 'rgba(245, 158, 11, 0.1)',
+                    border: '1px solid rgba(245, 158, 11, 0.35)',
+                    fontSize: 12,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      fontWeight: 700,
+                      color: '#fcd34d',
+                    }}
+                  >
+                    <ShieldCheck size={14} />
+                    Smart HF-Guard aktiv: {downCount}× Watt gesenkt
+                    {upCount > 0 ? ` · ${upCount}× wieder erhöht` : ''} (tiefster Stand: {minPct} %)
+                  </div>
+                  <div className="mono" style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                    {events.map((ev, idx) => (
+                      <div key={`${ev.elapsedSec}-${idx}`}>
+                        Min {Math.max(1, Math.round(ev.elapsedSec / 60))}
+                        {ev.intervalName ? ` · ${ev.intervalName}` : ''}:{' '}
+                        <strong style={{ color: ev.direction === 'down' ? '#fcd34d' : '#86efac' }}>
+                          {ev.fromWatts} W → {ev.toWatts} W ({ev.toBiasPct} %)
+                        </strong>{' '}
+                        bei {ev.hrBpm} bpm (Z2-Limit {ev.hrCeilingBpm})
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
 
           {/* 1-Click Subjective Feel (RPE) -> feeds Gemini Coach & FTP readiness */}
           <div

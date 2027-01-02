@@ -780,6 +780,25 @@ REGELN:
         ? `WHOOP (${activity.sportName ?? 'Workout'})`
         : 'FormBuilder Rolle';
 
+      const hrGuardEvents = activity.hrGuardEvents ?? [];
+      const hrGuardDowns = hrGuardEvents.filter((e) => e.direction === 'down');
+      const hrGuardUps = hrGuardEvents.filter((e) => e.direction === 'up');
+      const hrGuardMinPct =
+        activity.ergBiasMinPct ??
+        (hrGuardEvents.length > 0 ? Math.min(...hrGuardEvents.map((e) => e.toBiasPct)) : 100);
+      const hrGuardLine =
+        hrGuardEvents.length > 0
+          ? `Smart HF-Guard Eingriffe: ${hrGuardDowns.length}× Watt gesenkt${
+              hrGuardUps.length > 0 ? `, ${hrGuardUps.length}× wieder erhöht` : ''
+            } (tiefster Stand ${hrGuardMinPct} % · Details: ${hrGuardEvents
+              .slice(0, 4)
+              .map(
+                (e) =>
+                  `Min ${Math.max(1, Math.round(e.elapsedSec / 60))}: ${e.fromWatts}→${e.toWatts} W (${e.toBiasPct} %) bei ${e.hrBpm} bpm`
+              )
+              .join('; ')})`
+          : '';
+
       const details = [
         `Einheit: ${activity.title} (${activity.date}${ctx.isRideFromToday ? ' — HEUTE' : ' — VERGANGENE EINHEIT'})`,
         `Quelle: ${sourceLabel}`,
@@ -792,6 +811,7 @@ REGELN:
         activity.avgHr > 0 ? `Ø Puls: ${activity.avgHr} bpm${activity.maxHr ? ` (Max ${activity.maxHr})` : ''}` : '',
         ef ? `Motor-Effizienz: ${ef} W/bpm` : '',
         activity.aerobicDecouplingPct !== undefined ? `Puls-Drift (Decoupling): ${activity.aerobicDecouplingPct}%` : '',
+        hrGuardLine,
         activity.whoopStrain ? `WHOOP Strain: ${activity.whoopStrain}` : '',
         `Last: ${hasPower ? `${activity.tss} TSS` : `~${activity.tss} TSS (geschätzt)`}`,
         whoopDay && whoopDay.recoveryPct > 0
@@ -817,6 +837,13 @@ REGELN:
     whoopDay && whoopDay.recoveryPct > 0
       ? ` bei ${whoopDay.recoveryPct} % Tages-Recovery`
       : '';
+  const hrGuardDownCount = (activity.hrGuardEvents ?? []).filter((e) => e.direction === 'down').length;
+  const hrGuardFallbackNote =
+    hrGuardDownCount > 0
+      ? ` Der Smart HF-Guard hat ${hrGuardDownCount}× sanft reduziert (bis ${
+          activity.ergBiasMinPct ?? 97
+        } %), damit dein Puls sauber in Zone 2 blieb.`
+      : '';
   if (hasPower && ef) {
     const driftNote =
       activity.aerobicDecouplingPct !== undefined
@@ -824,7 +851,7 @@ REGELN:
           ? ` bei sehr stabilem Puls-Drift (${activity.aerobicDecouplingPct} %)`
           : ` (Puls-Drift ${activity.aerobicDecouplingPct} % zeigt hohe Ermüdung)`
         : '';
-    return `Starke Einheit mit Ø ${activity.avgPower} W (${ef} W/bpm Effizienz)${driftNote}${whoopDayNote} und ${activity.tss} TSS. ${
+    return `Starke Einheit mit Ø ${activity.avgPower} W (${ef} W/bpm Effizienz)${driftNote}${whoopDayNote} und ${activity.tss} TSS.${hrGuardFallbackNote} ${
       ctx.isRideFromToday && activity.tss >= 75
         ? 'Ein echter Aufbau-Reiz — achte morgen auf saubere Regeneration.'
         : 'Wertvoller Baustein für deinen nachhaltigen Formaufbau.'

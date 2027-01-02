@@ -12,6 +12,7 @@ import {
   Pause,
   Play,
   Plus,
+  ShieldCheck,
   Sparkles,
   Square,
   Volume2,
@@ -34,7 +35,12 @@ import {
   getCategoryColors,
   getSegmentRampSlices,
 } from '../services/routes/segmentEngine';
-import type { RouteSegment, VirtualRoute, WorkoutInterval } from '../types/cycling';
+import type {
+  HrGuardAdjustmentEvent,
+  RouteSegment,
+  VirtualRoute,
+  WorkoutInterval,
+} from '../types/cycling';
 
 export type MapVisualMode = 'satellite' | 'off';
 
@@ -85,6 +91,8 @@ export interface WorkoutCompleteOverlayState {
   tss: number;
   starsEarned?: number;
   maxStars?: number;
+  hrGuardEvents?: HrGuardAdjustmentEvent[];
+  ergBiasMinPct?: number;
   coachSummary: string | null;
   coachLoading: boolean;
   onContinueRiding: () => void;
@@ -94,6 +102,11 @@ export interface WorkoutCompleteOverlayState {
 export interface LiveHudTelemetry {
   powerWatts: number;
   targetWatts: number;
+  plannedTargetWatts?: number;
+  ergBiasPct?: number;
+  hrGuardAuto?: boolean;
+  z2HrCeiling?: number;
+  hrGuardDownCount?: number;
   heartRateBpm: number;
   cadenceRpm: number;
   speedKmh: number;
@@ -1302,6 +1315,37 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                           Ziel {hudTelemetry.targetWatts} W
                         </span>
                       )}
+                      {showStructuredHud &&
+                        hudTelemetry.ergBiasPct !== undefined &&
+                        hudTelemetry.ergBiasPct !== 100 && (
+                          <span
+                            className="mono"
+                            title={`Smart HF-Guard hat Ziel-Watt auf ${hudTelemetry.ergBiasPct} % angepasst${
+                              hudTelemetry.plannedTargetWatts
+                                ? ` (Plan: ${hudTelemetry.plannedTargetWatts} W)`
+                                : ''
+                            }`}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 3,
+                              fontSize: 10.5,
+                              fontWeight: 700,
+                              padding: '1px 6px',
+                              borderRadius: 999,
+                              background: 'rgba(245, 158, 11, 0.22)',
+                              border: '1px solid rgba(245, 158, 11, 0.6)',
+                              color: '#fcd34d',
+                            }}
+                          >
+                            <ShieldCheck size={11} />
+                            {hudTelemetry.ergBiasPct}%
+                            {hudTelemetry.plannedTargetWatts &&
+                            hudTelemetry.plannedTargetWatts !== hudTelemetry.targetWatts
+                              ? ` (statt ${hudTelemetry.plannedTargetWatts})`
+                              : ''}
+                          </span>
+                        )}
                     </div>
                   </div>
 
@@ -1365,12 +1409,46 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                     style={{
                       padding: '7px 13px',
                       borderRadius: 12,
-                      background: 'rgba(14, 16, 20, 0.88)',
+                      background:
+                        hudTelemetry.ergBiasPct !== undefined && hudTelemetry.ergBiasPct < 100
+                          ? 'linear-gradient(145deg, rgba(245, 158, 11, 0.16), rgba(14, 16, 20, 0.9))'
+                          : 'rgba(14, 16, 20, 0.88)',
                       backdropFilter: 'blur(12px)',
-                      border: '1px solid rgba(255,255,255,0.13)',
+                      border:
+                        hudTelemetry.ergBiasPct !== undefined && hudTelemetry.ergBiasPct < 100
+                          ? '1.5px solid rgba(245, 158, 11, 0.65)'
+                          : '1px solid rgba(255,255,255,0.13)',
                     }}
                   >
-                    <div className="mono" style={{ fontSize: 10, color: 'var(--text-tertiary)', letterSpacing: '0.06em' }}>PULS</div>
+                    <div
+                      className="mono"
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        fontSize: 10,
+                        color: 'var(--text-tertiary)',
+                        letterSpacing: '0.06em',
+                      }}
+                    >
+                      <span>PULS</span>
+                      {showStructuredHud && hudTelemetry.hrGuardAuto && hudTelemetry.z2HrCeiling && (
+                        <span
+                          style={{
+                            color:
+                              hudTelemetry.ergBiasPct !== undefined && hudTelemetry.ergBiasPct < 100
+                                ? '#fcd34d'
+                                : '#86efac',
+                            fontWeight: 700,
+                          }}
+                        >
+                          {hudTelemetry.ergBiasPct !== undefined && hudTelemetry.ergBiasPct < 100
+                            ? `HF-GUARD ${hudTelemetry.ergBiasPct - 100}%`
+                            : `Z2 ≤ ${hudTelemetry.z2HrCeiling}`}
+                        </span>
+                      )}
+                    </div>
                     <div style={{ display: 'flex', alignItems: 'baseline', gap: 5 }}>
                       <span className="display" style={{ fontSize: 28, fontWeight: 800, fontStyle: 'italic', color: '#f87171', lineHeight: 1.0, fontVariantNumeric: 'tabular-nums' }}>
                         {hudTelemetry.heartRateBpm || '–'}
@@ -1705,10 +1783,17 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                       const liveW = hudTelemetry?.targetWatts || Math.round(hudWorkout.ftp * activeInterval.targetFtpPct);
                       const startW = isRamp ? Math.round(hudWorkout.ftp * activeInterval.startFtpPct!) : liveW;
                       const endW = isRamp ? Math.round(hudWorkout.ftp * activeInterval.endFtpPct!) : liveW;
+                      const hasBias =
+                        hudTelemetry?.ergBiasPct !== undefined && hudTelemetry.ergBiasPct !== 100;
                       return (
                         <span>
-                          Ziel <strong style={{ color: '#ff9c63' }}>{liveW} W</strong>
-                          {isRamp && (
+                          Ziel <strong style={{ color: hasBias ? '#fcd34d' : '#ff9c63' }}>{liveW} W</strong>
+                          {hasBias && hudTelemetry?.plannedTargetWatts && (
+                            <span style={{ fontSize: 10.5, color: '#fcd34d', marginLeft: 4 }}>
+                              (HF-Guard {hudTelemetry.ergBiasPct}% · Basis {hudTelemetry.plannedTargetWatts} W)
+                            </span>
+                          )}
+                          {!hasBias && isRamp && (
                             <span style={{ fontSize: 10.5, color: 'var(--text-tertiary)', marginLeft: 4 }}>
                               ({startW}→{endW})
                             </span>
@@ -2208,6 +2293,45 @@ export const GoogleRouteStage: React.FC<GoogleRouteStageProps> = ({
                       </div>
                     ))}
                   </div>
+
+                  {/* Smart HF-Guard Adjustment Log (when HF-Guard stepped in during the ride) */}
+                  {workoutCompleteOverlay.hrGuardEvents && workoutCompleteOverlay.hrGuardEvents.length > 0 && (() => {
+                    const events = workoutCompleteOverlay.hrGuardEvents;
+                    const downCount = events.filter((e) => e.direction === 'down').length;
+                    const upCount = events.filter((e) => e.direction === 'up').length;
+                    const minPct = workoutCompleteOverlay.ergBiasMinPct ?? Math.min(...events.map((e) => e.toBiasPct));
+                    return (
+                      <div
+                        style={{
+                          padding: '10px 13px',
+                          borderRadius: 12,
+                          background: 'rgba(245, 158, 11, 0.1)',
+                          border: '1px solid rgba(245, 158, 11, 0.35)',
+                          fontSize: 12,
+                          lineHeight: 1.45,
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, fontWeight: 700, color: '#fcd34d', marginBottom: 4 }}>
+                          <ShieldCheck size={13} />
+                          Smart HF-Guard: {downCount}× gesenkt
+                          {upCount > 0 ? ` · ${upCount}× wieder erhöht` : ''} (tiefster Stand: {minPct} %)
+                        </div>
+                        <div className="mono" style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 11, color: 'var(--text-secondary)' }}>
+                          {events.slice(-4).map((ev, idx) => (
+                            <div key={`${ev.elapsedSec}-${idx}`}>
+                              Min {Math.max(1, Math.round(ev.elapsedSec / 60))}
+                              {ev.intervalName ? ` (${ev.intervalName})` : ''}:{' '}
+                              <strong style={{ color: ev.direction === 'down' ? '#fcd34d' : '#86efac' }}>
+                                {ev.fromWatts} W → {ev.toWatts} W ({ev.toBiasPct} %)
+                              </strong>{' '}
+                              bei {ev.hrBpm} bpm
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {/* Gemini Coach Evaluation */}
                   <div
