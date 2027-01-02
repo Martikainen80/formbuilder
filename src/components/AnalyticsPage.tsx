@@ -5,16 +5,19 @@ import {
   ArrowRight,
   ArrowUpRight,
   Award,
+  Check,
   Download,
   ExternalLink,
   HeartPulse,
+  List,
   Mountain,
-  Route,
+  Scale,
   Share2,
   Shield,
   Sparkles,
   Star,
   Trash2,
+  TrendingUp,
   Trophy,
   Zap,
 } from 'lucide-react';
@@ -23,6 +26,7 @@ import { getRpeLabel } from '../services/coach/coachInsights';
 import type { GamificationSummary } from '../services/gamification/gamificationEngine';
 import type { FormSummary, PmcPoint, RideActivity, RiderProfile, WhoopDayMetric } from '../types/cycling';
 import { FitnessProfileCard } from './FitnessProfileCard';
+import { NumberField } from './NumberField';
 import { PmcChart } from './PmcChart';
 
 interface AnalyticsPageProps {
@@ -141,8 +145,12 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
   onDownloadTcx,
   onOpenSettings,
 }) => {
-  const [chartTab, setChartTab] = useState<'weeks8' | 'efficiency' | 'ftp' | 'pmc' | 'whoop'>('weeks8');
+  const [pageView, setPageView] = useState<'trends' | 'log'>('trends');
+  const [chartTab, setChartTab] = useState<'ftp' | 'weeks8' | 'efficiency' | 'pmc' | 'whoop'>('ftp');
+  const [powerMetric, setPowerMetric] = useState<'wkg' | 'ftp' | 'weight'>('wkg');
   const [volumeMetric, setVolumeMetric] = useState<'hours' | 'tss' | 'elev'>('hours');
+  const [editingWeight, setEditingWeight] = useState(false);
+  const [draftWeight, setDraftWeight] = useState<number>(profile.weightKg);
   const [historyFilter, setHistoryFilter] = useState<'all' | 'formbuilder' | 'strava' | 'whoop'>('all');
   const [showProDetails, setShowProDetails] = useState(false);
   const [showGamification, setShowGamification] = useState(Boolean(openGamificationOnMount));
@@ -154,6 +162,7 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
 
   useEffect(() => {
     if (openGamificationOnMount) {
+      setPageView('trends');
       setShowGamification(true);
       onConsumedOpenGamification?.();
       window.setTimeout(() => {
@@ -537,21 +546,131 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
     return entries;
   }, [profile.ftpHistory, profile.ftp, profile.weightKg, nowMs]);
 
+  // Frozen Weight history progression (from profile.weightHistory, never retroactively altered)
+  const weightSeries = useMemo(() => {
+    const raw = Array.isArray(profile.weightHistory) ? profile.weightHistory : [];
+    const formatShort = (iso: string) => {
+      const p = iso.split('-');
+      return p.length === 3 ? `${p[2]}.${p[1]}.${p[0].slice(2)}` : iso;
+    };
+    if (raw.length === 0) {
+      return [
+        {
+          label: 'Aktuell',
+          value: Number(profile.weightKg.toFixed(1)),
+          wkg: Number((profile.ftp / Math.max(40, profile.weightKg)).toFixed(2)),
+          date: new Date(nowMs).toISOString().slice(0, 10),
+          source: 'initial' as const,
+        },
+      ];
+    }
+    return raw.map((e) => ({
+      label: formatShort(e.isoDate || e.date),
+      value: Number(e.weightKg.toFixed(1)),
+      wkg: e.wkg,
+      date: e.isoDate || e.date,
+      source: e.source,
+    }));
+  }, [profile.weightHistory, profile.weightKg, profile.ftp, nowMs]);
+
+  const weightDelta = useMemo(() => {
+    if (weightSeries.length < 2) return null;
+    const first = weightSeries[0];
+    const latest = weightSeries[weightSeries.length - 1];
+    return {
+      diffKg: Number((latest.value - first.value).toFixed(1)),
+      sinceLabel: first.label,
+    };
+  }, [weightSeries]);
+
+  // Unified W/kg progression combining every frozen FTP & Weight change chronologically
+  const wkgSeries = useMemo(() => {
+    const formatShort = (iso: string) => {
+      const p = iso.split('-');
+      return p.length === 3 ? `${p[2]}.${p[1]}.${p[0].slice(2)}` : iso;
+    };
+    const byIso: Record<string, { iso: string; label: string; value: number }> = {};
+    (profile.ftpHistory ?? []).forEach((e) => {
+      const iso = e.isoDate || e.date;
+      if (!iso) return;
+      byIso[iso] = {
+        iso,
+        label: formatShort(iso),
+        value: e.wkg || Number((e.ftp / Math.max(40, profile.weightKg)).toFixed(2)),
+      };
+    });
+    (profile.weightHistory ?? []).forEach((e) => {
+      const iso = e.isoDate || e.date;
+      if (!iso) return;
+      byIso[iso] = {
+        iso,
+        label: formatShort(iso),
+        value: e.wkg || Number((e.ftp / Math.max(40, e.weightKg)).toFixed(2)),
+      };
+    });
+    const list = Object.values(byIso).sort((a, b) => a.iso.localeCompare(b.iso));
+    if (list.length === 0) {
+      return [
+        {
+          label: 'Aktuell',
+          value: Number((profile.ftp / Math.max(40, profile.weightKg)).toFixed(2)),
+        },
+      ];
+    }
+    return list.map((item) => ({ label: item.label, value: item.value }));
+  }, [profile.ftpHistory, profile.weightHistory, profile.ftp, profile.weightKg]);
+
   // Keep WHOOP sparkline focused on recent 21 days even as the 365-day daily archive grows
   const recentWhoopWindow = useMemo(() => whoopHistory.slice(-21), [whoopHistory]);
 
   return (
     <>
-      <header className="page-header">
+      <header className="page-header" style={{ flexWrap: 'wrap', gap: 12 }}>
         <div>
-          <h1 className="page-title">Dein Fortschritt & Historie</h1>
+          <h1 className="page-title">
+            {pageView === 'trends' ? 'Dein Fitness-Fortschritt' : 'Trainings-Log'}
+          </h1>
           <p className="page-subtitle">
-            Auf einen Blick: Wirst du stärker? Kombiniert aus Watt pro Herzschlag, WHOOP-Körperwerten & allen Trainings.
+            {pageView === 'trends'
+              ? 'Auf einen Blick: Wirst du stärker? Kombiniert aus W/kg, Gewicht, Motor-Effizienz & WHOOP.'
+              : 'Dein komplettes Trainingstagebuch — FormBuilder, Strava & WHOOP mit HF-Guard-Protokoll & Coach-Fazit.'}
           </p>
+        </div>
+
+        {/* Clean Option A Sub-Navigation: Trends vs. Training Journal */}
+        <div
+          style={{
+            display: 'inline-flex',
+            gap: 6,
+            padding: 4,
+            borderRadius: 12,
+            background: 'rgba(255, 255, 255, 0.04)',
+            border: '1px solid var(--border-subtle)',
+            alignSelf: 'flex-start',
+          }}
+        >
+          <button
+            type="button"
+            className={`btn btn-sm ${pageView === 'trends' ? 'btn-accent' : 'btn-ghost'}`}
+            onClick={() => setPageView('trends')}
+          >
+            <TrendingUp size={14} />
+            Fortschritt &amp; Trends
+          </button>
+          <button
+            type="button"
+            className={`btn btn-sm ${pageView === 'log' ? 'btn-accent' : 'btn-ghost'}`}
+            onClick={() => setPageView('log')}
+          >
+            <List size={14} />
+            Trainings-Log ({activities.length})
+          </button>
         </div>
       </header>
 
-      {/* 1. SUPER SIMPLE PROGRESS HERO */}
+      {pageView === 'trends' && (
+        <>
+      {/* 1. SUPER SIMPLE PROGRESS HERO + 4 CORE FITNESS PILLARS */}
       <section
         className="surface-card"
         style={{
@@ -599,9 +718,40 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
           {progress.summary}
         </p>
 
-        {/* 3 Crystal-Clear Progress Pillars */}
-        <div className="grid-3">
-          {/* Pillar 1: Motor Efficiency */}
+        {/* 4 Crystal-Clear Progress Pillars: Power/Wkg, Motor Efficiency, Weight (Quick-Update), WHOOP */}
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+            gap: 12,
+          }}
+        >
+          {/* Pillar 1: Power & Coggan Level (W/kg) */}
+          <div
+            style={{
+              padding: 14,
+              borderRadius: 12,
+              background: 'var(--bg-canvas)',
+              border: '1px solid var(--border-subtle)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-tertiary)' }}>
+              <Activity size={14} color="#a78bfa" />
+              Leistung &amp; Stufe
+            </div>
+            <div className="mono" style={{ fontSize: 24, fontWeight: 700, marginTop: 6, color: '#a78bfa' }}>
+              {fitEval.ftpWkg}
+              <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-tertiary)', marginLeft: 4 }}>
+                W/kg
+              </span>
+            </div>
+            <div style={{ fontSize: 12, marginTop: 4, color: 'var(--text-secondary)' }}>
+              {fitEval.currentTier.name} ({profile.ftp} W)
+              {fitEval.nextTier ? ` · +${fitEval.wattsNeededForNext} W bis ${fitEval.nextTier.name}` : ''}
+            </div>
+          </div>
+
+          {/* Pillar 2: Motor Efficiency */}
           <div
             style={{
               padding: 14,
@@ -627,7 +777,7 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
             </div>
           </div>
 
-          {/* Pillar 2: Power & Coggan Level */}
+          {/* Pillar 3: Weight with Optional 1-Click Update (old entries stay frozen!) */}
           <div
             style={{
               padding: 14,
@@ -636,23 +786,78 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
               border: '1px solid var(--border-subtle)',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-tertiary)' }}>
-              <Activity size={14} color="#a78bfa" />
-              Leistung & Stufe
-            </div>
-            <div className="mono" style={{ fontSize: 24, fontWeight: 700, marginTop: 6, color: '#a78bfa' }}>
-              {fitEval.ftpWkg}
-              <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-tertiary)', marginLeft: 4 }}>
-                W/kg
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 12, color: 'var(--text-tertiary)' }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <Scale size={14} color="#fb923c" />
+                Gewicht
               </span>
+              {!editingWeight && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  style={{ padding: '2px 7px', fontSize: 11, height: 'auto' }}
+                  onClick={() => {
+                    setDraftWeight(profile.weightKg);
+                    setEditingWeight(true);
+                  }}
+                >
+                  Ändern
+                </button>
+              )}
             </div>
-            <div style={{ fontSize: 12, marginTop: 4, color: 'var(--text-secondary)' }}>
-              {fitEval.currentTier.name} ({profile.ftp} W)
-              {fitEval.nextTier ? ` · +${fitEval.wattsNeededForNext} W bis ${fitEval.nextTier.name}` : ''}
-            </div>
+
+            {editingWeight ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <NumberField
+                    id="analytics-quick-weight"
+                    value={draftWeight}
+                    min={40}
+                    max={160}
+                    allowDecimal
+                    onCommit={(v) => setDraftWeight(v)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-accent btn-sm"
+                    onClick={() => {
+                      const safe = Math.max(40, Math.min(160, Number(draftWeight.toFixed(1))));
+                      onUpdateProfile({ ...profile, weightKg: safe });
+                      setEditingWeight(false);
+                    }}
+                  >
+                    <Check size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setEditingWeight(false)}
+                  >
+                    ×
+                  </button>
+                </div>
+                <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)' }}>
+                  Alte Werte bleiben gespeichert — ab heute gilt das neue Gewicht.
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="mono" style={{ fontSize: 24, fontWeight: 700, marginTop: 6, color: '#fb923c' }}>
+                  {profile.weightKg.toFixed(1)}
+                  <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-tertiary)', marginLeft: 4 }}>
+                    kg
+                  </span>
+                </div>
+                <div style={{ fontSize: 12, marginTop: 4, color: 'var(--text-secondary)' }}>
+                  {weightDelta
+                    ? `${weightDelta.diffKg > 0 ? `+${weightDelta.diffKg}` : weightDelta.diffKg} kg seit ${weightDelta.sinceLabel}`
+                    : 'Nur bei Änderung anpassen — alte Werte bleiben fix'}
+                </div>
+              </>
+            )}
           </div>
 
-          {/* Pillar 3: WHOOP Body Trend */}
+          {/* Pillar 4: WHOOP Body Trend */}
           <div
             style={{
               padding: 14,
@@ -679,72 +884,21 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
         </div>
       </section>
 
-      {/* 1B. KILOMETER- & HÖHENMETER-BILANZ (WOCHE / MONAT / JAHR) */}
-      <section className="surface-card">
-        <div className="card-header" style={{ flexWrap: 'wrap', gap: 8 }}>
-          <div>
-            <span className="card-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <Route size={15} color="#38bdf8" />
-              Kilometer- & Höhenmeter-Bilanz
-            </span>
-            <div className="card-meta">
-              Realistische Strassenphysik ({profile.weightKg} kg + 8 kg Velo, Grösse {profile.heightCm} cm) · inkl. aller FormBuilder-Fahrten
-            </div>
-          </div>
-        </div>
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(195px, 1fr))',
-            gap: 12,
-          }}
-        >
-          {(
-            [
-              { label: 'Diese Woche', data: volumeTotals.week, accent: '#38bdf8' },
-              { label: 'Dieser Monat', data: volumeTotals.month, accent: '#a78bfa' },
-              { label: `Jahr ${currentYear}`, data: volumeTotals.year, accent: '#4ade80' },
-            ] as const
-          ).map((bucket) => (
-            <div
-              key={bucket.label}
-              style={{
-                padding: '12px 14px',
-                borderRadius: 12,
-                background: 'rgba(255,255,255,0.03)',
-                border: '1px solid var(--border-subtle)',
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, color: 'var(--text-tertiary)' }}>
-                <span>{bucket.label}</span>
-                <span className="mono">{bucket.data.count} {bucket.data.count === 1 ? 'Einheit' : 'Einheiten'}</span>
-              </div>
-              <div className="mono" style={{ fontSize: 24, fontWeight: 700, marginTop: 6, color: bucket.accent }}>
-                {bucket.data.km.toFixed(1)}
-                <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-tertiary)', marginLeft: 4 }}>km</span>
-              </div>
-              <div style={{ display: 'flex', gap: 12, marginTop: 6, fontSize: 12, color: 'var(--text-secondary)' }}>
-                <span className="mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <Mountain size={12} color="#fbbf24" />
-                  {Math.round(bucket.data.elevM)} hm
-                </span>
-                <span className="mono">
-                  {(bucket.data.min / 60).toFixed(1)} h
-                </span>
-              </div>
-            </div>
-          ))}
-        </div>
-      </section>
-
       {/* 2. ONE CLEAN SWITCHABLE TREND CHART */}
       <section className="surface-card">
         <div className="card-header" style={{ flexWrap: 'wrap', gap: 10 }}>
           <div>
             <span className="card-title">Entwicklung im Zeitverlauf</span>
-            <div className="card-meta">Wähle genau eine Ansicht — ohne Kurven-Salat</div>
+            <div className="card-meta">Wähle genau eine Ansicht — klarer Fokus ohne Kurven-Salat</div>
           </div>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className={`btn btn-sm ${chartTab === 'ftp' ? 'btn-accent' : 'btn-secondary'}`}
+              onClick={() => setChartTab('ftp')}
+            >
+              W/kg, FTP &amp; Gewicht
+            </button>
             <button
               type="button"
               className={`btn btn-sm ${chartTab === 'weeks8' ? 'btn-accent' : 'btn-secondary'}`}
@@ -761,24 +915,17 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
             </button>
             <button
               type="button"
-              className={`btn btn-sm ${chartTab === 'ftp' ? 'btn-accent' : 'btn-secondary'}`}
-              onClick={() => setChartTab('ftp')}
-            >
-              FTP & Bestwerte
-            </button>
-            <button
-              type="button"
               className={`btn btn-sm ${chartTab === 'pmc' ? 'btn-accent' : 'btn-secondary'}`}
               onClick={() => setChartTab('pmc')}
             >
-              Fitness & Form (PMC)
+              Fitness &amp; Form (PMC)
             </button>
             <button
               type="button"
               className={`btn btn-sm ${chartTab === 'whoop' ? 'btn-accent' : 'btn-secondary'}`}
               onClick={() => setChartTab('whoop')}
             >
-              WHOOP (RHR & HRV)
+              WHOOP (RHR &amp; HRV)
             </button>
           </div>
         </div>
@@ -803,6 +950,52 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
               : null;
 
           return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              {/* Compact Week / Month / Year Volume Summary Strip */}
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))',
+                  gap: 10,
+                }}
+              >
+                {(
+                  [
+                    { label: 'Diese Woche', data: volumeTotals.week, accent: '#38bdf8' },
+                    { label: 'Dieser Monat', data: volumeTotals.month, accent: '#a78bfa' },
+                    { label: `Jahr ${currentYear}`, data: volumeTotals.year, accent: '#4ade80' },
+                  ] as const
+                ).map((bucket) => (
+                  <div
+                    key={bucket.label}
+                    style={{
+                      padding: '9px 12px',
+                      borderRadius: 10,
+                      background: 'rgba(255,255,255,0.03)',
+                      border: '1px solid var(--border-subtle)',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 8,
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>{bucket.label}</div>
+                      <div className="mono" style={{ fontSize: 16, fontWeight: 700, color: bucket.accent }}>
+                        {bucket.data.km.toFixed(1)} km
+                      </div>
+                    </div>
+                    <div className="mono" style={{ textAlign: 'right', fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                        <Mountain size={11} color="#fbbf24" />
+                        {Math.round(bucket.data.elevM)} hm
+                      </div>
+                      <div>{(bucket.data.min / 60).toFixed(1)} h · {bucket.data.count}×</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
             <div className="surface-card" style={{ background: 'rgba(255,255,255,0.02)' }}>
               <div className="card-header" style={{ flexWrap: 'wrap', gap: 10 }}>
                 <div>
@@ -986,6 +1179,7 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
                 </span>
               </div>
             </div>
+            </div>
           );
         })()}
 
@@ -1001,33 +1195,123 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
 
         {chartTab === 'ftp' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            {ftpSeries.length >= 2 ? (
-              <TrendChart
-                title="FTP-Entwicklung"
-                subtitle="Automatisch protokolliert bei Ramp-Test, 20-Min-Bestwert, Coach-Update oder Profil-Anpassung"
-                unit="W"
-                color="#fc6719"
-                data={ftpSeries.map((e) => ({ label: e.label, value: e.value }))}
-              />
-            ) : (
-              <div className="surface-card" style={{ background: 'rgba(255,255,255,0.02)' }}>
-                <div className="card-header">
-                  <div>
-                    <div className="card-title">FTP-Entwicklung (Verlauf aktiv)</div>
-                    <div className="card-meta">
-                      Startwert erfasst — jede künftige FTP-Anpassung (Ramp-Test, 20-Min-Peak, Coach oder Setup) zeichnet automatisch deine Fortschrittskurve.
+            {/* Metric Switcher: W/kg (Core Fitness) | FTP (Watts) | Weight (kg) */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+              <div style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
+                Historische Einträge bleiben fest eingefroren — Änderungen gelten immer erst ab dem jeweiligen Tag.
+              </div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                {(
+                  [
+                    { id: 'wkg', label: 'W/kg (Fitness)' },
+                    { id: 'ftp', label: 'FTP (Watt)' },
+                    { id: 'weight', label: 'Gewicht (kg)' },
+                  ] as const
+                ).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    className={`btn btn-sm ${powerMetric === m.id ? 'btn-accent' : 'btn-secondary'}`}
+                    onClick={() => setPowerMetric(m.id)}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {powerMetric === 'wkg' && (
+              wkgSeries.length >= 2 ? (
+                <TrendChart
+                  title="Leistungsgewicht (W/kg Entwicklung)"
+                  subtitle="Kombiniert jede FTP- und Gewichtsänderung chronologisch — alte Werte bleiben unverändert"
+                  unit="W/kg"
+                  color="#a78bfa"
+                  data={wkgSeries}
+                />
+              ) : (
+                <div className="surface-card" style={{ background: 'rgba(255,255,255,0.02)' }}>
+                  <div className="card-header">
+                    <div>
+                      <div className="card-title">Leistungsgewicht-Verlauf (aktiv)</div>
+                      <div className="card-meta">
+                        Startwert erfasst — jede künftige FTP- oder Gewichtsänderung zeichnet automatisch deine W/kg-Kurve (ohne alte Werte zu verändern).
+                      </div>
                     </div>
-                  </div>
-                  <div style={{ textAlign: 'right' }}>
-                    <div className="mono" style={{ fontSize: 22, fontWeight: 700, color: '#fc6719' }}>
-                      {profile.ftp} W
-                    </div>
-                    <div className="card-meta mono">
-                      {(profile.ftp / Math.max(40, profile.weightKg)).toFixed(2)} W/kg
+                    <div style={{ textAlign: 'right' }}>
+                      <div className="mono" style={{ fontSize: 22, fontWeight: 700, color: '#a78bfa' }}>
+                        {fitEval.ftpWkg} W/kg
+                      </div>
+                      <div className="card-meta mono">
+                        {profile.ftp} W @ {profile.weightKg.toFixed(1)} kg
+                      </div>
                     </div>
                   </div>
                 </div>
-              </div>
+              )
+            )}
+
+            {powerMetric === 'ftp' && (
+              ftpSeries.length >= 2 ? (
+                <TrendChart
+                  title="FTP-Entwicklung"
+                  subtitle="Automatisch protokolliert bei Ramp-Test, 20-Min-Bestwert, Coach-Update oder Profil-Anpassung"
+                  unit="W"
+                  color="#fc6719"
+                  data={ftpSeries.map((e) => ({ label: e.label, value: e.value }))}
+                />
+              ) : (
+                <div className="surface-card" style={{ background: 'rgba(255,255,255,0.02)' }}>
+                  <div className="card-header">
+                    <div>
+                      <div className="card-title">FTP-Entwicklung (Verlauf aktiv)</div>
+                      <div className="card-meta">
+                        Startwert erfasst — jede künftige FTP-Anpassung (Ramp-Test, 20-Min-Peak, Coach oder Setup) zeichnet automatisch deine Fortschrittskurve.
+                      </div>
+                    </div>
+                    <div style={{ textAlign: 'right' }}>
+                      <div className="mono" style={{ fontSize: 22, fontWeight: 700, color: '#fc6719' }}>
+                        {profile.ftp} W
+                      </div>
+                      <div className="card-meta mono">
+                        {fitEval.ftpWkg} W/kg
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )
+            )}
+
+            {powerMetric === 'weight' && (
+              weightSeries.length >= 2 ? (
+                <TrendChart
+                  title="Gewichtsverlauf"
+                  subtitle="Manuelle Änderungen & neue WHOOP-Messungen — historische Tage bleiben fix"
+                  unit="kg"
+                  color="#fb923c"
+                  invertDeltaGood
+                  data={weightSeries.map((e) => ({ label: e.label, value: e.value }))}
+                />
+              ) : (
+                <div className="surface-card" style={{ background: 'rgba(255,255,255,0.02)' }}>
+                  <div className="card-header">
+                    <div>
+                      <div className="card-title">Gewichtsverlauf (aktiv)</div>
+                      <div className="card-meta">
+                        Startwert gespeichert — sobald du dein Gewicht oben änderst (oder WHOOP einen neuen Wert misst), siehst du hier deinen Verlauf.
+                      </div>
+                    </div>
+                    <div style={{ textAlign: 'right' }}>
+                      <div className="mono" style={{ fontSize: 22, fontWeight: 700, color: '#fb923c' }}>
+                        {profile.weightKg.toFixed(1)} kg
+                      </div>
+                      <div className="card-meta mono">
+                        {fitEval.ftpWkg} W/kg
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )
             )}
 
             <div
@@ -1039,10 +1323,34 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
             >
               {(
                 [
-                  { label: '5 Sek (Sprint)', watts: profile.powerBests?.s5 ?? 0, color: '#f97316' },
-                  { label: '1 Min (Anaerob)', watts: profile.powerBests?.m1 ?? 0, color: '#eab308' },
-                  { label: '5 Min (VO2 Max)', watts: profile.powerBests?.m5 ?? 0, color: '#38bdf8' },
-                  { label: 'FTP (Schwelle)', watts: profile.ftp, color: '#4ade80' },
+                  {
+                    label: '5 Sek (Sprint)',
+                    watts: profile.powerBests?.s5 ?? 0,
+                    weightKg: profile.powerBests?.s5WeightKg ?? profile.weightKg,
+                    frozen: Boolean(profile.powerBests?.s5WeightKg),
+                    color: '#f97316',
+                  },
+                  {
+                    label: '1 Min (Anaerob)',
+                    watts: profile.powerBests?.m1 ?? 0,
+                    weightKg: profile.powerBests?.m1WeightKg ?? profile.weightKg,
+                    frozen: Boolean(profile.powerBests?.m1WeightKg),
+                    color: '#eab308',
+                  },
+                  {
+                    label: '5 Min (VO2 Max)',
+                    watts: profile.powerBests?.m5 ?? 0,
+                    weightKg: profile.powerBests?.m5WeightKg ?? profile.weightKg,
+                    frozen: Boolean(profile.powerBests?.m5WeightKg),
+                    color: '#38bdf8',
+                  },
+                  {
+                    label: 'FTP (Schwelle)',
+                    watts: profile.ftp,
+                    weightKg: profile.weightKg,
+                    frozen: false,
+                    color: '#4ade80',
+                  },
                 ] as const
               ).map((peak) => (
                 <div
@@ -1060,14 +1368,16 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
                   </div>
                   <div className="mono" style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
                     {peak.watts > 0
-                      ? `${(peak.watts / Math.max(40, profile.weightKg)).toFixed(2)} W/kg`
+                      ? `${(peak.watts / Math.max(40, peak.weightKg)).toFixed(2)} W/kg${
+                          peak.frozen ? ` @ ${peak.weightKg.toFixed(1)} kg` : ''
+                        }`
                       : 'Noch offen'}
                   </div>
                 </div>
               ))}
             </div>
             <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)' }}>
-              5s-, 1m- und 5m-Bestwerte werden nach jeder FormBuilder-Fahrt automatisch aus deinen echten Watt-Sekundendaten aktualisiert.
+              5s-, 1m- und 5m-Bestwerte werden nach jeder FormBuilder-Fahrt automatisch aus deinen echten Watt-Sekundendaten aktualisiert und mit deinem damaligen Gewicht eingefroren.
             </div>
           </div>
         )}
@@ -1094,14 +1404,17 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
           </div>
         )}
       </section>
+        </>
+      )}
 
-      {/* 3. UNIFIED TRAINING HISTORY (FormBuilder + Strava + WHOOP Workouts) */}
+      {/* 3. DEDICATED TRAINING JOURNAL TAB (FormBuilder + Strava + WHOOP Workouts) */}
+      {pageView === 'log' && (
       <section className="surface-card">
         <div className="card-header" style={{ flexWrap: 'wrap', gap: 10 }}>
           <div>
-            <span className="card-title">Trainings-Historie (FormBuilder, Strava & WHOOP)</span>
+            <span className="card-title">Absolvierte Trainings (FormBuilder, Strava &amp; WHOOP)</span>
             <div className="card-meta">
-              Alle absolvierten Einheiten — inklusive Zwift, Outdoor, Langlauf & WHOOP-Workouts (ohne Duplikate)
+              Alle Einheiten im Überblick — inkl. Zwift, Outdoor, Langlauf, HF-Guard-Protokoll &amp; Coach-Fazit
             </div>
           </div>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -1246,6 +1559,13 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
                       {act.date} · {act.durationMin} min
                       {act.distanceKm > 0 ? ` · ${act.distanceKm} km` : ''}
                       {act.elevationM > 0 ? ` · ${act.elevationM} hm` : ''}
+                      {act.weightKg && act.weightKg > 0
+                        ? ` · ${
+                            act.avgWkg && act.avgWkg > 0
+                              ? `${act.avgWkg.toFixed(2)} W/kg @ ${act.weightKg.toFixed(1)} kg`
+                              : `${act.weightKg.toFixed(1)} kg`
+                          }`
+                        : ''}
                     </div>
                   </div>
 
@@ -1479,7 +1799,10 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
           )}
         </div>
       </section>
+      )}
 
+      {pageView === 'trends' && (
+        <>
       {/* 3.5 COLLAPSIBLE PRO-ATHLETE GAMIFICATION (Level, XP, Streaks, Challenges & Badges) */}
       {gamification && (
         <section id="gamification-section" className="surface-card">
@@ -1739,6 +2062,8 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
           </div>
         )}
       </section>
+        </>
+      )}
     </>
   );
 };

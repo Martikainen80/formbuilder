@@ -50,7 +50,12 @@ export const FitnessProfileCard: React.FC<FitnessProfileCardProps> = ({
     } else {
       onUpdateProfile({
         ...profile,
-        powerBests: { ...bests, [key]: safe, ftp: profile.ftp },
+        powerBests: {
+          ...bests,
+          [key]: safe,
+          [`${key}WeightKg`]: profile.weightKg,
+          ftp: profile.ftp,
+        },
       });
     }
   };

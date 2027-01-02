@@ -1407,6 +1407,8 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
             ergBiasFinalPct: ergBiasPct,
           }
         : {}),
+      weightKg: profile.weightKg,
+      avgWkg: avgPower > 0 ? Number((avgPower / Math.max(40, profile.weightKg)).toFixed(2)) : undefined,
       stravaSynced: false,
     };
 

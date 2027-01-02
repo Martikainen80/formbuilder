@@ -119,6 +119,7 @@ import type {
   WeekdayKey,
   WeeklyAvailability,
   WeeklyFocusGoal,
+  WeightHistoryEntry,
   WhoopDayMetric,
 } from './types/cycling';
 
@@ -416,6 +417,50 @@ function appendFtpHistory(
   return existing.slice(-120);
 }
 
+function appendWeightHistory(
+  prevProfile: RiderProfile,
+  nextWeightKg: number,
+  nextFtp: number,
+  source: WeightHistoryEntry['source'],
+  isoDate: string
+): WeightHistoryEntry[] {
+  const existing = Array.isArray(prevProfile.weightHistory) ? [...prevProfile.weightHistory] : [];
+  const roundedNext = Number(nextWeightKg.toFixed(1));
+  const roundedPrev = Number(prevProfile.weightKg.toFixed(1));
+
+  if (existing.length === 0 && roundedPrev > 30 && Math.abs(roundedPrev - roundedNext) >= 0.05) {
+    // Seed prior baseline 1 day before so historical W/kg stays intact before today's change
+    const dt = new Date(`${isoDate}T12:00:00`);
+    dt.setDate(dt.getDate() - 1);
+    const prevIso = getLocalIsoDate(dt);
+    existing.push({
+      isoDate: prevIso,
+      date: formatChDateFromIso(prevIso),
+      weightKg: roundedPrev,
+      ftp: prevProfile.ftp,
+      wkg: Number((prevProfile.ftp / Math.max(40, roundedPrev)).toFixed(2)),
+      source: 'initial',
+    });
+  }
+
+  const idx = existing.findIndex((e) => e.isoDate === isoDate);
+  const entry: WeightHistoryEntry = {
+    isoDate,
+    date: formatChDateFromIso(isoDate),
+    weightKg: roundedNext,
+    ftp: nextFtp,
+    wkg: Number((nextFtp / Math.max(40, roundedNext)).toFixed(2)),
+    source,
+  };
+  if (idx >= 0) {
+    existing[idx] = entry;
+  } else {
+    existing.push(entry);
+  }
+  existing.sort((a, b) => a.isoDate.localeCompare(b.isoDate));
+  return existing.slice(-365);
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [liveRideSummary, setLiveRideSummary] = useState<LiveRideSummary>({
@@ -595,24 +640,53 @@ export default function App() {
       if (Array.isArray(workouts)) {
         setWhoopWorkouts(workouts);
       }
+      const mergeBodyIntoProfile = (
+        prev: RiderProfile,
+        latestRhr?: number
+      ): RiderProfile => {
+        const incomingWhoopW = body?.weightKg;
+        const whoopWeightIsFreshChange =
+          typeof incomingWhoopW === 'number' &&
+          prev.lastWhoopWeightKg !== undefined &&
+          Math.abs(incomingWhoopW - prev.lastWhoopWeightKg) >= 0.1;
+        const shouldAdoptWhoopWeight =
+          typeof incomingWhoopW === 'number' &&
+          incomingWhoopW > 30 &&
+          (!prev.weightManuallySet || whoopWeightIsFreshChange);
+
+        const nextWeightKg = shouldAdoptWhoopWeight ? incomingWhoopW : prev.weightKg;
+        const weightActuallyChanged = Math.abs(nextWeightKg - prev.weightKg) >= 0.05;
+        const nextWeightHistory =
+          weightActuallyChanged || !prev.weightHistory || prev.weightHistory.length === 0
+            ? appendWeightHistory(
+                prev,
+                nextWeightKg,
+                prev.ftp,
+                weightActuallyChanged ? 'whoop' : 'initial',
+                getLocalIsoDate()
+              )
+            : prev.weightHistory;
+
+        return {
+          ...prev,
+          restingHrBaseline: latestRhr && latestRhr > 30 ? latestRhr : prev.restingHrBaseline,
+          heightCm: body?.heightCm ?? prev.heightCm,
+          weightKg: nextWeightKg,
+          weightHistory: nextWeightHistory,
+          ...(typeof incomingWhoopW === 'number' && incomingWhoopW > 30
+            ? { lastWhoopWeightKg: incomingWhoopW }
+            : {}),
+          maxHr: body?.maxHr ?? prev.maxHr,
+        };
+      };
+
       if (history.length > 0) {
         setWhoopHistory((prev) => mergeWhoopHistory(prev, history));
         setWhoopLiveConnected(true);
         const latestRhr = history[history.length - 1]?.restingHr;
-        setProfile((prev) => ({
-          ...prev,
-          restingHrBaseline: latestRhr && latestRhr > 30 ? latestRhr : prev.restingHrBaseline,
-          heightCm: body?.heightCm ?? prev.heightCm,
-          weightKg: body?.weightKg ?? prev.weightKg,
-          maxHr: body?.maxHr ?? prev.maxHr,
-        }));
+        setProfile((prev) => mergeBodyIntoProfile(prev, latestRhr));
       } else if (body) {
-        setProfile((prev) => ({
-          ...prev,
-          heightCm: body.heightCm ?? prev.heightCm,
-          weightKg: body.weightKg ?? prev.weightKg,
-          maxHr: body.maxHr ?? prev.maxHr,
-        }));
+        setProfile((prev) => mergeBodyIntoProfile(prev));
       }
     },
     []
@@ -1421,22 +1495,44 @@ export default function App() {
     ftpSource: FtpHistoryEntry['source'] = 'manual'
   ) => {
     const ftpChanged = next.ftp !== profile.ftp;
+    const weightChanged = Math.abs(next.weightKg - profile.weightKg) >= 0.05;
     if (ftpChanged) {
       const wkg = (next.ftp / next.weightKg).toFixed(2);
       setFtpUpdateNotice(
         `FTP auf ${next.ftp} W (${wkg} W/kg) aktualisiert — alle geplanten Trainings & Ziel-Watt wurden automatisch angepasst.`
       );
       window.setTimeout(() => setFtpUpdateNotice(null), 5000);
+    } else if (weightChanged) {
+      const wkg = (next.ftp / next.weightKg).toFixed(2);
+      setFtpUpdateNotice(
+        `Gewicht auf ${next.weightKg.toFixed(1)} kg (${wkg} W/kg) aktualisiert — bisherige Werte bleiben erhalten, ab heute gilt das neue Gewicht.`
+      );
+      window.setTimeout(() => setFtpUpdateNotice(null), 5000);
     }
     setProfile((prev) => {
-      const nextHistory =
-        ftpChanged || !prev.ftpHistory || prev.ftpHistory.length === 0
-          ? appendFtpHistory(prev, next.ftp, next.weightKg, ftpChanged ? ftpSource : 'initial', todayIso)
+      const prevFtpChanged = next.ftp !== prev.ftp;
+      const prevWeightChanged = Math.abs(next.weightKg - prev.weightKg) >= 0.05;
+      const nextFtpHistory =
+        prevFtpChanged || !prev.ftpHistory || prev.ftpHistory.length === 0
+          ? appendFtpHistory(prev, next.ftp, next.weightKg, prevFtpChanged ? ftpSource : 'initial', todayIso)
           : next.ftpHistory ?? prev.ftpHistory;
+      const nextWeightHistory =
+        prevWeightChanged || !prev.weightHistory || prev.weightHistory.length === 0
+          ? appendWeightHistory(
+              prev,
+              next.weightKg,
+              next.ftp,
+              prevWeightChanged ? 'manual' : 'initial',
+              todayIso
+            )
+          : next.weightHistory ?? prev.weightHistory;
       return {
         ...next,
+        weightKg: Number(next.weightKg.toFixed(1)),
+        weightManuallySet: prevWeightChanged ? true : next.weightManuallySet ?? prev.weightManuallySet,
         powerBests: { ...next.powerBests, ftp: next.ftp },
-        ftpHistory: nextHistory,
+        ftpHistory: nextFtpHistory,
+        weightHistory: nextWeightHistory,
       };
     });
   };
@@ -1444,19 +1540,22 @@ export default function App() {
   const handleUpdatePowerBests = (peaks: { s5?: number; m1?: number; m5?: number }) => {
     setProfile((prev) => {
       const cur = prev.powerBests ?? { s5: 0, m1: 0, m5: 0, ftp: prev.ftp };
-      const nextS5 = peaks.s5 && peaks.s5 > cur.s5 ? peaks.s5 : cur.s5;
-      const nextM1 = peaks.m1 && peaks.m1 > cur.m1 ? peaks.m1 : cur.m1;
-      const nextM5 = peaks.m5 && peaks.m5 > cur.m5 ? peaks.m5 : cur.m5;
-      if (nextS5 === cur.s5 && nextM1 === cur.m1 && nextM5 === cur.m5) {
+      const s5Beat = Boolean(peaks.s5 && peaks.s5 > cur.s5);
+      const m1Beat = Boolean(peaks.m1 && peaks.m1 > cur.m1);
+      const m5Beat = Boolean(peaks.m5 && peaks.m5 > cur.m5);
+      if (!s5Beat && !m1Beat && !m5Beat) {
         return prev;
       }
       return {
         ...prev,
         powerBests: {
           ...cur,
-          s5: nextS5,
-          m1: nextM1,
-          m5: nextM5,
+          s5: s5Beat ? peaks.s5! : cur.s5,
+          s5WeightKg: s5Beat ? prev.weightKg : cur.s5WeightKg,
+          m1: m1Beat ? peaks.m1! : cur.m1,
+          m1WeightKg: m1Beat ? prev.weightKg : cur.m1WeightKg,
+          m5: m5Beat ? peaks.m5! : cur.m5,
+          m5WeightKg: m5Beat ? prev.weightKg : cur.m5WeightKg,
           ftp: prev.ftp,
         },
       };

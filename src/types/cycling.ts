@@ -99,6 +99,9 @@ export interface PowerBests {
   m1: number;
   m5: number;
   ftp: number;
+  s5WeightKg?: number;
+  m1WeightKg?: number;
+  m5WeightKg?: number;
 }
 
 export interface FtpHistoryEntry {
@@ -107,6 +110,15 @@ export interface FtpHistoryEntry {
   ftp: number;
   wkg: number;
   source: 'initial' | 'manual' | 'ramp' | '20min' | 'coach';
+}
+
+export interface WeightHistoryEntry {
+  isoDate: string; // YYYY-MM-DD
+  date: string; // DD.MM.YYYY
+  weightKg: number;
+  ftp: number;
+  wkg: number;
+  source: 'initial' | 'manual' | 'whoop';
 }
 
 export interface RiderProfile {
@@ -122,6 +134,9 @@ export interface RiderProfile {
   trainingMethod: 'Polarized (80/20)' | 'Pyramidal' | 'Sweet Spot';
   powerBests: PowerBests;
   ftpHistory?: FtpHistoryEntry[];
+  weightHistory?: WeightHistoryEntry[];
+  weightManuallySet?: boolean;
+  lastWhoopWeightKg?: number;
 }
 
 export interface WorkoutInterval {
@@ -311,6 +326,8 @@ export interface RideActivity {
   hrGuardEvents?: HrGuardAdjustmentEvent[];
   ergBiasMinPct?: number;
   ergBiasFinalPct?: number;
+  weightKg?: number;
+  avgWkg?: number;
   rpe?: 1 | 2 | 3 | 4; // 1=Leicht, 2=Genau richtig, 3=Hart, 4=Beine leer
   rpeNote?: string;
   stravaSynced: boolean;
