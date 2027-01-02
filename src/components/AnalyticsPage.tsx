@@ -548,11 +548,32 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
 
   // Frozen Weight history progression (from profile.weightHistory, never retroactively altered)
   const weightSeries = useMemo(() => {
-    const raw = Array.isArray(profile.weightHistory) ? profile.weightHistory : [];
+    const raw = Array.isArray(profile.weightHistory) ? [...profile.weightHistory] : [];
     const formatShort = (iso: string) => {
       const p = iso.split('-');
       return p.length === 3 ? `${p[2]}.${p[1]}.${p[0].slice(2)}` : iso;
     };
+    if (
+      raw.length === 1 &&
+      raw[0].source === 'manual' &&
+      profile.lastWhoopWeightKg &&
+      profile.lastWhoopWeightKg > 30 &&
+      Math.abs(profile.lastWhoopWeightKg - raw[0].weightKg) >= 0.1
+    ) {
+      const dt = new Date(`${raw[0].isoDate}T12:00:00`);
+      dt.setDate(dt.getDate() - 1);
+      const prevIso = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(
+        dt.getDate()
+      ).padStart(2, '0')}`;
+      raw.unshift({
+        isoDate: prevIso,
+        date: formatShort(prevIso),
+        weightKg: Number(profile.lastWhoopWeightKg.toFixed(1)),
+        ftp: profile.ftp,
+        wkg: Number((profile.ftp / Math.max(40, profile.lastWhoopWeightKg)).toFixed(2)),
+        source: 'whoop',
+      });
+    }
     if (raw.length === 0) {
       return [
         {
@@ -571,7 +592,7 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
       date: e.isoDate || e.date,
       source: e.source,
     }));
-  }, [profile.weightHistory, profile.weightKg, profile.ftp, nowMs]);
+  }, [profile.weightHistory, profile.lastWhoopWeightKg, profile.weightKg, profile.ftp, nowMs]);
 
   const weightDelta = useMemo(() => {
     if (weightSeries.length < 2) return null;
@@ -599,13 +620,12 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
         value: e.wkg || Number((e.ftp / Math.max(40, profile.weightKg)).toFixed(2)),
       };
     });
-    (profile.weightHistory ?? []).forEach((e) => {
-      const iso = e.isoDate || e.date;
-      if (!iso) return;
-      byIso[iso] = {
-        iso,
-        label: formatShort(iso),
-        value: e.wkg || Number((e.ftp / Math.max(40, e.weightKg)).toFixed(2)),
+    weightSeries.forEach((e) => {
+      if (!e.date || e.label === 'Aktuell') return;
+      byIso[e.date] = {
+        iso: e.date,
+        label: e.label,
+        value: e.wkg || Number((profile.ftp / Math.max(40, e.value)).toFixed(2)),
       };
     });
     const list = Object.values(byIso).sort((a, b) => a.iso.localeCompare(b.iso));
@@ -618,7 +638,7 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
       ];
     }
     return list.map((item) => ({ label: item.label, value: item.value }));
-  }, [profile.ftpHistory, profile.weightHistory, profile.ftp, profile.weightKg]);
+  }, [profile.ftpHistory, weightSeries, profile.ftp, profile.weightKg]);
 
   // Keep WHOOP sparkline focused on recent 21 days even as the 365-day daily archive grows
   const recentWhoopWindow = useMemo(() => whoopHistory.slice(-21), [whoopHistory]);
@@ -1312,6 +1332,33 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
                   </div>
                 </div>
               )
+            )}
+
+            {/* Compact recorded history chips so every saved change is immediately visible */}
+            {((powerMetric === 'weight' && weightSeries.length > 0) ||
+              (powerMetric === 'ftp' && ftpSeries.length > 0) ||
+              (powerMetric === 'wkg' && wkgSeries.length > 0)) && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 11 }}>
+                <span style={{ color: 'var(--text-tertiary)' }}>Erfasste Punkte:</span>
+                {powerMetric === 'weight' &&
+                  weightSeries.slice(-6).map((e, idx) => (
+                    <span key={`${e.date}-${idx}`} className="tag mono" style={{ fontSize: 10.5 }}>
+                      {e.label}: {e.value.toFixed(1)} kg ({e.wkg.toFixed(2)} W/kg)
+                    </span>
+                  ))}
+                {powerMetric === 'ftp' &&
+                  ftpSeries.slice(-6).map((e, idx) => (
+                    <span key={`${e.date}-${idx}`} className="tag mono" style={{ fontSize: 10.5 }}>
+                      {e.label}: {e.value} W ({e.wkg.toFixed(2)} W/kg)
+                    </span>
+                  ))}
+                {powerMetric === 'wkg' &&
+                  wkgSeries.slice(-6).map((e, idx) => (
+                    <span key={`${e.label}-${idx}`} className="tag mono" style={{ fontSize: 10.5 }}>
+                      {e.label}: {e.value.toFixed(2)} W/kg
+                    </span>
+                  ))}
+              </div>
             )}
 
             <div

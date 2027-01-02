@@ -387,11 +387,15 @@ function appendFtpHistory(
   isoDate: string
 ): FtpHistoryEntry[] {
   const existing = Array.isArray(prevProfile.ftpHistory) ? [...prevProfile.ftpHistory] : [];
-  if (existing.length === 0 && prevProfile.ftp > 0 && prevProfile.ftp !== nextFtp) {
-    // Seed prior baseline 1 day before so user immediately sees the step change
+  const getPrevIso = () => {
     const dt = new Date(`${isoDate}T12:00:00`);
     dt.setDate(dt.getDate() - 1);
-    const prevIso = getLocalIsoDate(dt);
+    return getLocalIsoDate(dt);
+  };
+
+  if (existing.length === 0 && prevProfile.ftp > 0 && prevProfile.ftp !== nextFtp) {
+    // Seed prior baseline 1 day before so user immediately sees the step change
+    const prevIso = getPrevIso();
     existing.push({
       isoDate: prevIso,
       date: formatChDateFromIso(prevIso),
@@ -399,7 +403,21 @@ function appendFtpHistory(
       wkg: Number((prevProfile.ftp / Math.max(40, prevProfile.weightKg)).toFixed(2)),
       source: 'initial',
     });
+  } else if (
+    existing.length === 1 &&
+    existing[0].isoDate === isoDate &&
+    existing[0].source === 'initial' &&
+    existing[0].ftp !== nextFtp
+  ) {
+    // Shift same-day initial seed to 1 day earlier instead of overwriting it
+    const prevIso = getPrevIso();
+    existing[0] = {
+      ...existing[0],
+      isoDate: prevIso,
+      date: formatChDateFromIso(prevIso),
+    };
   }
+
   const idx = existing.findIndex((e) => e.isoDate === isoDate);
   const entry: FtpHistoryEntry = {
     isoDate,
@@ -427,12 +445,15 @@ function appendWeightHistory(
   const existing = Array.isArray(prevProfile.weightHistory) ? [...prevProfile.weightHistory] : [];
   const roundedNext = Number(nextWeightKg.toFixed(1));
   const roundedPrev = Number(prevProfile.weightKg.toFixed(1));
+  const getPrevIso = () => {
+    const dt = new Date(`${isoDate}T12:00:00`);
+    dt.setDate(dt.getDate() - 1);
+    return getLocalIsoDate(dt);
+  };
 
   if (existing.length === 0 && roundedPrev > 30 && Math.abs(roundedPrev - roundedNext) >= 0.05) {
     // Seed prior baseline 1 day before so historical W/kg stays intact before today's change
-    const dt = new Date(`${isoDate}T12:00:00`);
-    dt.setDate(dt.getDate() - 1);
-    const prevIso = getLocalIsoDate(dt);
+    const prevIso = getPrevIso();
     existing.push({
       isoDate: prevIso,
       date: formatChDateFromIso(prevIso),
@@ -441,6 +462,19 @@ function appendWeightHistory(
       wkg: Number((prevProfile.ftp / Math.max(40, roundedPrev)).toFixed(2)),
       source: 'initial',
     });
+  } else if (
+    existing.length === 1 &&
+    existing[0].isoDate === isoDate &&
+    existing[0].source === 'initial' &&
+    Math.abs(existing[0].weightKg - roundedNext) >= 0.05
+  ) {
+    // Shift same-day initial seed to 1 day earlier instead of overwriting it
+    const prevIso = getPrevIso();
+    existing[0] = {
+      ...existing[0],
+      isoDate: prevIso,
+      date: formatChDateFromIso(prevIso),
+    };
   }
 
   const idx = existing.findIndex((e) => e.isoDate === isoDate);
@@ -656,16 +690,40 @@ export default function App() {
 
         const nextWeightKg = shouldAdoptWhoopWeight ? incomingWhoopW : prev.weightKg;
         const weightActuallyChanged = Math.abs(nextWeightKg - prev.weightKg) >= 0.05;
-        const nextWeightHistory =
-          weightActuallyChanged || !prev.weightHistory || prev.weightHistory.length === 0
-            ? appendWeightHistory(
-                prev,
-                nextWeightKg,
-                prev.ftp,
-                weightActuallyChanged ? 'whoop' : 'initial',
-                getLocalIsoDate()
-              )
-            : prev.weightHistory;
+        let nextWeightHistory = prev.weightHistory;
+        if (weightActuallyChanged) {
+          nextWeightHistory = appendWeightHistory(
+            prev,
+            nextWeightKg,
+            prev.ftp,
+            'whoop',
+            getLocalIsoDate()
+          );
+        } else if (
+          prev.weightHistory &&
+          prev.weightHistory.length === 1 &&
+          prev.weightHistory[0].source === 'manual' &&
+          typeof incomingWhoopW === 'number' &&
+          incomingWhoopW > 30 &&
+          Math.abs(incomingWhoopW - prev.weightHistory[0].weightKg) >= 0.1
+        ) {
+          // Recover prior WHOOP baseline 1 day before an isolated manual entry
+          const only = prev.weightHistory[0];
+          const dt = new Date(`${only.isoDate}T12:00:00`);
+          dt.setDate(dt.getDate() - 1);
+          const prevIso = getLocalIsoDate(dt);
+          nextWeightHistory = [
+            {
+              isoDate: prevIso,
+              date: formatChDateFromIso(prevIso),
+              weightKg: Number(incomingWhoopW.toFixed(1)),
+              ftp: prev.ftp,
+              wkg: Number((prev.ftp / Math.max(40, incomingWhoopW)).toFixed(2)),
+              source: 'whoop',
+            },
+            only,
+          ];
+        }
 
         return {
           ...prev,
