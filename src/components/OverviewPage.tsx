@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowRight,
   BarChart3,
+  Calendar,
   CheckCircle2,
   Flag,
   Flame,
@@ -72,6 +73,29 @@ function getTodayDateMeta() {
   const todayKey = DAY_KEYS[nowDt.getDay()];
   const todayOrderIdx = WEEK_ORDER.indexOf(todayKey);
   return { todayIso, todayKey, todayOrderIdx };
+}
+
+function formatUpcomingScheduleBadge(
+  workout: StructuredWorkout,
+  todayIso: string
+): { relativeLabel: string; dateLabel: string } {
+  const iso = workout.scheduledIsoDate;
+  if (iso && /^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+    const tMs = Date.parse(`${todayIso}T12:00:00`);
+    const wMs = Date.parse(`${iso}T12:00:00`);
+    const diffDays = Math.round((wMs - tMs) / 86400000);
+    const [, mm, dd] = iso.split('-');
+    const dayPrefix = workout.scheduledDay ? `${workout.scheduledDay}, ` : '';
+    const dateLabel = `${dayPrefix}${dd}.${mm}.`;
+    if (diffDays <= 0) return { relativeLabel: 'Heute', dateLabel };
+    if (diffDays === 1) return { relativeLabel: 'Morgen', dateLabel };
+    if (diffDays === 2) return { relativeLabel: 'Übermorgen', dateLabel };
+    return { relativeLabel: `In ${diffDays} Tagen`, dateLabel };
+  }
+  return {
+    relativeLabel: workout.scheduledDay ? `Am ${workout.scheduledDay}` : 'Als Nächstes',
+    dateLabel: workout.scheduledDay ?? 'Wochenplan',
+  };
 }
 
 function resolveActivityIso(act: RideActivity): string {
@@ -145,8 +169,8 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   );
   const isTodayDone = todayActivities.length > 0 || Boolean(scheduledToday?.completed);
 
-  // Next uncompleted workout (later this week, or first workout of next week!)
-  const nextScheduledWorkout = useMemo(() => {
+  // Next uncompleted planned workout (later this week, or first workout in upcoming weeks)
+  const nextPlannedWorkout = useMemo<StructuredWorkout | null>(() => {
     const laterThisWeek = rideableWorkouts.find((w) => {
       if (w.completed || w.id === 'wo-free-ride-z2' || w.id === 'wo-ftp-ramp-test') return false;
       if (w.scheduledIsoDate) return w.scheduledIsoDate > todayIso;
@@ -155,11 +179,19 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       return idx > todayOrderIdx;
     });
     if (laterThisWeek) return laterThisWeek;
-    const nextWeekFirst = (plannedWeeks[1]?.workouts ?? []).find(
-      (w) => !w.isExternalActivity && w.intervals.length > 0
-    );
-    return nextWeekFirst ?? freeRideWorkout ?? rideableWorkouts[0];
-  }, [rideableWorkouts, plannedWeeks, todayIso, todayOrderIdx, freeRideWorkout]);
+    for (let i = 1; i < plannedWeeks.length; i++) {
+      const candidate = (plannedWeeks[i]?.workouts ?? []).find(
+        (w) => !w.isExternalActivity && !w.completed && w.intervals.length > 0
+      );
+      if (candidate) return candidate;
+    }
+    return null;
+  }, [rideableWorkouts, plannedWeeks, todayIso, todayOrderIdx]);
+
+  const nextScheduledWorkout = nextPlannedWorkout ?? freeRideWorkout ?? rideableWorkouts[0];
+  const nextScheduleMeta = nextPlannedWorkout
+    ? formatUpcomingScheduleBadge(nextPlannedWorkout, todayIso)
+    : null;
 
   const heroWorkout = !isTodayDone ? scheduledToday ?? nextScheduledWorkout : nextScheduledWorkout;
 
@@ -609,6 +641,108 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
           )}
         </div>
       </section>
+
+      {/* ==================== NÄCHSTES GEPLANTES TRAINING (VORSCHAU) ==================== */}
+      {nextPlannedWorkout && (isTodayDone || Boolean(scheduledToday)) && (
+        <section
+          className="surface-card"
+          aria-label="Nächstes geplantes Training"
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 12,
+            borderColor: 'rgba(56, 189, 248, 0.28)',
+            background: 'linear-gradient(135deg, rgba(56, 189, 248, 0.06), var(--bg-surface))',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span
+                  className="tag mono"
+                  style={{
+                    background: 'rgba(56, 189, 248, 0.16)',
+                    borderColor: 'rgba(56, 189, 248, 0.4)',
+                    color: '#7dd3fc',
+                    textTransform: 'uppercase',
+                    letterSpacing: '0.05em',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                  }}
+                >
+                  <Calendar size={12} />
+                  NÄCHSTES TRAINING · {nextScheduleMeta?.relativeLabel} ({nextScheduleMeta?.dateLabel})
+                </span>
+                <span className="tag" style={{ textTransform: 'uppercase', fontSize: 10.5 }}>
+                  {nextPlannedWorkout.category}
+                </span>
+              </div>
+              <div className="card-title" style={{ fontSize: 18 }}>
+                {nextPlannedWorkout.title} · {nextPlannedWorkout.durationMin} min
+              </div>
+              {nextPlannedWorkout.rationale && (
+                <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', maxWidth: 680, lineHeight: 1.45 }}>
+                  {nextPlannedWorkout.rationale}
+                </div>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => onNavigate('plan')}
+              >
+                Wochenplan
+                <ArrowRight size={13} />
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => onStartWorkout(nextPlannedWorkout)}
+                title="Dieses Training direkt im Cockpit starten"
+              >
+                <Play size={13} />
+                Vorziehen
+              </button>
+            </div>
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: 10,
+              alignItems: 'center',
+            }}
+          >
+            <div
+              style={{
+                flex: '1 1 240px',
+                minWidth: 0,
+                padding: '8px 10px 6px',
+                borderRadius: 10,
+                background: 'rgba(10, 12, 16, 0.55)',
+                border: '1px solid rgba(255, 255, 255, 0.07)',
+              }}
+            >
+              <WorkoutBars intervals={nextPlannedWorkout.intervals} height={46} />
+            </div>
+            <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}>
+              <div className="zwift-stat-chip">
+                {nextPlannedWorkout.durationMin} min <span>DAUER</span>
+              </div>
+              <div className="zwift-stat-chip">
+                {nextPlannedWorkout.tss} <span>TSS</span>
+              </div>
+              <div className="zwift-stat-chip">
+                IF {nextPlannedWorkout.intensityFactor} <span>INT.</span>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* ==================== FIFA PRO-RIDER CARD (STUDIO EDITION + MONTHLY ARCHIVE) ==================== */}
       <ProRiderCard

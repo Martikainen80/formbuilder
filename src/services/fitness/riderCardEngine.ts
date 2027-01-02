@@ -1,5 +1,3 @@
-import { getGenerativeModel, ResponseModality } from 'firebase/ai';
-import { ai, isFirebaseConfigured } from '../firebase/client';
 import { evaluateFitnessProfile } from './physiologyEngine';
 import type { GamificationSummary } from '../gamification/gamificationEngine';
 import type {
@@ -320,77 +318,4 @@ export function upsertMonthlyRiderSnapshot(
   }
   list.sort((a, b) => a.monthKey.localeCompare(b.monthKey));
   return list.slice(-36);
-}
-
-/**
- * Compresses a base64 image Data URL via canvas so it stays crisp (~80-130 KB) for localStorage persistence.
- */
-async function compressDataUrl(dataUrl: string, maxWidth = 540, quality = 0.84): Promise<string> {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      const scale = Math.min(1, maxWidth / Math.max(1, img.width));
-      const w = Math.round(img.width * scale);
-      const h = Math.round(img.height * scale);
-      const canvas = document.createElement('canvas');
-      canvas.width = w;
-      canvas.height = h;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        resolve(dataUrl);
-        return;
-      }
-      ctx.drawImage(img, 0, 0, w, h);
-      resolve(canvas.toDataURL('image/jpeg', quality));
-    };
-    img.onerror = () => resolve(dataUrl);
-    img.src = dataUrl;
-  });
-}
-
-/**
- * Generates a personalized photorealistic Studio pro-cyclist portrait from the athlete's real metrics
- * via Firebase AI Gemini image generation.
- */
-export async function generateCustomRiderAvatar(params: {
-  profile: RiderProfile;
-  summary: RiderCardSummary;
-}): Promise<string> {
-  if (!isFirebaseConfigured || !ai) {
-    throw new Error('Firebase AI ist in dieser Umgebung nicht aktiv.');
-  }
-  const { profile, summary } = params;
-  const genderTerm = profile.sex === 'female' ? 'female European road cyclist' : 'male European road cyclist';
-  const buildPrompt =
-    summary.bmi < 20.8
-      ? 'very lean lightweight pure climber physique, slender arms, sharply defined calves'
-      : summary.bmi < 23.2
-      ? 'lean athletic pro grand-tour allrounder physique, defined quads and calves'
-      : summary.bmi < 25.5
-      ? 'strong athletic classics/puncheur cyclist build, muscular thighs and broader shoulders'
-      : 'powerful robust rouleur/sprinter cyclist physique, solid shoulders and strong legs';
-
-  const prompt = `Ultra-photorealistic commercial sports studio portrait of a ${genderTerm}, height ${
-    profile.heightCm || 179
-  } cm, weight ${profile.weightKg.toFixed(1)} kg, ${buildPrompt}. Rider specialization: ${
-    summary.positionLabel
-  } (${summary.ftpWkg} W/kg). Standing confidently beside a sleek matte-black carbon aero road bike in a dark slate sports photography studio (#0d1117), subtle cool cyan and warm electric-orange rim lighting, Hasselblad 85mm f/2.8 editorial team portrait. Wearing a modern matte-black WorldTour cycling jersey and bib shorts with subtle electric-orange (#fc6719) and ice-blue trim, matte-black aero road helmet, dark mirrored cycling sunglasses, white aero road shoes. Portrait 3:4 framing, natural authentic skin and fabric textures, zero text, zero watermarks, zero logos.`;
-
-  const model = getGenerativeModel(ai, {
-    model: 'gemini-2.5-flash-image',
-    generationConfig: {
-      responseModalities: [ResponseModality.TEXT, ResponseModality.IMAGE],
-    },
-  });
-
-  const result = await model.generateContent(prompt);
-  const parts = result.response.candidates?.[0]?.content?.parts ?? [];
-  for (const part of parts) {
-    if ('inlineData' in part && part.inlineData?.data) {
-      const mime = part.inlineData.mimeType || 'image/jpeg';
-      const rawUrl = `data:${mime};base64,${part.inlineData.data}`;
-      return compressDataUrl(rawUrl, 540, 0.84);
-    }
-  }
-  throw new Error('Die KI konnte kein Bild zurückgeben — bitte später nochmals versuchen.');
 }

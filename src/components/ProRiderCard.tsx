@@ -1,10 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { Calendar, Check, RefreshCw, RotateCcw, Sparkles } from 'lucide-react';
+import { Calendar, Check } from 'lucide-react';
 import {
   buildMonthlyRiderSnapshot,
   computeRiderCardStats,
   formatMonthShortLabel,
-  generateCustomRiderAvatar,
   getTierVisuals,
   type RiderCardStatItem,
 } from '../services/fitness/riderCardEngine';
@@ -24,25 +23,6 @@ interface ProRiderCardProps {
   activities: RideActivity[];
   gamification?: GamificationSummary;
   onSaveMonthlySnapshot?: (snapshot: RiderCardMonthlySnapshot) => void;
-}
-
-const CUSTOM_STUDIO_KEY = 'fb_rider_card_custom_img_v1_studio';
-const MONTH_IMG_PREFIX = 'fb_rider_card_month_img_v1_';
-
-function loadStudioCustomAvatar(): string | null {
-  try {
-    return localStorage.getItem(CUSTOM_STUDIO_KEY);
-  } catch {
-    return null;
-  }
-}
-
-function loadMonthAvatar(monthKey: string): string | null {
-  try {
-    return localStorage.getItem(`${MONTH_IMG_PREFIX}${monthKey}`);
-  } catch {
-    return null;
-  }
 }
 
 function getScoreColor(score: number): string {
@@ -65,14 +45,10 @@ export const ProRiderCard: React.FC<ProRiderCardProps> = ({
   gamification,
   onSaveMonthlySnapshot,
 }) => {
-  const [customStudioImg, setCustomStudioImg] = useState<string | null>(() => loadStudioCustomAvatar());
   const [selectedStat, setSelectedStat] = useState<RiderCardStatItem['code']>('FTP');
   const [selectedMonthKey, setSelectedMonthKey] = useState<string>('live');
-  const [generating, setGenerating] = useState(false);
   const [archiveSavedFlash, setArchiveSavedFlash] = useState(false);
-  const [genNotice, setGenNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
-
-  const todayIso = getLocalIsoToday();
+  const [todayIso] = useState(getLocalIsoToday);
   const currentMonthKey = todayIso.slice(0, 7);
 
   const liveCard = useMemo(
@@ -139,68 +115,12 @@ export const ProRiderCard: React.FC<ProRiderCardProps> = ({
   }, [viewingArchive, liveCard.stats]);
 
   const baseUrl = import.meta.env.BASE_URL || '/';
-  const defaultStudioImg = `${baseUrl}avatars/pro-rider-studio.jpg`;
-  const activeImg = viewingArchive
-    ? loadMonthAvatar(viewingArchive.monthKey) || customStudioImg || defaultStudioImg
-    : customStudioImg || defaultStudioImg;
-
-  const handleGenerateAiAvatar = async () => {
-    if (generating) return;
-    setGenerating(true);
-    setGenNotice(null);
-    try {
-      const dataUrl = await generateCustomRiderAvatar({
-        profile,
-        summary: liveCard,
-      });
-      setCustomStudioImg(dataUrl);
-      try {
-        localStorage.setItem(CUSTOM_STUDIO_KEY, dataUrl);
-        localStorage.setItem(`${MONTH_IMG_PREFIX}${currentMonthKey}`, dataUrl);
-      } catch {
-        // ignore storage quota
-      }
-      if (onSaveMonthlySnapshot) {
-        onSaveMonthlySnapshot(buildMonthlyRiderSnapshot(profile, liveCard, todayIso));
-      }
-      setSelectedMonthKey('live');
-      setGenNotice({
-        kind: 'ok',
-        text: `Neues Studio-KI-Bild erstellt & für ${formatMonthShortLabel(currentMonthKey)} archiviert (${
-          profile.heightCm || 179
-        } cm · ${profile.weightKg.toFixed(1)} kg).`,
-      });
-    } catch (err: any) {
-      setGenNotice({
-        kind: 'err',
-        text: err?.message || 'KI-Bildgenerierung aktuell nicht verfügbar — Standard-Studio-Bild bleibt aktiv.',
-      });
-    } finally {
-      setGenerating(false);
-    }
-  };
-
-  const handleResetCustomAvatar = () => {
-    setCustomStudioImg(null);
-    try {
-      localStorage.removeItem(CUSTOM_STUDIO_KEY);
-    } catch {
-      // ignore
-    }
-    setGenNotice(null);
-  };
+  const studioImg = `${baseUrl}avatars/pro-rider-studio.jpg`;
 
   const handleSaveCurrentMonthArchive = () => {
     if (!onSaveMonthlySnapshot) return;
     const snap = buildMonthlyRiderSnapshot(profile, liveCard, todayIso);
     onSaveMonthlySnapshot(snap);
-    if (customStudioImg) {
-      try {
-        localStorage.setItem(`${MONTH_IMG_PREFIX}${currentMonthKey}`, customStudioImg);
-      } catch {
-        // ignore
-      }
-    }
     setArchiveSavedFlash(true);
     window.setTimeout(() => setArchiveSavedFlash(false), 3000);
   };
@@ -253,7 +173,7 @@ export const ProRiderCard: React.FC<ProRiderCardProps> = ({
           {/* Top Portrait + FIFA Rating Overlay */}
           <div style={{ position: 'relative', height: 266, width: '100%', overflow: 'hidden' }}>
             <img
-              src={activeImg}
+              src={studioImg}
               alt="Virtueller FormBuilder Rennfahrer im Studio"
               style={{
                 width: '100%',
@@ -261,8 +181,7 @@ export const ProRiderCard: React.FC<ProRiderCardProps> = ({
                 objectFit: 'cover',
                 objectPosition: '62% 16%',
                 display: 'block',
-                filter: generating ? 'brightness(0.55) blur(1.5px)' : 'contrast(1.04) saturate(1.06)',
-                transition: 'filter 0.25s ease',
+                filter: 'contrast(1.04) saturate(1.06)',
               }}
             />
 
@@ -387,27 +306,6 @@ export const ProRiderCard: React.FC<ProRiderCardProps> = ({
             >
               {viewingArchive ? `ARCHIV · ${viewingArchive.monthLabel}` : activeVisuals.tierLabel}
             </div>
-
-            {generating && (
-              <div
-                style={{
-                  position: 'absolute',
-                  inset: 0,
-                  zIndex: 5,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: 8,
-                  color: '#f8fafc',
-                  fontSize: 12.5,
-                  fontWeight: 600,
-                }}
-              >
-                <RefreshCw size={22} color="#fc6719" className="spin" />
-                <span>Generiere Studio-KI-Fahrer...</span>
-              </div>
-            )}
           </div>
 
           {/* Card Lower Section: Nameplate + Classic 6 FIFA Stats */}
@@ -560,50 +458,25 @@ export const ProRiderCard: React.FC<ProRiderCardProps> = ({
         </div>
       </div>
 
-      {/* RIGHT: Real-Data Attribute Breakdown + Monthly Archive Timeline + KI Studio Generator */}
+      {/* RIGHT: Real-Data Attribute Breakdown + Monthly Archive Timeline */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 13, minWidth: 0 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 10 }}>
-          <div>
-            <div className="card-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-              Dein Pro-Rider Profil
-              <span
-                className="tag mono"
-                style={{
-                  fontSize: 10.5,
-                  color: activeVisuals.tierAccent,
-                  borderColor: `${activeVisuals.tierAccent}55`,
-                  background: `${activeVisuals.tierAccent}18`,
-                }}
-              >
-                OVR {displayedOvr} · {displayedPosLabel}
-              </span>
-            </div>
-            <div className="card-meta">
-              {liveCard.buildLabel} (BMI {liveCard.bmi}) · Alle 6 FIFA-Werte berechnen sich live aus Watt, Gewicht &amp; WHOOP.
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              disabled={generating}
-              onClick={handleGenerateAiAvatar}
-              title="Generiert mit Gemini KI ein neues Studio-Bild passend zu deiner aktuellen Grösse, deinem Gewicht & Fahrertyp"
+        <div>
+          <div className="card-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+            Dein Pro-Rider Profil
+            <span
+              className="tag mono"
+              style={{
+                fontSize: 10.5,
+                color: activeVisuals.tierAccent,
+                borderColor: `${activeVisuals.tierAccent}55`,
+                background: `${activeVisuals.tierAccent}18`,
+              }}
             >
-              <Sparkles size={13} color="#fc6719" />
-              {generating ? 'Generiert...' : 'KI-Studio-Bild'}
-            </button>
-            {customStudioImg && (
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={handleResetCustomAvatar}
-                title="Zurück zum Standard-Studio-Bild"
-              >
-                <RotateCcw size={13} />
-              </button>
-            )}
+              OVR {displayedOvr} · {displayedPosLabel}
+            </span>
+          </div>
+          <div className="card-meta">
+            {liveCard.buildLabel} (BMI {liveCard.bmi}) · Alle 6 FIFA-Werte berechnen sich live aus Watt, Gewicht &amp; WHOOP.
           </div>
         </div>
 
@@ -698,25 +571,6 @@ export const ProRiderCard: React.FC<ProRiderCardProps> = ({
                 {weightDiff > 0 ? `+${weightDiff.toFixed(1)}` : weightDiff.toFixed(1)} kg
               </span>
             </div>
-          </div>
-        )}
-
-        {genNotice && (
-          <div
-            style={{
-              padding: '8px 12px',
-              borderRadius: 10,
-              fontSize: 12,
-              background:
-                genNotice.kind === 'ok' ? 'rgba(34, 197, 94, 0.12)' : 'rgba(245, 158, 11, 0.12)',
-              border:
-                genNotice.kind === 'ok'
-                  ? '1px solid rgba(34, 197, 94, 0.35)'
-                  : '1px solid rgba(245, 158, 11, 0.35)',
-              color: genNotice.kind === 'ok' ? '#86efac' : '#fcd34d',
-            }}
-          >
-            {genNotice.text}
           </div>
         )}
 
