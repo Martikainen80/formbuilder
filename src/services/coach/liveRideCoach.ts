@@ -1,5 +1,6 @@
 import { getGenerativeModel } from 'firebase/ai';
 import { ai, isFirebaseConfigured } from '../firebase/client';
+import { callCoachGenerateCloudFallback } from './geminiService';
 import type { RiderProfile, StructuredWorkout, WorkoutInterval } from '../../types/cycling';
 
 export interface LiveRideCoachSnapshot {
@@ -26,6 +27,11 @@ export interface LiveRideCoachSnapshot {
   intervalRemainingSec?: number;
   intervalDurationSec?: number;
   intervalZone?: number;
+  whoopRecoveryPct?: number;
+  whoopHrvMs?: number;
+  ergBiasPct?: number;
+  hrGuardDownCount?: number;
+  z2HrCeiling?: number;
 }
 
 export interface WorkoutFinishSummaryInput {
@@ -218,6 +224,19 @@ export async function generateLiveRideCoachCue(req: LiveCoachCueRequest): Promis
           .join('\n')}`
       : 'Noch keine vorherigen Ansagen in dieser Fahrt.';
 
+  const whoopLine =
+    snap.whoopRecoveryPct && snap.whoopRecoveryPct > 0
+      ? `- Heutiges WHOOP: ${snap.whoopRecoveryPct} % Recovery${snap.whoopHrvMs ? `, HRV ${snap.whoopHrvMs} ms` : ''}`
+      : '';
+  const hrGuardLine =
+    snap.ergBiasPct !== undefined && snap.ergBiasPct !== 100
+      ? `- Smart HF-Guard: AKTIV (${snap.ergBiasPct} % Ziel-Watt, ${snap.hrGuardDownCount ?? 0}× gesenkt${
+          snap.z2HrCeiling ? `, Z2-Deckel ${snap.z2HrCeiling} bpm` : ''
+        })`
+      : snap.z2HrCeiling
+      ? `- Smart HF-Guard: bereit (Z2-Deckel ${snap.z2HrCeiling} bpm)`
+      : '';
+
   const prompt = `Du bist ein lockerer, charismatischer, moderner Schweizer Radsport-Coach im Ohr deines Athleten WÄHREND einer Indoor-Fahrt.
 STIL:
 - Natürliches Schweizer Hochdeutsch (immer "ss" statt "ß", du-Form).
@@ -233,7 +252,7 @@ ECHTE LIVE-TELEMETRIE:
 - Leistung: ${snap.powerWatts} W (${wkg} W/kg) | Ziel: ${snap.targetWatts > 0 ? `${snap.targetWatts} W` : 'frei'} | FTP: ${snap.ftp} W
 - Kadenz: ${snap.cadenceRpm} RPM | Status: ${cadenceStatus}
 - Puls: ${snap.heartRateBpm > 0 ? `${snap.heartRateBpm} bpm` : 'nicht verbunden'} (Max ${snap.maxHr} bpm)${hrTrendNote ? ` · Trend: ${hrTrendNote}` : ''}
-- Restzeit Workout: ${remWoStr}
+${whoopLine ? `${whoopLine}\n` : ''}${hrGuardLine ? `${hrGuardLine}\n` : ''}- Restzeit Workout: ${remWoStr}
 
 ${recentBlock}
 
@@ -252,8 +271,21 @@ Gib NUR den gesprochenen Coach-Text zurück (ohne Anführungszeichen, ohne Präf
         return txt;
       }
     } catch {
-      // Fall through to deterministic varied fallback
+      // Fall through to Cloud Function failover
     }
+  }
+
+  const cloudCue = await callCoachGenerateCloudFallback({
+    model: 'gemini-3.5-flash-lite',
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    timeoutMs: 8000,
+  });
+  if (cloudCue?.text) {
+    const cleaned = cloudCue.text
+      .replace(/^["«„]|["»“]$/g, '')
+      .replace(/^Coach:\s*/i, '')
+      .trim();
+    if (cleaned.length >= 12) return cleaned;
   }
 
   // Varied fallback only if Gemini is offline
@@ -273,13 +305,25 @@ Gib NUR den gesprochenen Coach-Text zurück (ohne Anführungszeichen, ohne Präf
 }
 
 /**
- * Interactive in-HUD Voice Q&A: answers the rider's spoken question live with real telemetry.
+ * Interactive in-HUD Voice Q&A: answers the rider's spoken question live with real telemetry,
+ * today's WHOOP Recovery, and live Smart HF-Guard status.
  */
 export async function askLiveRideGemini(
   question: string,
   snap: LiveRideCoachSnapshot
 ): Promise<string> {
   const wkg = (snap.powerWatts / Math.max(40, snap.weightKg)).toFixed(2);
+  const whoopContext =
+    snap.whoopRecoveryPct && snap.whoopRecoveryPct > 0
+      ? `\n- Heutiges WHOOP: ${snap.whoopRecoveryPct} % Recovery${snap.whoopHrvMs ? `, HRV ${snap.whoopHrvMs} ms` : ''}`
+      : '';
+  const hrGuardContext =
+    snap.ergBiasPct !== undefined && snap.ergBiasPct !== 100
+      ? `\n- Smart HF-Guard: AKTIV bei ${snap.ergBiasPct} % (${snap.hrGuardDownCount ?? 0}× Watt gesenkt, Z2-Deckel ${snap.z2HrCeiling ?? '–'} bpm)`
+      : snap.z2HrCeiling
+      ? `\n- Smart HF-Guard: aktiv überwacht (Z2-Deckel ${snap.z2HrCeiling} bpm, aktuell 100 % Ziel-Watt)`
+      : '';
+
   const prompt = `Du bist ein lockerer, charismatischer Schweizer Radsport-Coach mit feinem Radsport-Humor im Ohr deines Athleten WÄHREND einer laufenden Indoor-Ausfahrt.
 Antworte auf Schweizer Hochdeutsch (immer "ss" statt "ß"), natürlich, mit leichtem Augenzwinkern, aber immer 100 % sachlich und kurz (MAXIMAL 2 bis 3 kurze Sätze, ideal zum Anhören beim Treten!). Beziehe dich immer auf die ECHTEN Live-Werte:
 - Training: ${snap.isFreeRide ? 'Freies Fahren (SIM)' : `${snap.workoutTitle} (${snap.controlMode.toUpperCase()})`}
@@ -288,7 +332,7 @@ Antworte auf Schweizer Hochdeutsch (immer "ss" statt "ß"), natürlich, mit leic
 - Restzeit Workout: ${snap.remainingWorkoutSec > 0 ? formatMinSec(snap.remainingWorkoutSec) : 'Freies Fahren'}
 - Live-Leistung: ${snap.powerWatts} W (${wkg} W/kg) | Ziel: ${snap.targetWatts > 0 ? `${snap.targetWatts} W` : 'frei'} | FTP: ${snap.ftp} W
 - Live-Kadenz: ${snap.cadenceRpm} RPM | Ziel: ${snap.targetCadenceRpm > 0 ? `${snap.targetCadenceRpm} RPM` : 'frei'}
-- Live-Puls: ${snap.heartRateBpm > 0 ? `${snap.heartRateBpm} bpm` : 'nicht verbunden'} (Max-HF: ${snap.maxHr} bpm)
+- Live-Puls: ${snap.heartRateBpm > 0 ? `${snap.heartRateBpm} bpm` : 'nicht verbunden'} (Max-HF: ${snap.maxHr} bpm)${whoopContext}${hrGuardContext}
 
 Frage des Athleten: "${question}"`;
 
@@ -299,9 +343,16 @@ Frage des Athleten: "${question}"`;
       const txt = res.response.text().trim();
       if (txt) return txt;
     } catch {
-      // Fall through to grounded deterministic reply
+      // Fall through to Cloud Function failover
     }
   }
+
+  const cloudAnswer = await callCoachGenerateCloudFallback({
+    model: 'gemini-3.5-flash-lite',
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    timeoutMs: 10_000,
+  });
+  if (cloudAnswer?.text) return cloudAnswer.text;
 
   const hrStr = snap.heartRateBpm > 0 ? `${snap.heartRateBpm} bpm` : 'ohne Pulsgurt';
   return `Du liegst aktuell bei ${snap.powerWatts} Watt (${wkg} W/kg), ${snap.cadenceRpm} RPM und ${hrStr}. ${
@@ -335,9 +386,16 @@ Schreibe eine kurze, persönliche, sachliche und leicht augenzwinkernde Abschlus
       const txt = res.response.text().trim();
       if (txt) return txt;
     } catch {
-      // Fallback below
+      // Fall through to Cloud Function failover
     }
   }
+
+  const cloudSummary = await callCoachGenerateCloudFallback({
+    model: 'gemini-3.8-flash',
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    timeoutMs: 12_000,
+  });
+  if (cloudSummary?.text) return cloudSummary.text;
 
   return `Stark durchgezogen! Du hast «${input.workout.title}» mit Ø ${input.avgPower} W (NP ${input.normalizedPower} W, ${input.tss} TSS${
     input.avgHr > 0 ? `, Ø ${input.avgHr} bpm` : ''

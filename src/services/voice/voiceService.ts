@@ -96,7 +96,27 @@ let sharedAudioCtx: AudioContext | null = null;
 let activeAudioSource: AudioBufferSourceNode | null = null;
 let speechSeq = 0;
 let cloudTtsFailures = 0;
+let cloudTtsCooldownUntil = 0;
 const ttsCache = new Map<string, string>();
+
+/**
+ * Trims spoken coaching text cleanly at the last sentence boundary (., !, ?) within maxChars
+ * so the Voice Coach never cuts off abruptly mid-sentence.
+ */
+function trimToCleanSentenceBoundary(text: string, maxChars = 900): string {
+  if (text.length <= maxChars) return text;
+  const slice = text.slice(0, maxChars);
+  const lastPunct = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('! '), slice.lastIndexOf('? '));
+  if (lastPunct >= Math.floor(maxChars * 0.45)) {
+    return slice.slice(0, lastPunct + 1).trim();
+  }
+  const lastEnd = Math.max(slice.lastIndexOf('.'), slice.lastIndexOf('!'), slice.lastIndexOf('?'));
+  if (lastEnd >= Math.floor(maxChars * 0.45)) {
+    return slice.slice(0, lastEnd + 1).trim();
+  }
+  const lastSpace = slice.lastIndexOf(' ');
+  return (lastSpace > 0 ? slice.slice(0, lastSpace) : slice).trim();
+}
 
 function getOrCreateAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -141,16 +161,17 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
 }
 
 /**
- * Speaks a German coaching message aloud using Google Cloud Neural2 Studio Voice (via coachSpeak)
+ * Speaks a German coaching message aloud using Google Cloud Neural2/Chirp3 Studio Voice (via coachSpeak)
  * over the permanently unlocked Web Audio API AudioContext.
- * Never falls back to the metallic legacy browser voice — if offline, text banner remains visible.
+ * Recovers automatically after temporary network blips (60s cooldown instead of permanent mute).
  */
 export function speakCoachText(rawText: string, onEnd?: () => void): void {
-  const clean = rawText
+  const cleanRaw = rawText
     .replace(/\*\*/g, '')
     .replace(/[*_`#🏆⛰️🎤🚴★½]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+  const clean = trimToCleanSentenceBoundary(cleanRaw, 900);
   if (!clean) {
     onEnd?.();
     return;
@@ -194,12 +215,12 @@ export function speakCoachText(rawText: string, onEnd?: () => void): void {
     return;
   }
 
-  if (cloudTtsFailures >= 3 || !auth?.currentUser) {
+  if (!auth?.currentUser || Date.now() < cloudTtsCooldownUntil) {
     onEnd?.();
     return;
   }
 
-  // Request natural Neural2 German voice from Cloud Function (9s timeout covers cold starts)
+  // Request natural Chirp3/Studio/Neural2 German voice from Cloud Function (9s timeout covers cold starts)
   auth.currentUser
     .getIdToken()
     .then(async (idToken) => {
@@ -213,7 +234,7 @@ export function speakCoachText(rawText: string, onEnd?: () => void): void {
             Authorization: `Bearer ${idToken}`,
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({ text: clean.slice(0, 600) }),
+          body: JSON.stringify({ text: clean }),
           signal: controller.signal,
         });
         window.clearTimeout(timeout);
@@ -221,13 +242,16 @@ export function speakCoachText(rawText: string, onEnd?: () => void): void {
         if (!res.ok) {
           const errDetail = await res.text().catch(() => '');
           console.warn(`[FormBuilder Voice] coachSpeak HTTP ${res.status}:`, errDetail);
-          if (res.status === 403 || res.status === 404) {
-            cloudTtsFailures += 1;
+          cloudTtsFailures += 1;
+          if (cloudTtsFailures >= 3) {
+            cloudTtsCooldownUntil = Date.now() + 60_000;
+            cloudTtsFailures = 0;
           }
           onEnd?.();
           return;
         }
         cloudTtsFailures = 0;
+        cloudTtsCooldownUntil = 0;
         const data = (await res.json()) as { audioContent?: string };
         if (!data.audioContent) {
           onEnd?.();

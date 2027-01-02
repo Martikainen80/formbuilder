@@ -560,7 +560,7 @@ export const coachSpeak = onRequest({ region: REGION, cors: true }, async (req, 
       res.status(400).json({ error: 'Kein Text übergeben.' });
       return;
     }
-    const text = rawText.slice(0, 600);
+    const text = rawText.slice(0, 950);
     const accessToken = await getGcpMetadataAccessToken();
 
     const voiceCandidates: Array<{ name: string; supportsPitch: boolean }> = [
@@ -612,6 +612,84 @@ export const coachSpeak = onRequest({ region: REGION, cors: true }, async (req, 
     res.status(lastStatus).json({ error: `TTS Fehler (${lastStatus}): ${lastErr.slice(0, 180)}` });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || 'Coach TTS Fehler' });
+  }
+});
+
+/**
+ * Authenticated server-side Gemini Coach proxy using the Cloud Function's GCP Service Account.
+ * Guarantees the Coach keeps working seamlessly even if client-side Firebase AI Logic App Check blocks requests.
+ */
+export const coachGenerate = onRequest({ region: REGION, cors: true }, async (req, res) => {
+  if (req.method === 'OPTIONS') {
+    res.status(204).send('');
+    return;
+  }
+
+  try {
+    const authHeader = req.headers.authorization || '';
+    const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+    if (!idToken) {
+      res.status(401).json({ error: 'Nicht angemeldet.' });
+      return;
+    }
+    await adminAuth.verifyIdToken(idToken);
+
+    const requestedModel = typeof req.body?.model === 'string' ? req.body.model : 'gemini-3.8-flash';
+    const allowedModels = new Set(['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash']);
+    const primaryModel = allowedModels.has(requestedModel) ? requestedModel : 'gemini-3.8-flash';
+    const modelCandidates = Array.from(new Set([primaryModel, 'gemini-3.5-flash-lite', 'gemini-2.5-flash']));
+
+    const systemInstruction =
+      typeof req.body?.systemInstruction === 'string' ? req.body.systemInstruction : '';
+    const contents = Array.isArray(req.body?.contents) ? req.body.contents : [];
+    if (contents.length === 0) {
+      res.status(400).json({ error: 'Keine Nachrichten übergeben.' });
+      return;
+    }
+
+    const accessToken = await getGcpMetadataAccessToken();
+    const projectId = process.env.GCLOUD_PROJECT || 'formbuilder-caa85';
+
+    const payload: Record<string, unknown> = { contents };
+    if (systemInstruction) {
+      payload.systemInstruction = { parts: [{ text: systemInstruction }] };
+    }
+
+    let lastStatus = 500;
+    let lastErr = '';
+    for (const modelName of modelCandidates) {
+      const endpoint = `https://aiplatform.googleapis.com/v1/projects/${projectId}/locations/global/publishers/google/models/${modelName}:generateContent`;
+      const aiRes = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      });
+
+      if (aiRes.ok) {
+        const aiJson = (await aiRes.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const text =
+          aiJson.candidates?.[0]?.content?.parts
+            ?.map((p) => p.text || '')
+            .join('')
+            .trim() || '';
+        if (text) {
+          res.status(200).json({ text, model: modelName });
+          return;
+        }
+      } else {
+        lastStatus = aiRes.status;
+        lastErr = await aiRes.text().catch(() => '');
+      }
+    }
+
+    res.status(lastStatus).json({ error: `Coach AI Fehler (${lastStatus}): ${lastErr.slice(0, 180)}` });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Coach AI Proxy Fehler' });
   }
 });
 

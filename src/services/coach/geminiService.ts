@@ -1,5 +1,5 @@
 import { getGenerativeModel } from 'firebase/ai';
-import { ai, isFirebaseConfigured } from '../firebase/client';
+import { ai, auth, isFirebaseConfigured } from '../firebase/client';
 import { PHASE_META, SEASON_FOCUS_META } from '../fitness/pmcEngine';
 import { computeAiFtpAndDailyReadiness } from '../fitness/aiFtpEngine';
 import { evaluateFitnessProfile } from '../fitness/physiologyEngine';
@@ -40,6 +40,18 @@ export interface CoachActionPayload {
   durationMin?: number; // e.g. 75 for extending/shortening a workout to 75 min
   newFtpWatts?: number; // exact FTP target in watts
   reason?: string;
+}
+
+export interface CoachProposalEntry {
+  actions: CoachActionPayload[];
+  previews: string[];
+  status: 'pending' | 'applied' | 'dismissed';
+  appliedLabels?: string[];
+}
+
+export interface CoachDraft {
+  text: string;
+  autoSend?: boolean;
 }
 
 export interface CoachContext {
@@ -523,10 +535,61 @@ function extractStructuredExtras(rawText: string): {
   return { cleanText: cleanText.trim(), workout, actions };
 }
 
+const PROJECT_ID = import.meta.env.VITE_FIREBASE_PROJECT_ID || 'formbuilder-caa85';
+const FUNCTIONS_BASE =
+  (import.meta.env.VITE_API_BASE_URL as string | undefined) ||
+  `https://europe-west6-${PROJECT_ID}.cloudfunctions.net`;
+
+/**
+ * Authenticated server-side Gemini fallback via Cloud Function `coachGenerate`.
+ * Protects FormBuilder from client-side App Check blocks or regional Firebase AI Logic hiccups.
+ */
+export async function callCoachGenerateCloudFallback(params: {
+  model: 'gemini-3.8-flash' | 'gemini-3.5-flash-lite';
+  systemInstruction?: string;
+  contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }>;
+  timeoutMs?: number;
+}): Promise<{ text: string; model: string } | null> {
+  if (!auth?.currentUser) return null;
+  try {
+    const idToken = await auth.currentUser.getIdToken();
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), params.timeoutMs ?? 18_000);
+    try {
+      const res = await fetch(`${FUNCTIONS_BASE}/coachGenerate`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: params.model,
+          systemInstruction: params.systemInstruction,
+          contents: params.contents,
+        }),
+        signal: controller.signal,
+      });
+      window.clearTimeout(timer);
+      if (!res.ok) return null;
+      const data = (await res.json()) as { text?: string; model?: string };
+      if (data.text && data.text.trim().length > 0) {
+        return { text: data.text.trim(), model: data.model || params.model };
+      }
+      return null;
+    } catch {
+      window.clearTimeout(timer);
+      return null;
+    }
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Safety net: if Gemini discusses/confirms a concrete workout duration, intensity %, or FTP change
  * in natural prose but forgets to append the ```coach_actions JSON block, infer the exact proposal
  * so the user ALWAYS gets the 1-click "Jetzt anpassen" confirmation card.
+ * Carefully ignores past-tense ride evaluations and WHOOP/HF-Guard/HRV statistics!
  */
 function inferMissingCoachActions(
   userPrompt: string,
@@ -537,11 +600,20 @@ function inferMissingCoachActions(
   const todayKey = (['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'] as const)[new Date().getDay()];
   const prevAssistantText =
     [...history].reverse().find((m) => m.role === 'assistant')?.text ?? '';
-  const combined = `${userPrompt}\n${coachText}`;
   const isUserConfirm = /^\s*(ja|yes|ok|okay|gerne|genau|mach|bitte|übernehmen|anpassen)\b/i.test(
     userPrompt.trim()
   );
-  const sourceText = isUserConfirm ? `${prevAssistantText}\n${coachText}` : combined;
+
+  // Never infer a workout edit when the user is asking for a review of an already completed ride
+  const isPastRideEvaluation =
+    /(habe heute|absolviert|bewertest du|auswertung|wie war mein|bin heute.*gefahren|fertig trainiert)/i.test(
+      userPrompt
+    );
+  if (isPastRideEvaluation) {
+    return inferred;
+  }
+
+  const sourceText = isUserConfirm ? `${prevAssistantText}\n${coachText}` : userPrompt;
 
   // Detect target weekday if explicitly mentioned (otherwise default to today)
   const dayMap: Array<[RegExp, WeekdayKey]> = [
@@ -561,16 +633,14 @@ function inferMissingCoachActions(
     }
   }
 
-  // 1. Workout duration adjustment (e.g. "75min auf dem Bock", "auf 75 Minuten erweitern")
+  // 1. Explicit forward-looking workout duration adjustment (e.g. "auf 75 min verlängern", "nur 45 min Zeit")
   const durIntent =
-    /(verlängern|erweitern|verkürzen|anpassen|auf dem bock|trainieren|fahren|sattel|länge|dauer|umplanen)/i.test(
+    /(verlängern|erweitern|verkürzen|kürzen|umplanen|nur\s+\d{2,3}\s*min|auf\s+\d{2,3}\s*min)/i.test(
       sourceText
     );
   const durMatch =
-    userPrompt.match(/\b(\d{2,3})\s*(?:min|minuten|m)\b/i) ??
-    (isUserConfirm || /angepasst|erweitern|verlängern|verkürzen/i.test(coachText)
-      ? sourceText.match(/(?:auf|gesamt|total|heute|sind)\s+(\d{2,3})\s*(?:min|minuten)\b/i)
-      : null);
+    sourceText.match(/(?:auf|nur|verlängern\s+auf|verkürzen\s+auf)\s+(\d{2,3})\s*(?:min|minuten|m)\b/i) ??
+    (durIntent ? userPrompt.match(/\b(\d{2,3})\s*(?:min|minuten|m)\b/i) : null);
   if (durIntent && durMatch) {
     const mins = Math.max(20, Math.min(240, Number(durMatch[1])));
     if (!Number.isNaN(mins)) {
@@ -583,9 +653,18 @@ function inferMissingCoachActions(
     }
   }
 
-  // 2. Workout intensity % adjustment (e.g. "um 7% senken", "10% leichter")
-  const pctMatch = sourceText.match(/([-+]?\d{1,2})\s*%\s*(?:senken|reduzieren|leichter|weniger|runter|erhöhen|härter|mehr|ziel-watt|watt|ftp)/i) ??
-    sourceText.match(/(?:senken|reduzieren|leichter|erhöhen|härter|anpassen)[^.\n]{0,28}?\b([-+]?\d{1,2})\s*%/i);
+  // 2. Explicit workout intensity % adjustment — strip WHOOP/Recovery/HF-Guard percentages first!
+  const cleanedPctSource = sourceText.replace(
+    /(?:whoop|recovery|hrv|schlaf|hf-guard|drift|decoupling|tages-ftp|form)[^.\n]{0,36}?\d{1,3}\s*%/gi,
+    ''
+  );
+  const pctMatch =
+    cleanedPctSource.match(
+      /([-+]?\d{1,2})\s*%\s*(?:senken|reduzieren|leichter|weniger|runter|erhöhen|härter|mehr|ziel-watt|watt)/i
+    ) ??
+    cleanedPctSource.match(
+      /(?:senken|reduzieren|leichter|erhöhen|härter|anpassen)[^.\n]{0,24}?\b([-+]?\d{1,2})\s*%/i
+    );
   if (pctMatch) {
     const rawNum = Math.abs(Number(pctMatch[1]));
     if (rawNum >= 2 && rawNum <= 30) {
@@ -609,8 +688,8 @@ function inferMissingCoachActions(
 }
 
 /**
- * Multi-turn natural human coaching via Firebase AI Logic (Gemini 2.5 Flash) with Live Streaming,
- * 14-day WHOOP trend, 4-week training summary, locked weekly focus, and executable Coach actions.
+ * Multi-turn natural human coaching via Firebase AI Logic (Gemini 3.8 Flash -> 3.5 Flash-Lite -> Cloud Function proxy)
+ * with Live Streaming, 14-day WHOOP trend, AI-eFTP + Tages-FTP, 4-week summary, locked weekly focus, and actions.
  */
 export async function askGeminiCoach(
   prompt: string,
@@ -619,88 +698,120 @@ export async function askGeminiCoach(
   onStreamChunk?: (cleanPartialText: string) => void
 ): Promise<CoachReply> {
   let liveError: string | undefined;
+  const systemInstruction = buildHumanCoachSystemPrompt(context);
 
+  const priorMessages = history.slice(0, -1).slice(-16);
+  const chatHistory: Array<{ role: 'user' | 'model'; parts: Array<{ type: 'text'; text: string }> }> = [];
+
+  for (const m of priorMessages) {
+    const text = m.text?.trim();
+    if (!text) continue;
+    const role: 'user' | 'model' = m.role === 'assistant' ? 'model' : 'user';
+    const prev = chatHistory[chatHistory.length - 1];
+    if (prev && prev.role === role) {
+      prev.parts[0].text = `${prev.parts[0].text}\n\n${text}`;
+    } else {
+      chatHistory.push({ role, parts: [{ type: 'text' as const, text }] });
+    }
+  }
+
+  // Gemini requires history to start with 'user' and end with 'model' before sendMessage(userPrompt)
+  while (chatHistory.length > 0 && chatHistory[0].role !== 'user') {
+    chatHistory.shift();
+  }
+  while (chatHistory.length > 0 && chatHistory[chatHistory.length - 1].role !== 'model') {
+    chatHistory.pop();
+  }
+
+  let rawText = '';
+
+  // 1. Primary path: Firebase AI Logic live streaming (Gemini 3.8 Flash -> fallback to 3.5 Flash-Lite)
   if (isFirebaseConfigured && ai) {
-    try {
-      const model = getGenerativeModel(ai, {
-        model: 'gemini-3.5-flash-lite',
-        systemInstruction: buildHumanCoachSystemPrompt(context),
-      });
+    const clientModels = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'] as const;
+    for (const modelName of clientModels) {
+      try {
+        const model = getGenerativeModel(ai, {
+          model: modelName,
+          systemInstruction,
+        });
+        const chat = model.startChat({ history: chatHistory });
 
-      const priorMessages = history.slice(0, -1).slice(-16);
-      const chatHistory: Array<{ role: 'user' | 'model'; parts: Array<{ type: 'text'; text: string }> }> = [];
-
-      for (const m of priorMessages) {
-        const text = m.text?.trim();
-        if (!text) continue;
-        const role: 'user' | 'model' = m.role === 'assistant' ? 'model' : 'user';
-        const prev = chatHistory[chatHistory.length - 1];
-        if (prev && prev.role === role) {
-          // Merge consecutive same-role messages so Gemini never sees user->user or model->model
-          prev.parts[0].text = `${prev.parts[0].text}\n\n${text}`;
-        } else {
-          chatHistory.push({ role, parts: [{ type: 'text' as const, text }] });
-        }
-      }
-
-      // Gemini requires history to start with 'user' and end with 'model' before sendMessage(userPrompt)
-      while (chatHistory.length > 0 && chatHistory[0].role !== 'user') {
-        chatHistory.shift();
-      }
-      while (chatHistory.length > 0 && chatHistory[chatHistory.length - 1].role !== 'model') {
-        chatHistory.pop();
-      }
-
-      const chat = model.startChat({ history: chatHistory });
-
-      let rawText = '';
-      if (onStreamChunk) {
-        const streamResult = await chat.sendMessageStream(prompt);
-        for await (const chunk of streamResult.stream) {
-          const piece = chunk.text();
-          if (piece) {
-            rawText += piece;
-            onStreamChunk(stripStructuredBlocksForDisplay(rawText));
+        let candidateText = '';
+        if (onStreamChunk) {
+          const streamResult = await chat.sendMessageStream(prompt);
+          for await (const chunk of streamResult.stream) {
+            const piece = chunk.text();
+            if (piece) {
+              candidateText += piece;
+              onStreamChunk(stripStructuredBlocksForDisplay(candidateText));
+            }
           }
+          if (!candidateText) {
+            const finalResp = await streamResult.response;
+            candidateText = finalResp.text();
+          }
+        } else {
+          const result = await chat.sendMessage(prompt);
+          candidateText = result.response.text();
         }
-        if (!rawText) {
-          const finalResp = await streamResult.response;
-          rawText = finalResp.text();
+
+        if (candidateText && candidateText.trim().length > 0) {
+          rawText = candidateText;
+          liveError = undefined;
+          break;
         }
-      } else {
-        const result = await chat.sendMessage(prompt);
-        rawText = result.response.text();
+      } catch (err: any) {
+        liveError = err?.message || String(err);
       }
-
-      if (rawText && rawText.trim().length > 0) {
-        const { cleanText, workout, actions } = extractStructuredExtras(rawText);
-        const hasPlanAction = actions.some((a) => a.type !== 'add_memory');
-        const finalActions = hasPlanAction
-          ? actions
-          : [...actions, ...inferMissingCoachActions(prompt, cleanText, history)];
-        const verdict: CoachReply['readinessVerdict'] =
-          context.latestWhoop.recoveryPct >= 67 && context.formSummary.tsb > -20
-            ? 'push'
-            : context.latestWhoop.recoveryPct < 45 || context.formSummary.tsb < -24
-            ? 'recover'
-            : 'steady';
-
-        return {
-          text: cleanText,
-          readinessVerdict: verdict,
-          suggestedWorkout: workout,
-          actions: finalActions,
-          source: 'gemini-live',
-        };
-      }
-    } catch (err: any) {
-      liveError = err?.message || String(err);
     }
   } else {
     liveError = 'Firebase AI Logic ist in dieser Umgebung nicht konfiguriert.';
   }
 
-  await new Promise((r) => setTimeout(r, 300));
+  // 2. Resilient Server-Side Failover via `coachGenerate` Cloud Function (App-Check-proof!)
+  if (!rawText) {
+    const restContents = [
+      ...chatHistory.map((h) => ({
+        role: h.role,
+        parts: h.parts.map((p) => ({ text: p.text })),
+      })),
+      { role: 'user' as const, parts: [{ text: prompt }] },
+    ];
+    const cloudReply = await callCoachGenerateCloudFallback({
+      model: 'gemini-3.8-flash',
+      systemInstruction,
+      contents: restContents,
+    });
+    if (cloudReply?.text) {
+      rawText = cloudReply.text;
+      liveError = undefined;
+      onStreamChunk?.(stripStructuredBlocksForDisplay(rawText));
+    }
+  }
+
+  if (rawText && rawText.trim().length > 0) {
+    const { cleanText, workout, actions } = extractStructuredExtras(rawText);
+    const hasPlanAction = actions.some((a) => a.type !== 'add_memory');
+    const finalActions = hasPlanAction
+      ? actions
+      : [...actions, ...inferMissingCoachActions(prompt, cleanText, history)];
+    const verdict: CoachReply['readinessVerdict'] =
+      context.latestWhoop.recoveryPct >= 67 && context.formSummary.tsb > -20
+        ? 'push'
+        : context.latestWhoop.recoveryPct < 45 || context.formSummary.tsb < -24
+        ? 'recover'
+        : 'steady';
+
+    return {
+      text: cleanText,
+      readinessVerdict: verdict,
+      suggestedWorkout: workout,
+      actions: finalActions,
+      source: 'gemini-live',
+    };
+  }
+
+  await new Promise((r) => setTimeout(r, 250));
   const fallback = buildLocalAdaptiveReply(prompt, context);
   return {
     ...fallback,
@@ -770,76 +881,90 @@ export async function generateActivityCoachFeedback(
     : null;
   const whoopDay = ctx.whoopOnRideDay;
 
-  if (isFirebaseConfigured && ai) {
-    try {
-      const model = getGenerativeModel(ai, {
-        model: 'gemini-3.5-flash-lite',
-        systemInstruction: `Du bist der persönliche WorldTour-Radsport-Coach in "FormBuilder".
+  const feedbackInstruction = `Du bist der persönliche WorldTour-Radsport-Coach in "FormBuilder".
 Schreibe eine knackige, wertschätzende und sportwissenschaftlich fundierte Einschätzung zu genau dieser absolvierten Trainingseinheit.
 REGELN:
 - Maximal 2 kurze, klare Sätze (max. 260 Zeichen) in natürlichem Schweizer Hochdeutsch ("ss" statt "ß", du-Form).
 - Kein Markdown, keine Sternchen, keine Aufzählungen.
 - Beziehe dich konkret auf die Zahlen dieser Einheit (Watt/Effizienz/Drift oder Puls/Strain/Dauer).
 - WICHTIG FÜR VERGANGENE TRAININGS: Wenn die Einheit NICHT von heute ist, gib keinen "morgen locker"-Tipp für morgen, sondern ordne den Trainingsreiz sachlich in den bisherigen Aufbau ein.
-- WICHTIG FÜR WHOOP: Nutze ausschliesslich den WHOOP-Wert vom jeweiligen Trainingstag, falls vorhanden. Wenn "nicht vorhanden" steht, erwähne oder erfinde KEINEN WHOOP-Erholungswert!`,
-      });
+- WICHTIG FÜR WHOOP: Nutze ausschliesslich den WHOOP-Wert vom jeweiligen Trainingstag, falls vorhanden. Wenn "nicht vorhanden" steht, erwähne oder erfinde KEINEN WHOOP-Erholungswert!`;
 
-      const sourceLabel = isStrava
-        ? `Strava (${activity.sportName ?? 'Aktivität'})`
-        : isWhoopOnly
-        ? `WHOOP (${activity.sportName ?? 'Workout'})`
-        : 'FormBuilder Rolle';
+  const sourceLabel = isStrava
+    ? `Strava (${activity.sportName ?? 'Aktivität'})`
+    : isWhoopOnly
+    ? `WHOOP (${activity.sportName ?? 'Workout'})`
+    : 'FormBuilder Rolle';
 
-      const hrGuardEvents = activity.hrGuardEvents ?? [];
-      const hrGuardDowns = hrGuardEvents.filter((e) => e.direction === 'down');
-      const hrGuardUps = hrGuardEvents.filter((e) => e.direction === 'up');
-      const hrGuardMinPct =
-        activity.ergBiasMinPct ??
-        (hrGuardEvents.length > 0 ? Math.min(...hrGuardEvents.map((e) => e.toBiasPct)) : 100);
-      const hrGuardLine =
-        hrGuardEvents.length > 0
-          ? `Smart HF-Guard Eingriffe: ${hrGuardDowns.length}× Watt gesenkt${
-              hrGuardUps.length > 0 ? `, ${hrGuardUps.length}× wieder erhöht` : ''
-            } (tiefster Stand ${hrGuardMinPct} % · Details: ${hrGuardEvents
-              .slice(0, 4)
-              .map(
-                (e) =>
-                  `Min ${Math.max(1, Math.round(e.elapsedSec / 60))}: ${e.fromWatts}→${e.toWatts} W (${e.toBiasPct} %) bei ${e.hrBpm} bpm`
-              )
-              .join('; ')})`
-          : '';
+  const hrGuardEvents = activity.hrGuardEvents ?? [];
+  const hrGuardDowns = hrGuardEvents.filter((e) => e.direction === 'down');
+  const hrGuardUps = hrGuardEvents.filter((e) => e.direction === 'up');
+  const hrGuardMinPct =
+    activity.ergBiasMinPct ??
+    (hrGuardEvents.length > 0 ? Math.min(...hrGuardEvents.map((e) => e.toBiasPct)) : 100);
+  const hrGuardLine =
+    hrGuardEvents.length > 0
+      ? `Smart HF-Guard Eingriffe: ${hrGuardDowns.length}× Watt gesenkt${
+          hrGuardUps.length > 0 ? `, ${hrGuardUps.length}× wieder erhöht` : ''
+        } (tiefster Stand ${hrGuardMinPct} % · Details: ${hrGuardEvents
+          .slice(0, 4)
+          .map(
+            (e) =>
+              `Min ${Math.max(1, Math.round(e.elapsedSec / 60))}: ${e.fromWatts}→${e.toWatts} W (${e.toBiasPct} %) bei ${e.hrBpm} bpm`
+          )
+          .join('; ')})`
+      : '';
 
-      const details = [
-        `Einheit: ${activity.title} (${activity.date}${ctx.isRideFromToday ? ' — HEUTE' : ' — VERGANGENE EINHEIT'})`,
-        `Quelle: ${sourceLabel}`,
-        `Dauer: ${activity.durationMin} min`,
-        activity.distanceKm > 0 ? `Distanz: ${activity.distanceKm} km` : '',
-        activity.elevationM > 0 ? `Höhenmeter: ${activity.elevationM} hm` : '',
-        hasPower
-          ? `Ø Leistung: ${activity.avgPower} W, NP: ${activity.normalizedPower} W (FTP ${ctx.profile.ftp} W)`
-          : 'Leistung: ohne Wattdaten (keine Watt erfinden!)',
-        activity.avgHr > 0 ? `Ø Puls: ${activity.avgHr} bpm${activity.maxHr ? ` (Max ${activity.maxHr})` : ''}` : '',
-        ef ? `Motor-Effizienz: ${ef} W/bpm` : '',
-        activity.aerobicDecouplingPct !== undefined ? `Puls-Drift (Decoupling): ${activity.aerobicDecouplingPct}%` : '',
-        hrGuardLine,
-        activity.whoopStrain ? `WHOOP Strain: ${activity.whoopStrain}` : '',
-        `Last: ${hasPower ? `${activity.tss} TSS` : `~${activity.tss} TSS (geschätzt)`}`,
-        whoopDay && whoopDay.recoveryPct > 0
-          ? `WHOOP-Erholung AM TRAININGSTAG (${activity.date}): ${whoopDay.recoveryPct}% Recovery, HRV ${whoopDay.hrvMs} ms, Ruhepuls ${whoopDay.restingHr} bpm, Schlaf ${whoopDay.sleepPerfPct}%`
-          : `WHOOP-Erholung am Trainingstag (${activity.date}): nicht vorhanden`,
-        ctx.isRideFromToday ? `Aktueller Wochenfokus: ${ctx.weeklyFocus?.title ?? ctx.formSummary.currentPhase}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n');
+  const details = [
+    `Einheit: ${activity.title} (${activity.date}${ctx.isRideFromToday ? ' — HEUTE' : ' — VERGANGENE EINHEIT'})`,
+    `Quelle: ${sourceLabel}`,
+    `Dauer: ${activity.durationMin} min`,
+    activity.distanceKm > 0 ? `Distanz: ${activity.distanceKm} km` : '',
+    activity.elevationM > 0 ? `Höhenmeter: ${activity.elevationM} hm` : '',
+    hasPower
+      ? `Ø Leistung: ${activity.avgPower} W, NP: ${activity.normalizedPower} W (FTP ${ctx.profile.ftp} W)`
+      : 'Leistung: ohne Wattdaten (keine Watt erfinden!)',
+    activity.avgHr > 0 ? `Ø Puls: ${activity.avgHr} bpm${activity.maxHr ? ` (Max ${activity.maxHr})` : ''}` : '',
+    ef ? `Motor-Effizienz: ${ef} W/bpm` : '',
+    activity.aerobicDecouplingPct !== undefined ? `Puls-Drift (Decoupling): ${activity.aerobicDecouplingPct}%` : '',
+    hrGuardLine,
+    activity.whoopStrain ? `WHOOP Strain: ${activity.whoopStrain}` : '',
+    `Last: ${hasPower ? `${activity.tss} TSS` : `~${activity.tss} TSS (geschätzt)`}`,
+    whoopDay && whoopDay.recoveryPct > 0
+      ? `WHOOP-Erholung AM TRAININGSTAG (${activity.date}): ${whoopDay.recoveryPct}% Recovery, HRV ${whoopDay.hrvMs} ms, Ruhepuls ${whoopDay.restingHr} bpm, Schlaf ${whoopDay.sleepPerfPct}%`
+      : `WHOOP-Erholung am Trainingstag (${activity.date}): nicht vorhanden`,
+    ctx.isRideFromToday ? `Aktueller Wochenfokus: ${ctx.weeklyFocus?.title ?? ctx.formSummary.currentPhase}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
 
-      const result = await model.generateContent(details);
-      const text = result.response.text().replace(/\*\*/g, '').trim();
-      if (text.length > 10) {
-        return text;
+  if (isFirebaseConfigured && ai) {
+    for (const modelName of ['gemini-3.8-flash', 'gemini-3.5-flash-lite'] as const) {
+      try {
+        const model = getGenerativeModel(ai, {
+          model: modelName,
+          systemInstruction: feedbackInstruction,
+        });
+        const result = await model.generateContent(details);
+        const text = result.response.text().replace(/\*\*/g, '').trim();
+        if (text.length > 10) {
+          return text;
+        }
+      } catch {
+        // Try next model or Cloud Function failover
       }
-    } catch {
-      // Fall through to clean sport-science fallback
     }
+  }
+
+  // Server-side Cloud Function failover for activity feedback
+  const cloudFeedback = await callCoachGenerateCloudFallback({
+    model: 'gemini-3.8-flash',
+    systemInstruction: feedbackInstruction,
+    contents: [{ role: 'user', parts: [{ text: details }] }],
+    timeoutMs: 14_000,
+  });
+  if (cloudFeedback?.text && cloudFeedback.text.length > 10) {
+    return cloudFeedback.text.replace(/\*\*/g, '').trim();
   }
 
   // Deterministic sport-science fallback

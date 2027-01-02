@@ -62,7 +62,7 @@ interface OverviewPageProps {
   onSaveMonthlySnapshot?: (snapshot: RiderCardMonthlySnapshot) => void;
   onStartWorkout: (workout: StructuredWorkout) => void;
   onNavigate: (tab: NavTab) => void;
-  onOpenCoachWithPrompt?: (draft: string) => void;
+  onOpenCoachWithPrompt?: (draft: string, autoSend?: boolean) => void;
 }
 
 const DAY_KEYS = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'] as const;
@@ -488,7 +488,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                       const draft = `Ich habe heute «${rideTitle}» absolviert (${
                         todaySummary ? `${todaySummary.totalMin} min, ${todaySummary.totalTss} TSS` : 'erledigt'
                       }). Wie bewertest du die Einheit und wie soll ich mich für die nächsten Tage erholen?`;
-                      if (onOpenCoachWithPrompt) onOpenCoachWithPrompt(draft);
+                      if (onOpenCoachWithPrompt) onOpenCoachWithPrompt(draft, true);
                       else onNavigate('coach');
                     }}
                   >

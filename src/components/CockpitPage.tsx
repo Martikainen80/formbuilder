@@ -85,7 +85,7 @@ import {
   getRouteSegments,
   getSegmentPrAttempt,
 } from '../services/routes/segmentEngine';
-import type { RouteSegment, SegmentAttempt } from '../types/cycling';
+import type { RouteSegment, SegmentAttempt, WhoopDayMetric } from '../types/cycling';
 import { WorkoutBars } from './WorkoutBars';
 
 export interface LiveRideSummary {
@@ -134,6 +134,7 @@ function loadRideAutosave(): RideAutosaveSnapshot | null {
 
 interface CockpitPageProps {
   profile: RiderProfile;
+  latestWhoop?: WhoopDayMetric;
   activeWorkout: StructuredWorkout;
   workouts: StructuredWorkout[];
   isTodayRestDay?: boolean;
@@ -171,6 +172,7 @@ function formatDuration(sec: number): string {
 
 export const CockpitPage: React.FC<CockpitPageProps> = ({
   profile,
+  latestWhoop,
   activeWorkout,
   workouts,
   isTodayRestDay = false,
@@ -1608,6 +1610,11 @@ export const CockpitPage: React.FC<CockpitPageProps> = ({
     intervalRemainingSec: hasStructuredWorkout ? intervalRemainingSec : undefined,
     intervalDurationSec: hasStructuredWorkout ? currentInterval?.durationSec : undefined,
     intervalZone: hasStructuredWorkout ? currentInterval?.zone : undefined,
+    whoopRecoveryPct: latestWhoop && latestWhoop.recoveryPct > 0 ? latestWhoop.recoveryPct : undefined,
+    whoopHrvMs: latestWhoop && latestWhoop.hrvMs > 0 ? latestWhoop.hrvMs : undefined,
+    ergBiasPct,
+    hrGuardDownCount,
+    z2HrCeiling: hrGuardAuto ? z2HrCeiling : undefined,
   });
 
   const recentCoachCuesRef = useRef<string[]>([]);

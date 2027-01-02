@@ -90,6 +90,8 @@ import {
   generateActivityCoachFeedback,
   getCurrentIsoWeekKey,
   type CoachActionPayload,
+  type CoachDraft,
+  type CoachProposalEntry,
 } from './services/coach/geminiService';
 import {
   loadCachedWhoopData,
@@ -589,7 +591,9 @@ export default function App() {
   );
   const [openGamificationPanel, setOpenGamificationPanel] = useState(false);
   const [coachMessages, setCoachMessages] = useState<CoachMessage[]>(INITIAL_COACH_MESSAGES);
-  const [coachDraft, setCoachDraft] = useState<string | null>(null);
+  const [coachDraft, setCoachDraft] = useState<CoachDraft | null>(null);
+  const [coachProposals, setCoachProposals] = useState<Record<string, CoachProposalEntry>>({});
+  const handleClearCoachDraft = useCallback(() => setCoachDraft(null), []);
   const [coachMemory, setCoachMemory] = useState<CoachMemoryNote[]>(() =>
     loadSaved<CoachMemoryNote[]>('fb_coach_memory', [])
   );
@@ -2128,8 +2132,8 @@ export default function App() {
               onSaveMonthlySnapshot={handleSaveMonthlyRiderSnapshot}
               onStartWorkout={handleStartWorkout}
               onNavigate={setActiveTab}
-              onOpenCoachWithPrompt={(draft) => {
-                setCoachDraft(draft);
+              onOpenCoachWithPrompt={(text, autoSend) => {
+                setCoachDraft({ text, autoSend });
                 setActiveTab('coach');
               }}
             />
@@ -2146,6 +2150,7 @@ export default function App() {
               <div style={{ display: activeTab === 'cockpit' ? 'contents' : 'none' }}>
                 <CockpitPage
                   profile={profile}
+                  latestWhoop={latestWhoop}
                   activeWorkout={activeWorkout}
                   workouts={allAvailableWorkouts}
                   isTodayRestDay={isTodayRestDay}
@@ -2236,6 +2241,7 @@ export default function App() {
                 seasonPlan={seasonPlan}
                 events={seasonEvents}
                 formSummary={formSummary}
+                aiFtp={aiFtpEstimate}
                 weeklyAvailability={currentWeekAvailability}
                 defaultAvailability={defaultAvailability}
                 plannedWeeks={plannedWeeks}
@@ -2246,9 +2252,14 @@ export default function App() {
                 messages={coachMessages}
                 gamificationHint={coachGamificationHint}
                 initialDraft={coachDraft}
-                onClearInitialDraft={() => setCoachDraft(null)}
+                onClearInitialDraft={handleClearCoachDraft}
+                pendingProposals={coachProposals}
+                onSetPendingProposals={setCoachProposals}
                 onAddMessage={(msg) => setCoachMessages((prev) => [...prev, msg].slice(-30))}
-                onResetChat={() => setCoachMessages(INITIAL_COACH_MESSAGES)}
+                onResetChat={() => {
+                  setCoachMessages(INITIAL_COACH_MESSAGES);
+                  setCoachProposals({});
+                }}
                 onApplyWorkout={handleApplyCoachWorkout}
                 onExecuteCoachActions={handleExecuteCoachActions}
                 onUpdateCurrentWeekDay={handleUpdateCurrentWeekDay}

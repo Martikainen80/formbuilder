@@ -22,7 +22,13 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { askGeminiCoach, type CoachActionPayload } from '../services/coach/geminiService';
+import {
+  askGeminiCoach,
+  type CoachActionPayload,
+  type CoachDraft,
+  type CoachProposalEntry,
+} from '../services/coach/geminiService';
+import type { AiFtpEstimate } from '../services/fitness/aiFtpEngine';
 import { formatMinutesLabel, MINUTE_OPTIONS_5M, WEEKDAYS } from '../services/fitness/planGenerator';
 import { PHASE_META, SEASON_FOCUS_META } from '../services/fitness/pmcEngine';
 import {
@@ -55,6 +61,7 @@ interface CoachPageProps {
   seasonPlan: SeasonPlan;
   events: SeasonEvent[];
   formSummary: FormSummary;
+  aiFtp?: AiFtpEstimate;
   weeklyAvailability: WeeklyAvailability;
   defaultAvailability: WeeklyAvailability;
   plannedWeeks: PlannedWeek[];
@@ -64,8 +71,10 @@ interface CoachPageProps {
   activities: RideActivity[];
   messages: CoachMessage[];
   gamificationHint?: string | null;
-  initialDraft?: string | null;
+  initialDraft?: CoachDraft | null;
   onClearInitialDraft?: () => void;
+  pendingProposals: Record<string, CoachProposalEntry>;
+  onSetPendingProposals: React.Dispatch<React.SetStateAction<Record<string, CoachProposalEntry>>>;
   onAddMessage: (msg: CoachMessage) => void;
   onResetChat: () => void;
   onApplyWorkout: (workout: StructuredWorkout, startImmediately?: boolean) => void;
@@ -77,9 +86,9 @@ interface CoachPageProps {
 }
 
 const QUICK_PROMPTS = [
+  'Wie fit bin ich heute für mein Training?',
+  'Stimmt meine FTP noch (AI-eFTP Check)?',
   'Was ist diese Woche mein Fokus und passen meine geplanten Einheiten?',
-  'Ich kann diese Woche am Mittwoch nicht trainieren – pass mir die Woche an!',
-  'Wie entwickelt sich mein WHOOP-Trend und meine Form der letzten Wochen?',
   'Erstelle mir ein passendes Training für heute',
 ];
 
@@ -128,6 +137,7 @@ export const CoachPage: React.FC<CoachPageProps> = ({
   seasonPlan,
   events,
   formSummary,
+  aiFtp,
   weeklyAvailability,
   defaultAvailability,
   plannedWeeks,
@@ -139,6 +149,8 @@ export const CoachPage: React.FC<CoachPageProps> = ({
   gamificationHint,
   initialDraft,
   onClearInitialDraft,
+  pendingProposals,
+  onSetPendingProposals,
   onAddMessage,
   onResetChat,
   onApplyWorkout,
@@ -148,7 +160,9 @@ export const CoachPage: React.FC<CoachPageProps> = ({
   onDeleteMemoryNote,
   onRefreshExternalActivities,
 }) => {
-  const [input, setInput] = useState(initialDraft ?? '');
+  const [input, setInput] = useState(
+    initialDraft && !initialDraft.autoSend ? initialDraft.text : ''
+  );
   const [loading, setLoading] = useState(false);
   const [streamingText, setStreamingText] = useState('');
   const [listening, setListening] = useState(false);
@@ -160,17 +174,8 @@ export const CoachPage: React.FC<CoachPageProps> = ({
   const [showWeekEditor, setShowWeekEditor] = useState(false);
   const [focusExpanded, setFocusExpanded] = useState(false);
   const [newMemoryText, setNewMemoryText] = useState('');
-  const [pendingProposals, setPendingProposals] = useState<
-    Record<
-      string,
-      {
-        actions: CoachActionPayload[];
-        previews: string[];
-        status: 'pending' | 'applied' | 'dismissed';
-        appliedLabels?: string[];
-      }
-    >
-  >({});
+  const [appliedWorkoutIds, setAppliedWorkoutIds] = useState<Record<string, boolean>>({});
+  const [weekSavedFlash, setWeekSavedFlash] = useState<string | null>(null);
 
   const describeProposedAction = (act: CoachActionPayload): string => {
     const todayKey = (['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'] as const)[new Date().getDay()];
@@ -223,6 +228,9 @@ export const CoachPage: React.FC<CoachPageProps> = ({
   const messagesRef = useRef(messages);
   const messagesBoxRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const handleSendRef = useRef<(textOverride?: string) => Promise<void>>(async () => {});
+  const lastAutoSentDraftRef = useRef<string | null>(null);
+  const weekFlashTimerRef = useRef<number | null>(null);
 
   const scrollChatToBottom = (smooth = true) => {
     const box = messagesBoxRef.current;
@@ -257,20 +265,6 @@ export const CoachPage: React.FC<CoachPageProps> = ({
     el.style.height = `${Math.min(132, el.scrollHeight)}px`;
   }, [input]);
 
-  useEffect(() => {
-    if (initialDraft && initialDraft.trim().length > 0) {
-      const draftText = initialDraft;
-      const timer = window.setTimeout(() => {
-        setInput(draftText);
-        onClearInitialDraft?.();
-        if (typeof window !== 'undefined' && window.innerWidth > 980) {
-          textareaRef.current?.focus();
-        }
-      }, 20);
-      return () => window.clearTimeout(timer);
-    }
-  }, [initialDraft, onClearInitialDraft]);
-
   const latestWhoop = whoopHistory[whoopHistory.length - 1] ?? {
     date: '–',
     recoveryPct: 0,
@@ -287,6 +281,9 @@ export const CoachPage: React.FC<CoachPageProps> = ({
       conversationModeRef.current = false;
       stopListenRef.current?.();
       stopCoachSpeech();
+      if (weekFlashTimerRef.current) {
+        window.clearTimeout(weekFlashTimerRef.current);
+      }
     };
   }, []);
 
@@ -401,7 +398,7 @@ export const CoachPage: React.FC<CoachPageProps> = ({
       if (appliedActions.length > 0) assistantMsg.appliedActions = appliedActions;
 
       if (proposalActions.length > 0) {
-        setPendingProposals((prev) => ({
+        onSetPendingProposals((prev) => ({
           ...prev,
           [msgId]: {
             actions: proposalActions,
@@ -430,6 +427,36 @@ export const CoachPage: React.FC<CoachPageProps> = ({
       setTimeout(() => scrollChatToBottom(true), 60);
     }
   };
+
+  useEffect(() => {
+    handleSendRef.current = handleSend;
+  });
+
+  useEffect(() => {
+    if (initialDraft && initialDraft.text.trim().length > 0) {
+      const draftText = initialDraft.text;
+      const shouldAutoSend = Boolean(initialDraft.autoSend);
+      const timer = window.setTimeout(() => {
+        onClearInitialDraft?.();
+        if (shouldAutoSend) {
+          if (lastAutoSentDraftRef.current === draftText) return;
+          lastAutoSentDraftRef.current = draftText;
+          void handleSendRef.current(draftText);
+          window.setTimeout(() => {
+            if (lastAutoSentDraftRef.current === draftText) {
+              lastAutoSentDraftRef.current = null;
+            }
+          }, 2500);
+        } else {
+          setInput(draftText);
+          if (typeof window !== 'undefined' && window.innerWidth > 980) {
+            textareaRef.current?.focus();
+          }
+        }
+      }, 20);
+      return () => window.clearTimeout(timer);
+    }
+  }, [initialDraft, onClearInitialDraft]);
 
   const handleToggleVoiceInput = () => {
     if (listening) {
@@ -498,10 +525,10 @@ export const CoachPage: React.FC<CoachPageProps> = ({
           <span className={`tag ${aiStatus === 'live' ? 'tag-green' : aiStatus === 'fallback' ? 'tag-amber' : 'tag-blue'}`}>
             <Sparkles size={13} />
             {aiStatus === 'live'
-              ? 'Gemini 3.5 Live ✓'
+              ? 'Gemini 3.8 Live ✓'
               : aiStatus === 'fallback'
               ? 'Offline-Fallback'
-              : 'Gemini 3.5'}
+              : 'Gemini 3.8'}
           </span>
         </div>
       </header>
@@ -598,58 +625,127 @@ export const CoachPage: React.FC<CoachPageProps> = ({
           </div>
         </div>
 
-        {showWeekEditor && (
-          <div
-            style={{
-              marginTop: 14,
-              paddingTop: 12,
-              borderTop: '1px solid var(--border-subtle)',
-            }}
-          >
-            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 8 }}>
-              Stelle deine verfügbaren Minuten für <strong>diese Woche</strong> ein (0 = Ruhetag). Dein{' '}
-              <strong>Wochenfokus bleibt konstant</strong> — die Key-Sessions werden automatisch optimal neu verteilt:
-            </div>
+        {showWeekEditor && (() => {
+          const jsDay = new Date().getDay();
+          const todayOrder = jsDay === 0 ? 6 : jsDay - 1; // Mo=0 .. So=6
+          const completedDays = new Set<string>(
+            (currentWeek?.workouts ?? [])
+              .filter((w) => w.completed && w.scheduledDay)
+              .map((w) => w.scheduledDay!)
+          );
+          return (
             <div
               style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(84px, 1fr))',
-                gap: 6,
+                marginTop: 14,
+                paddingTop: 12,
+                borderTop: '1px solid var(--border-subtle)',
               }}
             >
-              {WEEKDAYS.map((day) => {
-                const mins = weeklyAvailability[day] ?? 0;
-                return (
-                  <div
-                    key={day}
-                    style={{
-                      background: 'var(--bg-canvas)',
-                      border: '1px solid var(--border-subtle)',
-                      borderRadius: 10,
-                      padding: '8px 6px',
-                      textAlign: 'center',
-                    }}
-                  >
-                    <div style={{ fontSize: 11.5, fontWeight: 600, marginBottom: 4 }}>{day}</div>
-                    <select
-                      aria-label={`Minuten am ${day}`}
-                      className="text-input mono"
-                      style={{ padding: '4px 4px', fontSize: 11.5, textAlign: 'center' }}
-                      value={mins}
-                      onChange={(e) => onUpdateCurrentWeekDay(day, Number(e.target.value))}
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 8,
+                  flexWrap: 'wrap',
+                  marginBottom: 8,
+                }}
+              >
+                <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                  Stelle deine verfügbaren Minuten für <strong>diese Woche</strong> ein (0 = Ruhetag). Vergangene oder
+                  erledigte Tage bleiben geschützt:
+                </div>
+                {weekSavedFlash && (
+                  <span className="tag tag-green" style={{ fontSize: 11 }}>
+                    <CheckCircle2 size={11} /> {weekSavedFlash}
+                  </span>
+                )}
+              </div>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(84px, 1fr))',
+                  gap: 6,
+                }}
+              >
+                {WEEKDAYS.map((day, idx) => {
+                  const mins = weeklyAvailability[day] ?? 0;
+                  const isPast = idx < todayOrder;
+                  const isCompleted = completedDays.has(day);
+                  const isToday = idx === todayOrder;
+                  const locked = isPast || isCompleted;
+                  return (
+                    <div
+                      key={day}
+                      style={{
+                        background: locked ? 'rgba(255,255,255,0.02)' : 'var(--bg-canvas)',
+                        border: isToday
+                          ? '1px solid rgba(56, 189, 248, 0.45)'
+                          : '1px solid var(--border-subtle)',
+                        borderRadius: 10,
+                        padding: '8px 6px',
+                        textAlign: 'center',
+                        opacity: locked ? 0.65 : 1,
+                      }}
                     >
-                      {MINUTE_OPTIONS_5M.map((m) => (
-                        <option key={m} value={m}>
-                          {formatMinutesLabel(m)}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                );
-              })}
+                      <div
+                        style={{
+                          fontSize: 11.5,
+                          fontWeight: 600,
+                          marginBottom: 4,
+                          display: 'flex',
+                          justifyContent: 'center',
+                          alignItems: 'center',
+                          gap: 4,
+                        }}
+                      >
+                        <span>{day}</span>
+                        {isCompleted ? (
+                          <span style={{ fontSize: 10, color: '#4ade80' }}>✓</span>
+                        ) : isPast ? (
+                          <span style={{ fontSize: 9.5, color: 'var(--text-tertiary)' }}>Vorbei</span>
+                        ) : isToday ? (
+                          <span style={{ fontSize: 9.5, color: '#38bdf8' }}>Heute</span>
+                        ) : null}
+                      </div>
+                      <select
+                        aria-label={`Minuten am ${day}`}
+                        className="text-input mono"
+                        style={{ padding: '4px 4px', fontSize: 11.5, textAlign: 'center' }}
+                        value={mins}
+                        disabled={locked}
+                        title={
+                          isCompleted
+                            ? 'Bereits absolviert — geschützt'
+                            : isPast
+                            ? 'Vergangener Tag — geschützt'
+                            : undefined
+                        }
+                        onChange={(e) => {
+                          const nextMins = Number(e.target.value);
+                          onUpdateCurrentWeekDay(day, nextMins);
+                          setWeekSavedFlash(`${day} → ${formatMinutesLabel(nextMins)} gespeichert`);
+                          if (weekFlashTimerRef.current) {
+                            window.clearTimeout(weekFlashTimerRef.current);
+                          }
+                          weekFlashTimerRef.current = window.setTimeout(() => {
+                            setWeekSavedFlash(null);
+                          }, 2500);
+                        }}
+                      >
+                        {MINUTE_OPTIONS_5M.map((m) => (
+                          <option key={m} value={m}>
+                            {formatMinutesLabel(m)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
       </section>
 
       {aiErrorDetail && (
@@ -805,7 +901,7 @@ export const CoachPage: React.FC<CoachPageProps> = ({
                           className="btn btn-accent btn-sm"
                           onClick={() => {
                             const res = onExecuteCoachActions(prop.actions);
-                            setPendingProposals((prev) => ({
+                            onSetPendingProposals((prev) => ({
                               ...prev,
                               [msg.id]: {
                                 ...prop,
@@ -822,7 +918,7 @@ export const CoachPage: React.FC<CoachPageProps> = ({
                           type="button"
                           className="btn btn-ghost btn-sm"
                           onClick={() =>
-                            setPendingProposals((prev) => ({
+                            onSetPendingProposals((prev) => ({
                               ...prev,
                               [msg.id]: { ...prop, status: 'dismissed' },
                             }))
@@ -864,15 +960,29 @@ export const CoachPage: React.FC<CoachPageProps> = ({
                     </div>
                     <WorkoutBars intervals={msg.suggestedWorkout.intervals} height={54} />
 
-                    <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap', alignItems: 'center' }}>
                       <button
+                        type="button"
                         className="btn btn-secondary btn-sm"
-                        onClick={() => onApplyWorkout(msg.suggestedWorkout!, false)}
+                        style={
+                          appliedWorkoutIds[msg.id]
+                            ? {
+                                borderColor: 'rgba(74, 222, 128, 0.5)',
+                                background: 'rgba(74, 222, 128, 0.12)',
+                                color: '#4ade80',
+                              }
+                            : undefined
+                        }
+                        onClick={() => {
+                          onApplyWorkout(msg.suggestedWorkout!, false);
+                          setAppliedWorkoutIds((prev) => ({ ...prev, [msg.id]: true }));
+                        }}
                       >
-                        <CalendarPlus size={14} />
-                        In Plan übernehmen
+                        {appliedWorkoutIds[msg.id] ? <CheckCircle2 size={14} /> : <CalendarPlus size={14} />}
+                        {appliedWorkoutIds[msg.id] ? 'Im Cockpit & Auswahl bereit' : 'In Plan übernehmen'}
                       </button>
                       <button
+                        type="button"
                         className="btn btn-accent btn-sm"
                         onClick={() => onApplyWorkout(msg.suggestedWorkout!, true)}
                       >
@@ -1001,6 +1111,47 @@ export const CoachPage: React.FC<CoachPageProps> = ({
                   {profile.ftp} W · {(profile.ftp / profile.weightKg).toFixed(2)} W/kg
                 </strong>
               </div>
+              {aiFtp && (
+                <>
+                  <div className="list-row" style={{ padding: '9px 12px' }}>
+                    <span style={{ color: 'var(--text-secondary)', fontSize: 12.5 }}>AI-eFTP (42T Trend)</span>
+                    <strong
+                      className="mono"
+                      style={{
+                        color:
+                          aiFtp.deltaWatts > 0
+                            ? '#4ade80'
+                            : aiFtp.deltaWatts < 0
+                            ? '#fbbf24'
+                            : '#38bdf8',
+                      }}
+                    >
+                      {aiFtp.estimatedFtp} W
+                      {aiFtp.deltaWatts !== 0
+                        ? ` (${aiFtp.deltaWatts > 0 ? `+${aiFtp.deltaWatts}` : aiFtp.deltaWatts} W)`
+                        : ' (stabil)'}
+                    </strong>
+                  </div>
+                  <div className="list-row" style={{ padding: '9px 12px' }}>
+                    <span style={{ color: 'var(--text-secondary)', fontSize: 12.5 }}>Tages-FTP (Heute)</span>
+                    <strong
+                      className="mono"
+                      style={{
+                        color:
+                          aiFtp.dailyStatus === 'push'
+                            ? '#4ade80'
+                            : aiFtp.dailyStatus === 'recover'
+                            ? '#f87171'
+                            : aiFtp.dailyStatus === 'moderate'
+                            ? '#fbbf24'
+                            : '#38bdf8',
+                      }}
+                    >
+                      ~{aiFtp.dailyFtpWatts} W · {aiFtp.dailyReadinessPct} %
+                    </strong>
+                  </div>
+                </>
+              )}
             </div>
           </div>
 
